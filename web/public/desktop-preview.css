@@ -1,0 +1,14 @@
+html { background: #fff; }
+html.theme-dark { background: #0d1117; }
+@media (prefers-color-scheme: dark) { html.theme-system { background: #0d1117; } }
+body { margin: 0; }
+.knowledge-preview { box-sizing: border-box; max-width: 900px; min-height: 100vh; margin: 0 auto; padding: 28px 36px 72px; overflow-wrap: anywhere; }
+.markdown-body { font-family: Inter, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; font-size: 14px; line-height: 1.65; }
+.markdown-body h1 { font-size: 1.65em; }
+.markdown-body h2 { font-size: 1.35em; }
+.markdown-body h3 { font-size: 1.16em; }
+.markdown-body p, .markdown-body ul, .markdown-body ol { margin-bottom: 12px; }
+.markdown-body img, .markdown-body video { max-width: 100%; height: auto; }
+.markdown-body .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 6px 0 12px; }
+.knowledge-math-block { margin: 12px 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
+@media (max-width: 900px) { .markdown-body { padding: 22px 20px 56px; } }

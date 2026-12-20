@@ -1,0 +1,64 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RuntimeIdentifiers>linux-x64;linux-arm64;win-x64;osx-arm64;osx-x64</RuntimeIdentifiers>
+    <AssemblyName>cairn-server</AssemblyName>
+    <RootNamespace>Cairn.Server</RootNamespace>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <CairnSkillPackagesDir Condition="'$(CairnSkillPackagesDir)' == ''">$(MSBuildThisFileDirectory)../../artifacts/skills</CairnSkillPackagesDir>
+    <CairnReleasePython Condition="'$(CairnReleasePython)' == '' and '$(OS)' == 'Windows_NT'">python</CairnReleasePython>
+    <CairnReleasePython Condition="'$(CairnReleasePython)' == ''">python3</CairnReleasePython>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AngleSharp" Version="1.9.0" />
+    <PackageReference Include="DiffPlex" Version="1.9.0" />
+    <PackageReference Include="HtmlSanitizer" Version="10.0.1120" />
+    <PackageReference Include="Markdig" Version="1.5.1" />
+    <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.14" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.14" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.14">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.4.0" />
+    <PackageReference Include="Npgsql" Version="10.0.0" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.0" />
+    <PackageReference Include="OpenIddict.EntityFrameworkCore" Version="7.8.0" />
+    <PackageReference Include="OpenIddict.Server.AspNetCore" Version="7.8.0" />
+    <PackageReference Include="OpenIddict.Validation.AspNetCore" Version="7.8.0" />
+    <PackageReference Include="OpenIddict.Validation.ServerIntegration" Version="7.8.0" />
+    <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.18.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Cairn.Server.Tests" />
+    <EmbeddedResource Include="Mcp/CairnAccessPolicy.md" LogicalName="CairnAccessPolicy.md" />
+    <EmbeddedResource Include="AgentInstructions/BuiltInAgentRuleTemplates.md"
+                      LogicalName="BuiltInAgentRuleTemplates.md" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="../../web/dist/**/*" Link="wwwroot/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="../../viewer/dist/**/*" Link="wwwroot/_viewer/pdf/%(RecursiveDir)%(Filename)%(Extension)"
+             CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(CairnRequireReleaseAssets)' == 'true'">
+    <CairnSkillPlatform Include="windows-x64;macos-arm64;macos-x64;linux-x64" />
+    <Content Include="@(CairnSkillPlatform->'$(CairnSkillPackagesDir)/cairn-skill-%(Identity).zip');
+                      @(CairnSkillPlatform->'$(CairnSkillPackagesDir)/cairn-skill-%(Identity).zip.sha256')"
+             Link="downloads/%(Filename)%(Extension)" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="ValidateCairnReleaseAssets" BeforeTargets="PrepareForBuild;ComputeFilesToPublish"
+          Condition="'$(CairnRequireReleaseAssets)' == 'true'">
+    <Exec Command="&quot;$(CairnReleasePython)&quot; &quot;$(MSBuildThisFileDirectory)../../scripts/validate_release_assets.py&quot; &quot;$(MSBuildThisFileDirectory)../../web/dist&quot; &quot;$(MSBuildThisFileDirectory)../../viewer/dist&quot; &quot;$(CairnSkillPackagesDir)&quot;"
+          WorkingDirectory="$(MSBuildProjectDirectory)" />
+  </Target>
+
+</Project>

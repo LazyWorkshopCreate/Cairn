@@ -1,0 +1,30 @@
+* text=auto eol=lf
+
+*.sh   text eol=lf
+*.py   text eol=lf
+*.yml  text eol=lf
+*.yaml text eol=lf
+*.sql  text eol=lf
+*.md   text eol=lf
+*.json text eol=lf
+*.cs   text eol=lf
+*.csproj text eol=lf
+*.slnx text eol=lf
+*.ts   text eol=lf
+*.vue  text eol=lf
+*.rs   text eol=lf
+*.toml text eol=lf
+
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.ico   binary
+*.icns  binary
+*.pdf   binary
+*.zip   binary
+*.exe   binary
+*.dmg   binary
+*.pkg   binary
+*.deb   binary
+*.bcmap binary
+*.woff2 binary

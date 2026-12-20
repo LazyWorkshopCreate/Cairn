@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+if [ "$1" = configure ]; then
+    if ! getent group cairn >/dev/null; then
+        addgroup --system cairn
+    fi
+    if ! getent passwd cairn >/dev/null; then
+        adduser --system --ingroup cairn --home /var/lib/cairn --no-create-home cairn
+    fi
+    if [ ! -d /var/lib/cairn ]; then
+        install -d -m 0700 -o cairn -g cairn /var/lib/cairn
+    fi
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        if [ -n "${2:-}" ] && systemctl is-active --quiet cairn-server.service; then
+            systemctl restart cairn-server.service
+        fi
+    fi
+fi

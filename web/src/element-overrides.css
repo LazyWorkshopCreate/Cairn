@@ -1,0 +1,51 @@
+/* Element Plus base styles load with the async workbench chunk, so equal-specificity
+   theme overrides must be imported after element-plus/dist/index.css to keep the
+   original cascade order from main.ts. */
+.el-dialog {
+  border-radius: 10px;
+}
+.el-dialog__title {
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 650;
+}
+.el-button {
+  border-radius: 6px;
+  font-size: 12px;
+}
+.el-input__wrapper {
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--control-border) inset;
+}
+.el-input__wrapper.is-focus {
+  box-shadow: 0 0 0 1px var(--accent) inset, 0 0 0 3px rgba(11, 107, 95, .12);
+}
+.el-select__wrapper {
+  border-radius: 6px;
+}
+.el-message-box {
+  border-radius: 10px;
+}
+.el-overlay {
+  backdrop-filter: blur(1px);
+}
+
+@media (min-width: 761px) {
+  .el-dialog__headerbtn {
+    width: 32px;
+    height: 32px;
+    top: 10px;
+    right: 10px;
+  }
+}
+
+@media (max-width: 760px) {
+  .el-button {
+    min-height: 44px;
+    height: auto;
+  }
+  .el-select__wrapper {
+    min-height: 44px;
+    height: auto;
+  }
+}

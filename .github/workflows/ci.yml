@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify Cairn (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Install Linux desktop and PostgreSQL 18 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config libssl-dev
+          curl --fail --silent --show-error --retry 3 --location https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor --output /usr/share/keyrings/cairn-pgdg.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cairn-pgdg.gpg] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/cairn-pgdg.list
+          sudo apt-get update
+          sudo install -d /etc/postgresql-common
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
+          sudo apt-get install -y postgresql-18
+
+      - name: Verify documentation links and packaging scripts
+        run: |
+          bash -n .github/scripts/check-release-assets.sh deploy/macos/scripts/*.sh scripts/package_linux_server.sh
+          python3 scripts/check_docs_links.py --include-archive
+          python3 scripts/test_check_docs_links.py
+          python3 scripts/test_packaging_scripts.py
+
+      - name: Install, check, test, and build Web, Viewer, and Desktop assets
+        run: |
+          npm --prefix web ci
+          npm --prefix viewer ci
+          npm --prefix desktop ci
+          npm --prefix web run typecheck
+          npm --prefix web test
+          npm --prefix web run build
+          npm --prefix viewer run build
+          node desktop/stage.mjs
+
+      - name: Verify Rust CLI and offline Skill packaging
+        run: |
+          cargo fmt --manifest-path cli/Cargo.toml --check
+          cargo clippy --manifest-path cli/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path cli/Cargo.toml --locked
+          cargo build --locked --manifest-path cli/Cargo.toml
+          python3 scripts/test_package_skill.py
+
+      - name: Verify Rust Desktop crate
+        run: |
+          cargo fmt --manifest-path desktop/src-tauri/Cargo.toml --check
+          cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked
+
+      - name: Restore .NET dependencies and verify EF model & Server Release suite
+        run: |
+          set -euo pipefail
+          pgdir=$(mktemp -d "${RUNNER_TEMP}/cairn-ci-pg.XXXXXX")
+          pgport=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
+          cleanup() {
+            if [[ -f "$pgdir/data/postmaster.pid" ]]; then
+              /usr/lib/postgresql/18/bin/pg_ctl -D "$pgdir/data" -m fast stop >/dev/null 2>&1 || true
+            fi
+            rm -rf "$pgdir"
+          }
+          trap cleanup EXIT
+          mkdir -p "$pgdir/data" "$pgdir/sock"
+          chmod 700 "$pgdir/data" "$pgdir/sock"
+          /usr/lib/postgresql/18/bin/initdb -D "$pgdir/data" -U postgres --auth=trust --encoding=UTF8 --locale=C >/dev/null
+          /usr/lib/postgresql/18/bin/pg_ctl -D "$pgdir/data" -l "$pgdir/pg.log" -o "-h 127.0.0.1 -p $pgport -k $pgdir/sock -c timezone=Asia/Shanghai" start >/dev/null
+          /usr/lib/postgresql/18/bin/createdb -h 127.0.0.1 -p "$pgport" -U postgres cairn
+          /usr/lib/postgresql/18/bin/psql -h 127.0.0.1 -p "$pgport" -U postgres -d cairn -c "ALTER USER postgres WITH PASSWORD 'postgres';" >/dev/null
+          dotnet tool restore
+          dotnet restore Cairn.slnx --locked-mode
+          ConnectionStrings__Main="Host=127.0.0.1;Port=$pgport;Database=cairn;Username=postgres;Password=postgres" \
+            dotnet ef migrations has-pending-model-changes --project src/Cairn.Server
+          CAIRN_TEST_PG_ADMIN_CONNECTION_STRING="Host=127.0.0.1;Port=$pgport;Database=postgres;Username=postgres;Password=postgres" \
+            dotnet test --project tests/Cairn.Server.Tests/Cairn.Server.Tests.csproj -c Release

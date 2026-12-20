@@ -1,0 +1,28 @@
+# CAIRN_PUBLIC_BASE_URL=https://cairn.example.com
+# CAIRN_SITES_BASE_URL=https://sites.example.com
+# CAIRN_SITES_WILDCARD_ENABLED=true
+# CAIRN_KNOWN_PROXIES=127.0.0.1（Compose 使用 ingress 网关）
+# 为管理域、站点主域和泛域名配置 DNS。泛域名证书需通过 DNS-01 预先签发。
+
+(cairn_upstream) {
+    request_body {
+        max_size 150MB
+    }
+    reverse_proxy 127.0.0.1:18760 {
+        header_up Host {http.request.host}
+        header_up X-Forwarded-For {http.request.remote.host}
+        header_up X-Forwarded-Proto {http.request.scheme}
+        # Range、If-Range、206、Content-Range 和 CSP 由源站处理并透传。
+        flush_interval -1
+    }
+}
+
+cairn.example.com {
+    import cairn_upstream
+}
+
+sites.example.com, *.sites.example.com {
+    # 证书需同时覆盖 sites.example.com 与 *.sites.example.com。
+    tls /etc/cairn/tls/sites-fullchain.pem /etc/cairn/tls/sites-key.pem
+    import cairn_upstream
+}

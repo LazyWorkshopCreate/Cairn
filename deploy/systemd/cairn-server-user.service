@@ -1,0 +1,16 @@
+[Unit]
+Description=Cairn Server
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/cairn/server.env
+ExecStart=%h/.local/opt/cairn-server/cairn-server
+Restart=on-failure
+TimeoutStopSec=90s
+KillSignal=SIGTERM
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

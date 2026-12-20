@@ -1,0 +1,16 @@
+{
+  "productName": "cairn-desktop",
+  "bundle": {
+    "targets": [
+      "deb"
+    ],
+    "linux": {
+      "deb": {
+        "depends": [
+          "ca-certificates"
+        ],
+        "desktopTemplate": "linux/workbench.desktop.hbs"
+      }
+    }
+  }
+}

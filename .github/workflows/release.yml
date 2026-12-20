@@ -1,0 +1,358 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Existing release notes tag for the package rehearsal
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Validate release tag and notes
+    if: github.repository == 'LazyWorkshopCreate/Cairn' && !github.event.repository.private
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Parse tag and verify release notes and package metadata
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.version || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v([0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?)$ ]]; then
+            echo "Expected a version tag such as v0.1.0 or v0.1.0-rc.1" >&2
+            exit 1
+          fi
+          version="${BASH_REMATCH[1]}"
+          notes_file="docs/releases/${RELEASE_TAG}.md"
+          if [[ ! -s "$notes_file" ]]; then
+            echo "Expected non-empty release notes at $notes_file" >&2
+            exit 1
+          fi
+          python3 -c '
+          import json, pathlib, sys, tomllib
+          version = sys.argv[1]
+          assert json.loads(pathlib.Path("desktop/package.json").read_text("utf-8"))["version"] == version, "desktop/package.json mismatch"
+          assert json.loads(pathlib.Path("desktop/src-tauri/tauri.conf.json").read_text("utf-8"))["version"] == version, "tauri.conf.json mismatch"
+          assert tomllib.loads(pathlib.Path("desktop/src-tauri/Cargo.toml").read_text("utf-8"))["package"]["version"] == version, "desktop Cargo.toml mismatch"
+          assert tomllib.loads(pathlib.Path("cli/Cargo.toml").read_text("utf-8"))["package"]["version"] == version, "cli Cargo.toml mismatch"
+          ' "$version"
+          printf 'tag=%s\nversion=%s\n' "$RELEASE_TAG" "$version" >> "$GITHUB_OUTPUT"
+
+  verify:
+    name: Verify release source
+    needs: prepare
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  skills:
+    name: Build multi-platform Skill packages
+    needs: prepare
+    uses: ./.github/workflows/build-skill-packages.yml
+    permissions:
+      contents: read
+
+  packages:
+    name: Package Cairn (${{ matrix.rid }})
+    needs: [prepare, skills]
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            rid: linux-x64
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+          - os: windows-latest
+            rid: win-x64
+          - os: macos-15
+            rid: osx-arm64
+          - os: macos-15-intel
+            rid: osx-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      RID: ${{ matrix.rid }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68 # v6.0.0
+        with:
+          global-json-file: global.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cairn-skill-*
+          merge-multiple: true
+          path: artifacts/skills
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev pkg-config libssl-dev
+          curl --fail --silent --show-error --retry 3 --location https://www.postgresql.org/media/keys/ACCC4CF8.asc | sudo gpg --dearmor --output /usr/share/keyrings/cairn-pgdg.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cairn-pgdg.gpg] https://apt.postgresql.org/pub/repos/apt noble-pgdg main" | sudo tee /etc/apt/sources.list.d/cairn-pgdg.list
+          sudo apt-get update
+          # Suppress the distro cluster; Cairn owns the embedded instance.
+          sudo install -d /etc/postgresql-common
+          echo 'create_main_cluster = false' | sudo tee /etc/postgresql-common/createcluster.conf
+          sudo apt-get install -y postgresql-18
+      - name: Build frontend and publish Cairn Server
+        run: |
+          npm --prefix web ci
+          npm --prefix viewer ci
+          npm --prefix desktop ci
+          npm --prefix web run build
+          npm --prefix viewer run build
+          dotnet publish src/Cairn.Server -c Release -r "$RID" --self-contained true \
+            -p:RestoreLockedMode=true -p:CairnRequireReleaseAssets=true \
+            -p:Version="$VERSION" -p:InformationalVersion="$VERSION" \
+            -o "$GITHUB_WORKSPACE/publish"
+          python scripts/test_packaging_scripts.py
+          mkdir -p release
+          test "$(node -p 'require("./desktop/package.json").version')" = "$VERSION"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then test "$GITHUB_REF_NAME" = "v$VERSION"; fi
+      - name: Configure Windows OpenSSL build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $perl = 'C:\Strawberry\perl\bin\perl.exe'
+          if (-not (Test-Path $perl)) {
+            choco install strawberryperl -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (-not (Test-Path $perl)) { throw "Strawberry Perl not found at $perl" }
+          & $perl -MLocale::Maketext::Simple -e "print 'PERL_OK'"
+          if ($LASTEXITCODE -ne 0) { throw 'Strawberry Perl missing Locale::Maketext::Simple.' }
+          $nasm = (Get-Command nasm -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+          if (-not $nasm) {
+            foreach ($candidate in @('C:\Program Files\NASM\nasm.exe', "${env:ProgramFiles(x86)}\NASM\nasm.exe")) {
+              if (Test-Path $candidate) {
+                $nasm = $candidate
+                break
+              }
+            }
+          }
+          if (-not $nasm) {
+            choco install nasm -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $nasm = (Get-Command nasm -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+            if (-not $nasm) {
+              foreach ($candidate in @('C:\Program Files\NASM\nasm.exe', "${env:ProgramFiles(x86)}\NASM\nasm.exe")) {
+                if (Test-Path $candidate) {
+                  $nasm = $candidate
+                  break
+                }
+              }
+            }
+          }
+          if (-not $nasm) { throw 'NASM executable not found.' }
+          (Split-Path $perl -Parent) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          (Split-Path $nasm -Parent) | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          "PERL=$perl" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "OPENSSL_SRC_PERL=$perl" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - name: Build Tauri desktop (Unix)
+        if: runner.os != 'Windows'
+        working-directory: desktop
+        run: |
+          case "$RUNNER_OS" in
+            Linux) npm run build -- --bundles deb -- --locked ;;
+            macOS) npm run build -- --bundles app --no-sign -- --locked ;;
+          esac
+      - name: Build Tauri desktop (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        working-directory: desktop
+        run: |
+          where perl || exit /b 1
+          call npm run build -- --no-bundle -- --locked || exit /b 1
+      - name: Build Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          scripts/package_linux_server.sh --publish publish --version "$VERSION" --output release --pg-dir /usr/lib/postgresql/18
+          cp desktop/src-tauri/target/release/bundle/deb/*.deb "release/cairn-desktop-$RID.deb"
+      - name: Build Windows NSIS package
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $filename = 'postgresql-18.7-1-windows-x64-binaries.zip'
+          $url = "https://get.enterprisedb.com/postgresql/$filename"
+          Invoke-WebRequest $url -OutFile "$env:RUNNER_TEMP\$filename"
+          $sha = ((Invoke-WebRequest "$url.sha256").Content -split '\s+')[0]
+          if ($sha -ne (Get-FileHash "$env:RUNNER_TEMP\$filename" -Algorithm SHA256).Hash) { throw 'Invalid PostgreSQL binary ZIP checksum.' }
+          Remove-Item "$env:RUNNER_TEMP\cairn-postgres" -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive "$env:RUNNER_TEMP\$filename" "$env:RUNNER_TEMP\cairn-postgres"
+          Remove-Item publish\postgres -Recurse -Force -ErrorAction SilentlyContinue
+          Move-Item "$env:RUNNER_TEMP\cairn-postgres\pgsql" publish\postgres
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /codepage:65001 /target:winexe "/out:$env:RUNNER_TEMP\CairnLauncher.exe" /reference:System.ServiceProcess.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll /reference:Microsoft.CSharp.dll deploy\windows\CairnLauncher.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location deploy\windows
+          try {
+            & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" "/DVERSION=$env:VERSION" "/DSERVER_DIR=$env:GITHUB_WORKSPACE\publish" "/DDESKTOP_EXE=$env:GITHUB_WORKSPACE\desktop\src-tauri\target\release\cairn-desktop.exe" "/DLAUNCHER_EXE=$env:RUNNER_TEMP\CairnLauncher.exe" "/DOUTPUT_EXE=$env:GITHUB_WORKSPACE\release\cairn-desktop-windows-x64.exe" cairn-installer.nsi
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally { Pop-Location }
+      - name: Package macOS Server and Desktop bundles
+        if: runner.os == 'macOS'
+        env:
+          CAIRN_APP_SIGN_IDENTITY: ${{ secrets.CAIRN_APP_SIGN_IDENTITY }}
+          CAIRN_INSTALLER_SIGN_IDENTITY: ${{ secrets.CAIRN_INSTALLER_SIGN_IDENTITY }}
+          CAIRN_CERTIFICATE_P12_BASE64: ${{ secrets.CAIRN_CERTIFICATE_P12_BASE64 }}
+          CAIRN_CERTIFICATE_PASSWORD: ${{ secrets.CAIRN_CERTIFICATE_PASSWORD }}
+          CAIRN_NOTARY_API_KEY_BASE64: ${{ secrets.CAIRN_NOTARY_API_KEY_BASE64 }}
+          CAIRN_NOTARY_KEY_ID: ${{ secrets.CAIRN_NOTARY_KEY_ID }}
+          CAIRN_NOTARY_ISSUER: ${{ secrets.CAIRN_NOTARY_ISSUER }}
+          CAIRN_NOTARY_PROFILE: cairn-release
+        run: |
+          sudo sntp -sS time.apple.com || true
+          deploy/macos/scripts/build_postgres.sh "$GITHUB_WORKSPACE/publish/postgres"
+          app=desktop/src-tauri/target/release/bundle/macos/Cairn.app
+          if [[ -n "${CAIRN_CERTIFICATE_P12_BASE64:-}" ]]; then
+            scratch=$(mktemp -d)
+            trap 'security delete-keychain "$scratch/signing.keychain-db" || true; rm -rf "$scratch"' EXIT
+            security create-keychain -p "$RUNNER_TRACKING_ID" "$scratch/signing.keychain-db"
+            security set-keychain-settings -lut 14400 "$scratch/signing.keychain-db"
+            security unlock-keychain -p "$RUNNER_TRACKING_ID" "$scratch/signing.keychain-db"
+            security list-keychains -d user -s "$scratch/signing.keychain-db"
+            python -c 'import base64,os,pathlib,sys; pathlib.Path(sys.argv[1]).write_bytes(base64.b64decode(os.environ["CAIRN_CERTIFICATE_P12_BASE64"])); pathlib.Path(sys.argv[2]).write_bytes(base64.b64decode(os.environ["CAIRN_NOTARY_API_KEY_BASE64"]))' "$scratch/cert.p12" "$scratch/notary.p8"
+            security import "$scratch/cert.p12" -k "$scratch/signing.keychain-db" -P "$CAIRN_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productbuild
+            security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$RUNNER_TRACKING_ID" "$scratch/signing.keychain-db"
+            xcrun notarytool store-credentials "$CAIRN_NOTARY_PROFILE" --key "$scratch/notary.p8" --key-id "$CAIRN_NOTARY_KEY_ID" --issuer "$CAIRN_NOTARY_ISSUER" --keychain "$scratch/signing.keychain-db"
+            export CAIRN_NOTARY_KEYCHAIN="$scratch/signing.keychain-db"
+            deploy/macos/scripts/sign_and_notarize_macos.sh tree publish
+            deploy/macos/scripts/sign_and_notarize_macos.sh app "$app"
+            deploy/macos/scripts/build_macos_pkg.sh publish "$app" "$VERSION" "release/cairn-${RID/osx/macos}.pkg"
+            deploy/macos/scripts/build_macos_dmg.sh "$app" "release/cairn-desktop-${RID/osx/macos}.dmg"
+          else
+            echo "::notice::Apple signing secrets are not configured; packaging unsigned ad-hoc macOS bundles."
+            deploy/macos/scripts/sign_and_notarize_macos.sh adhoc publish
+            deploy/macos/scripts/sign_and_notarize_macos.sh adhoc "$app"
+            deploy/macos/scripts/build_macos_pkg.sh --unsigned publish "$app" "$VERSION" "release/cairn-${RID/osx/macos}.pkg"
+            deploy/macos/scripts/build_macos_dmg.sh --unsigned "$app" "release/cairn-desktop-${RID/osx/macos}.dmg"
+          fi
+      - name: Write per-job release checksums
+        run: |
+          python -c 'import hashlib,pathlib; files=sorted(pathlib.Path("release").iterdir()); assert files; pathlib.Path("release/SHA256SUMS").write_text("".join(hashlib.sha256(f.read_bytes()).hexdigest()+"  "+f.name+"\n" for f in files), encoding="ascii", newline="\n")'
+      - uses: ./.github/actions/upload-release-artifact
+        with:
+          name: cairn-release-${{ matrix.rid }}
+          path: release/*
+
+  verify-assets:
+    name: Verify assembled release assets
+    needs: [prepare, skills, packages]
+    runs-on: ubuntu-24.04
+    outputs:
+      artifact-id: ${{ steps.verified-assets.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/download-release-artifact
+        with:
+          pattern: cairn-release-*
+          merge-multiple: 'false'
+          path: downloaded-packages
+      - uses: ./.github/actions/download-release-artifact
+        with:
+          pattern: cairn-skill-*
+          merge-multiple: 'true'
+          path: skill-assets
+      - name: Assemble assets and generate unified SHA256SUMS
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p release-assets
+          python3 -c '
+          import pathlib, re, shutil
+          root = pathlib.Path("downloaded-packages")
+          selected = {}
+          for folder in sorted(root.iterdir()):
+              if not folder.is_dir():
+                  continue
+              m = re.fullmatch(r"(.+)-attempt-(\d+)(-retry)?", folder.name)
+              assert m, f"Unexpected package artifact folder: {folder.name}"
+              key = m.group(1)
+              rank = (int(m.group(2)), 1 if m.group(3) else 0)
+              if key not in selected or rank > selected[key][0]:
+                  selected[key] = (rank, folder)
+          assert len(selected) == 5, f"Expected 5 package artifact groups, found {sorted(selected)}"
+          dest = pathlib.Path("release-assets")
+          for _, folder in sorted(selected.values()):
+              for item in folder.iterdir():
+                  if item.name == "SHA256SUMS":
+                      continue
+                  shutil.copy2(item, dest / item.name)
+          '
+          (cd skill-assets && sha256sum --check cairn-skill-*.zip.sha256)
+          cp skill-assets/cairn-skill-*.zip release-assets/
+          bash .github/scripts/check-release-assets.sh release-assets "$RELEASE_VERSION"
+      - uses: ./.github/actions/upload-release-artifact
+        id: verified-assets
+        with:
+          name: verified-release-assets
+          path: release-assets/
+
+  publish:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [prepare, verify, verify-assets]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/download-release-artifact
+        with:
+          artifact-ids: ${{ needs.verify-assets.outputs.artifact-id }}
+          path: release-assets
+      - name: Check transferred assets and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          (cd release-assets && sha256sum --check SHA256SUMS)
+          notes_file="docs/releases/${RELEASE_TAG}.md"
+          test -s "$notes_file"
+          release_flags=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then release_flags+=(--prerelease); fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release edit "$RELEASE_TAG" --title "$RELEASE_TAG" --notes-file "$notes_file" "${release_flags[@]}"
+            gh release upload "$RELEASE_TAG" release-assets/* --clobber
+          else
+            gh release create "$RELEASE_TAG" release-assets/* --verify-tag --title "$RELEASE_TAG" --notes-file "$notes_file" "${release_flags[@]}"
+          fi

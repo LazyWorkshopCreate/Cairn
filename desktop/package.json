@@ -1,0 +1,13 @@
+{
+  "name": "cairn-desktop",
+  "private": true,
+  "version": "0.1.0-rc.1",
+  "scripts": {
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "stage": "npm --prefix ../web run build && npm --prefix ../viewer run build && node stage.mjs"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.10.0"
+  }
+}

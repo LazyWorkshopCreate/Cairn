@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+
+uid=$(/usr/bin/stat -f %u /dev/console)
+user=$(/usr/bin/stat -f %Su /dev/console)
+if [[ "$uid" -lt 500 || "$user" = loginwindow ]]; then
+    echo "Cairn Server installation requires a signed-in macOS console user." >&2
+    exit 1
+fi
+home=$(/usr/bin/dscl . -read "/Users/$user" NFSHomeDirectory | /usr/bin/sed 's/^NFSHomeDirectory: //')
+[[ "$home" = /* && -d "$home" && "$home" != /var/root ]]
+# Drop privileges before following any paths inside the user's home.
+agent="$home/Library/LaunchAgents/io.cairn.server.plist"
+template="/Library/Application Support/Cairn/Server/io.cairn.server.plist.template"
+/bin/launchctl bootout "gui/$uid/io.cairn.server" 2>/dev/null || true
+/usr/bin/sudo -u "#$uid" /bin/mkdir -p "$home/Library/LaunchAgents"
+/usr/bin/sudo -u "#$uid" /bin/cp "$template" "$agent"
+/bin/launchctl bootstrap "gui/$uid" "$agent"

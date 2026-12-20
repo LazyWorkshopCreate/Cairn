@@ -1,0 +1,60 @@
+# 作为 nginx http {} 内的配置加载。
+# CAIRN_PUBLIC_BASE_URL=https://cairn.example.com
+# CAIRN_SITES_BASE_URL=https://sites.example.com
+# CAIRN_SITES_WILDCARD_ENABLED=true
+# CAIRN_KNOWN_PROXIES=127.0.0.1（Compose 使用 ingress 网关）
+# sites 证书需同时覆盖主域与泛域名，通过 DNS-01 签发。
+server {
+    listen 80;
+    server_name cairn.example.com sites.example.com *.sites.example.com;
+    return 308 https://$host$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name cairn.example.com;
+    ssl_certificate /etc/cairn/tls/cairn-fullchain.pem;
+    ssl_certificate_key /etc/cairn/tls/cairn-key.pem;
+
+    client_max_body_size 150m;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Range $http_range;
+    proxy_set_header If-Range $http_if_range;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 300s;
+
+    # OIDC 请求和错误日志可能包含仅供回调使用的授权码及 state。
+    location ~* ^/v1/auth/oidc(/|$) {
+        access_log off;
+        error_log /dev/null;
+        proxy_pass http://127.0.0.1:18760;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:18760;
+    }
+}
+
+server {
+    listen 443 ssl;
+    server_name sites.example.com *.sites.example.com;
+    ssl_certificate /etc/cairn/tls/sites-fullchain.pem;
+    ssl_certificate_key /etc/cairn/tls/sites-key.pem;
+
+    client_max_body_size 150m;
+    location / {
+        proxy_pass http://127.0.0.1:18760;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Range $http_range;
+        proxy_set_header If-Range $http_if_range;
+        proxy_request_buffering off;
+        proxy_buffering off;
+        proxy_read_timeout 300s;
+    }
+}

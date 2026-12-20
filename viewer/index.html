@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>文档查看器</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: #eef1f0;
+      color: #18332d;
+      font-family: system-ui, "Noto Sans SC", "Microsoft YaHei", sans-serif;
+    }
+    #shell {
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      height: 100dvh;
+    }
+    #bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: calc(8px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) 8px max(12px, env(safe-area-inset-left, 0px));
+      background: #fff;
+      border-bottom: 1px solid #d9e2df;
+      flex: 0 0 auto;
+    }
+    #controls {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 0 0 auto;
+    }
+    #bar button {
+      min-width: 44px;
+      min-height: 44px;
+      padding: 0 10px;
+      border: 1px solid #c9d6d2;
+      border-radius: 8px;
+      background: #f6f9f8;
+      color: #18332d;
+      cursor: pointer;
+      font-size: 14px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    #bar button:disabled { opacity: .45; cursor: default; }
+    #bar button:focus-visible { outline: 2px solid #0b6b5f; outline-offset: 2px; }
+    #status {
+      flex: 1 1 auto;
+      min-width: 0;
+      font-size: 13px;
+      padding-left: 8px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    #stage {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      -webkit-overflow-scrolling: touch;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 14px max(12px, env(safe-area-inset-right, 0px)) 16px max(12px, env(safe-area-inset-left, 0px));
+    }
+    canvas {
+      display: block;
+      flex: 0 0 auto;
+      background: #fff;
+      box-shadow: 0 2px 12px rgba(0,0,0,.14);
+    }
+    #error { display: none; padding: 20px; color: #8a1f1f; font-size: 14px; }
+
+    @media (max-width: 760px), (pointer: coarse) and (max-height: 520px) {
+      #bar {
+        display: contents;
+      }
+      #status {
+        order: 1;
+        flex: 0 0 auto;
+        width: 100%;
+        padding: calc(8px + env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) 8px max(12px, env(safe-area-inset-left, 0px));
+        background: #fff;
+        border-bottom: 1px solid #d9e2df;
+        text-align: center;
+        font-size: 13px;
+        font-weight: 600;
+      }
+      #stage {
+        order: 2;
+        padding: 10px max(8px, env(safe-area-inset-right, 0px)) 12px max(8px, env(safe-area-inset-left, 0px));
+      }
+      #error { order: 2; }
+      #controls {
+        order: 3;
+        width: 100%;
+        display: grid;
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+        gap: 6px;
+        padding: 8px max(10px, env(safe-area-inset-right, 0px)) calc(10px + env(safe-area-inset-bottom, 0px)) max(10px, env(safe-area-inset-left, 0px));
+        background: #fff;
+        border-top: 1px solid #d9e2df;
+      }
+      #controls button {
+        width: 100%;
+        min-width: 0;
+        min-height: 44px;
+        padding: 0 4px;
+        font-size: 13px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="shell">
+    <div id="bar">
+      <div id="controls">
+        <button id="prev" type="button" disabled>上一页</button>
+        <button id="next" type="button" disabled>下一页</button>
+        <button id="zoom-out" type="button">缩小</button>
+        <button id="fit" type="button">适应</button>
+        <button id="zoom-in" type="button">放大</button>
+      </div>
+      <span id="status">等待文档…</span>
+    </div>
+    <div id="stage"><canvas id="page" width="1" height="1"></canvas></div>
+    <div id="error"></div>
+  </div>
+  <script type="module" src="/src/viewer.js"></script>
+</body>
+</html>

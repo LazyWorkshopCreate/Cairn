@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>Cairn</title>
+    <options customize="allow" require-scripts="false"/>
+    <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="server"/>
+        <line choice="desktop"/>
+    </choices-outline>
+    <choice id="server" title="Cairn Server" start_selected="true">
+        <pkg-ref id="io.cairn.server"/>
+    </choice>
+    <choice id="desktop" title="Cairn Desktop" start_selected="true">
+        <pkg-ref id="io.cairn.desktop"/>
+    </choice>
+    <pkg-ref id="io.cairn.server">server.pkg</pkg-ref>
+    <pkg-ref id="io.cairn.desktop">desktop.pkg</pkg-ref>
+</installer-gui-script>

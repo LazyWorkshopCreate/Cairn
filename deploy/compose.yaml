@@ -1,0 +1,76 @@
+services:
+  cairn-server:
+    image: ${CAIRN_IMAGE:?Set CAIRN_IMAGE to the Cairn server image}
+    user: "1654:1654"
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 90s
+    environment:
+      CAIRN_DB_MODE: External
+      CAIRN_BIND_HOST: 0.0.0.0
+      CAIRN_PORT: "18760"
+      CAIRN_DATA_DIR: /var/lib/cairn
+      CAIRN_PUBLIC_BASE_URL: ${CAIRN_PUBLIC_BASE_URL:?Set the HTTPS management origin}
+      CAIRN_SITES_BASE_URL: ${CAIRN_SITES_BASE_URL:-}
+      CAIRN_SITES_WILDCARD_ENABLED: ${CAIRN_SITES_WILDCARD_ENABLED:-false}
+      CAIRN_KNOWN_PROXIES: ${CAIRN_KNOWN_PROXIES:?Set the proxy gateway address}
+      CAIRN_AUTH_MODE: ${CAIRN_AUTH_MODE:-PersonalLocal}
+      Auth__Oidc__Authority: ${Auth__Oidc__Authority:-}
+      Auth__Oidc__ClientId: ${Auth__Oidc__ClientId:-}
+      Auth__Oidc__ClientSecret: ${Auth__Oidc__ClientSecret:-}
+      Auth__Oidc__Scopes: ${Auth__Oidc__Scopes:-openid profile email}
+      Auth__Oidc__OwnerSubject: ${Auth__Oidc__OwnerSubject:-}
+      Auth__Oidc__OwnerEmail: ${Auth__Oidc__OwnerEmail:-}
+      Auth__Oidc__AllowLocalLoopbackWithoutLogin: ${Auth__Oidc__AllowLocalLoopbackWithoutLogin:-false}
+      ConnectionStrings__Main: "Host=postgres;Database=cairn;Username=cairn;Password=${CAIRN_POSTGRES_PASSWORD:?Set a random hex password}"
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:18760:18760"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      database:
+      ingress:
+        ipv4_address: 172.31.187.2
+    volumes:
+      - cairn:/var/lib/cairn
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:18760/health/live"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+  postgres:
+    image: postgres:18
+    user: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: cairn
+      POSTGRES_USER: cairn
+      POSTGRES_PASSWORD: ${CAIRN_POSTGRES_PASSWORD:?Set a random hex password}
+      POSTGRES_INITDB_ARGS: --encoding=UTF8 --locale-provider=libc --locale=C
+      TZ: Asia/Shanghai
+    command: ["postgres", "-c", "timezone=Asia/Shanghai"]
+    networks: [database]
+    volumes:
+      - postgres:/var/lib/postgresql
+      - ./linux/init-postgres.sql:/docker-entrypoint-initdb.d/10-cairn.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "cairn", "-d", "cairn"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+networks:
+  database:
+    driver: bridge
+    internal: true
+  ingress:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.187.0/24
+          gateway: 172.31.187.1
+volumes:
+  cairn:
+  postgres:
