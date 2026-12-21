@@ -347,6 +347,461 @@ pub async fn sync_all_observed(
     Ok(report)
 }
 
+async fn with_session<T, F>(state: &crate::state::DesktopState, epoch: u64, f: F) -> Result<T>
+where
+    F: FnOnce(&mut crate::state::Session) -> Result<T>,
+{
+    state.require_access_epoch(epoch)?;
+    let mut guard = state.session_lock().await;
+    state.require_access_epoch(epoch)?;
+    let session = crate::state::require_session(&mut guard)?;
+    f(session)
+}
+
+/// 锁分离版本：仅在读写 SQLite 元数据与 Blob 索引瞬间持 `state.session` 锁，
+/// 网络 I/O（outbox 上传、manifest 拉取、Blob 分段下载）期间完全释放锁，
+/// 确保后台同步大空间时 `local_search` 不被阻塞。
+pub async fn sync_workspace_with_state(
+    state: &crate::state::DesktopState,
+    epoch: u64,
+    client: &ApiClient,
+    token: &str,
+    workspace_id: &str,
+    policy: &DesktopPolicy,
+    observe: ObserveRevisions<'_>,
+) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    let drain =
+        crate::outbox::drain_with_state(state, epoch, client, workspace_id, token, observe).await?;
+    report.revisions = drain.revisions;
+    report.succeeded = drain.succeeded;
+    report.retried = drain.retried;
+    report.failed = drain.failed;
+    report.conflicts += drain.conflicts;
+    report.auth_required = drain.auth_required;
+    if report.auth_required {
+        return Ok(report);
+    }
+
+    const MAX_MANIFEST_ATTEMPTS: usize = 3;
+
+    for _attempt in 0..MAX_MANIFEST_ATTEMPTS {
+        let pull_meta = with_session(state, epoch, |session| {
+            let Mode::Pull(mode_value) = sync_mode(&session.connection, workspace_id)? else {
+                return Ok(None);
+            };
+            if let Some(seconds) = sync::retry_delay(&session.connection, workspace_id)? {
+                return Ok(Some(Err(seconds)));
+            }
+            let (etag, has_applied_manifest): (Option<String>, bool) = session
+                .connection
+                .query_row(
+                    "SELECT manifest_etag, last_synced_at IS NOT NULL FROM workspaces WHERE id=?1",
+                    params![workspace_id],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?
+                .unwrap_or_default();
+            Ok(Some(Ok((
+                mode_value,
+                state.sync_mode_generation(),
+                state.cache_generation(),
+                etag,
+                has_applied_manifest,
+            ))))
+        })
+        .await?;
+
+        let Some(pull_state) = pull_meta else {
+            return Ok(report);
+        };
+        let (mode_value, mode_gen, cache_gen, etag, has_applied_manifest) = match pull_state {
+            Err(seconds) => {
+                report.retry_after_seconds = Some(seconds);
+                return Ok(report);
+            }
+            Ok(values) => values,
+        };
+
+        report.workspaces = 1;
+        let phase = if has_applied_manifest {
+            sync::SyncPhase::Incremental
+        } else {
+            sync::SyncPhase::Initial
+        };
+
+        let fetched = sync::fetch_manifest_with_limits(
+            client,
+            token,
+            workspace_id,
+            etag.as_deref(),
+            policy.manifest_max_bytes,
+            policy.manifest_max_nodes,
+            Some(phase),
+        )
+        .await?;
+        state.require_access_epoch(epoch)?;
+        match fetched {
+            ManifestFetch::RetryAfter(seconds) => {
+                with_session(state, epoch, |session| {
+                    if state.sync_mode_generation() != mode_gen
+                        || !sync::ensure_pull_mode(&session.connection, workspace_id, &mode_value)?
+                    {
+                        return Ok(());
+                    }
+                    sync::remember_retry(&session.connection, workspace_id, seconds)
+                })
+                .await?;
+                report.retry_after_seconds = Some(seconds);
+                return Ok(report);
+            }
+            ManifestFetch::NotModified => {
+                enum NotModifiedStep {
+                    ModeChanged,
+                    StaleCache,
+                    Done,
+                    Download(Vec<sync::MissingBlob>),
+                }
+                let step = with_session(state, epoch, |session| {
+                    if state.sync_mode_generation() != mode_gen
+                        || !sync::ensure_pull_mode(&session.connection, workspace_id, &mode_value)?
+                    {
+                        return Ok(NotModifiedStep::ModeChanged);
+                    }
+                    if state.cache_generation() != cache_gen {
+                        return Ok(NotModifiedStep::StaleCache);
+                    }
+                    let plan = sync::plan_local_missing_blobs(
+                        &session.connection,
+                        workspace_id,
+                        &session.store,
+                    )?;
+                    if plan.is_empty() {
+                        session.connection.execute(
+                            "DELETE FROM sync_read_segments WHERE workspace_id=?1",
+                            [workspace_id],
+                        )?;
+                        touch_verified(&session.connection, workspace_id)?;
+                        return Ok(NotModifiedStep::Done);
+                    }
+                    Ok(NotModifiedStep::Download(plan))
+                })
+                .await?;
+                let plan = match step {
+                    NotModifiedStep::ModeChanged => return Ok(report),
+                    NotModifiedStep::StaleCache => continue,
+                    NotModifiedStep::Done => return Ok(report),
+                    NotModifiedStep::Download(plan) => plan,
+                };
+                let outcome = sync::download_blobs_with_state(
+                    state,
+                    epoch,
+                    client,
+                    token,
+                    workspace_id,
+                    &plan,
+                    policy.cache_limit_bytes,
+                    policy.sync_segment_bytes,
+                    Some(phase),
+                    &mode_value,
+                    mode_gen,
+                )
+                .await?;
+                if outcome.mode_changed {
+                    return Ok(report);
+                }
+                report.quota_exceeded |= outcome.quota_exceeded;
+                report.retry_after_seconds = outcome.retry_after_seconds;
+                let applied = with_session(state, epoch, |session| {
+                    if state.sync_mode_generation() != mode_gen
+                        || !sync::ensure_pull_mode(&session.connection, workspace_id, &mode_value)?
+                    {
+                        return Ok(None);
+                    }
+                    if let Some(seconds) = outcome.retry_after_seconds {
+                        sync::remember_retry(&session.connection, workspace_id, seconds)?;
+                    }
+                    let downloaded = sync::record_blobs(&session.connection, &outcome.stored)?;
+                    if outcome.network_offline {
+                        return Err(crate::error::AppError::NetworkOffline);
+                    }
+                    // 即使其它节点变更触发了 cache_generation 变化，也要立刻为仍匹配当前
+                    // revision 的已修复节点重建 FTS，避免下次 304 跳过已落盘 Blob 造成永久缺索引。
+                    for item in &plan {
+                        if !session.store.exists(&item.hash) {
+                            continue;
+                        }
+                        let still_current: bool = session.connection.query_row(
+                            "SELECT EXISTS(
+                                 SELECT 1 FROM nodes
+                                 WHERE id=?1 AND current_revision_id=?2 AND deleted_at IS NULL
+                             )",
+                            params![item.node_id, item.revision_id],
+                            |row| row.get(0),
+                        )?;
+                        if still_current {
+                            sync::reindex_node(&session.connection, &session.store, &item.node_id)?;
+                        }
+                    }
+                    if state.cache_generation() != cache_gen {
+                        return Ok(Some(Err(downloaded)));
+                    }
+                    touch_verified(&session.connection, workspace_id)?;
+                    Ok(Some(Ok(downloaded)))
+                })
+                .await?;
+                match applied {
+                    None => return Ok(report),
+                    Some(Err(downloaded)) => {
+                        report.downloaded = downloaded;
+                        continue;
+                    }
+                    Some(Ok(downloaded)) => {
+                        report.downloaded = downloaded;
+                        return Ok(report);
+                    }
+                }
+            }
+            ManifestFetch::Restricted => {
+                with_session(state, epoch, |session| {
+                    sync::revoke_classified_cache(
+                        &mut session.connection,
+                        &session.store,
+                        workspace_id,
+                        None,
+                    )?;
+                    sync::revoke_workspace(&session.connection, workspace_id)?;
+                    state.bump_summary_version();
+                    Ok(())
+                })
+                .await?;
+                report.access_lost.push(workspace_id.to_string());
+                return Ok(report);
+            }
+            ManifestFetch::AccessLost => {
+                with_session(state, epoch, |session| {
+                    sync::revoke_workspace(&session.connection, workspace_id)?;
+                    state.bump_summary_version();
+                    Ok(())
+                })
+                .await?;
+                report.access_lost.push(workspace_id.to_string());
+                return Ok(report);
+            }
+            ManifestFetch::Updated { etag, manifest } => {
+                enum PlanStep {
+                    ModeChanged,
+                    StaleCache,
+                    Download(Vec<sync::MissingBlob>),
+                }
+                let plan_step = with_session(state, epoch, |session| {
+                    if let Some(digests) = manifest.cache_revocation_digests.as_ref() {
+                        sync::revoke_classified_cache(
+                            &mut session.connection,
+                            &session.store,
+                            workspace_id,
+                            Some(digests),
+                        )?;
+                        state.bump_summary_version();
+                    }
+                    if state.sync_mode_generation() != mode_gen
+                        || !sync::ensure_pull_mode(&session.connection, workspace_id, &mode_value)?
+                    {
+                        return Ok(PlanStep::ModeChanged);
+                    }
+                    if state.cache_generation() != cache_gen {
+                        return Ok(PlanStep::StaleCache);
+                    }
+                    let plan = sync::plan_missing_blobs_for_mode(
+                        &session.connection,
+                        &manifest,
+                        &session.store,
+                        &mode_value,
+                    )?;
+                    Ok(PlanStep::Download(plan))
+                })
+                .await?;
+                let plan = match plan_step {
+                    PlanStep::ModeChanged => return Ok(report),
+                    PlanStep::StaleCache => continue,
+                    PlanStep::Download(plan) => plan,
+                };
+                let outcome = sync::download_blobs_with_state(
+                    state,
+                    epoch,
+                    client,
+                    token,
+                    workspace_id,
+                    &plan,
+                    policy.cache_limit_bytes,
+                    policy.sync_segment_bytes,
+                    Some(phase),
+                    &mode_value,
+                    mode_gen,
+                )
+                .await?;
+                if outcome.mode_changed {
+                    return Ok(report);
+                }
+                report.quota_exceeded |= outcome.quota_exceeded;
+                report.retry_after_seconds = outcome.retry_after_seconds;
+                enum ApplyStep {
+                    ModeChanged,
+                    StaleCache(usize),
+                    Applied(usize, ApplySummary),
+                }
+                let apply_step = with_session(state, epoch, |session| {
+                    if state.sync_mode_generation() != mode_gen
+                        || !sync::ensure_pull_mode(&session.connection, workspace_id, &mode_value)?
+                    {
+                        return Ok(ApplyStep::ModeChanged);
+                    }
+                    if let Some(seconds) = outcome.retry_after_seconds {
+                        sync::remember_retry(&session.connection, workspace_id, seconds)?;
+                    }
+                    let downloaded = sync::record_blobs(&session.connection, &outcome.stored)?;
+                    if outcome.network_offline {
+                        return Err(crate::error::AppError::NetworkOffline);
+                    }
+                    if state.cache_generation() != cache_gen {
+                        return Ok(ApplyStep::StaleCache(downloaded));
+                    }
+                    let summary = sync::apply_manifest(
+                        &mut session.connection,
+                        &session.store,
+                        &manifest,
+                        &etag,
+                    )?;
+                    if summary.conflicts > 0 {
+                        state.bump_summary_version();
+                    }
+                    Ok(ApplyStep::Applied(downloaded, summary))
+                })
+                .await?;
+                match apply_step {
+                    ApplyStep::ModeChanged => return Ok(report),
+                    ApplyStep::StaleCache(downloaded) => {
+                        report.downloaded = downloaded;
+                        continue;
+                    }
+                    ApplyStep::Applied(downloaded, summary) => {
+                        report.downloaded = downloaded;
+                        report.upserted = summary.upserted;
+                        report.deleted = summary.deleted;
+                        report.conflicts += summary.conflicts;
+                        report.online_only = summary.online_only;
+                        return Ok(report);
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// 全量同步锁分离版本：仅在元数据读写/对账/GC 瞬间持 `state.session` 锁，
+/// 网络 I/O 期间全程释放锁。
+pub async fn sync_all_with_state(
+    state: &crate::state::DesktopState,
+    epoch: u64,
+    client: &ApiClient,
+    token: &str,
+    policy: &DesktopPolicy,
+    observe: ObserveRevisions<'_>,
+) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    let visible = sync::fetch_workspaces(client, token).await?;
+    state.require_access_epoch(epoch)?;
+    let previously_available: Vec<String> = with_session(state, epoch, |session| {
+        let mut stmt = session.connection.prepare(
+            "SELECT w.id FROM workspaces w WHERE w.local_state<>'revoked' AND (w.sync_mode<>'none'
+                OR EXISTS (SELECT 1 FROM revisions r WHERE r.workspace_id=w.id AND r.source='server'))",
+        )?;
+        let rows = stmt
+            .query_map([], |row| row.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    })
+    .await?;
+
+    for workspace in previously_available
+        .iter()
+        .filter(|id| !visible.iter().any(|item| item.id.as_str() == id.as_str()))
+    {
+        state.require_access_epoch(epoch)?;
+        if matches!(
+            sync::fetch_manifest_with_limits(
+                client,
+                token,
+                workspace,
+                None,
+                policy.manifest_max_bytes,
+                policy.manifest_max_nodes,
+                None,
+            )
+            .await,
+            Ok(ManifestFetch::Restricted)
+        ) {
+            with_session(state, epoch, |session| {
+                sync::revoke_classified_cache(
+                    &mut session.connection,
+                    &session.store,
+                    workspace,
+                    None,
+                )?;
+                state.bump_summary_version();
+                Ok(())
+            })
+            .await?;
+        }
+    }
+
+    let purged = with_session(state, epoch, |session| {
+        let purged = sync::reconcile_workspaces_with_policy(
+            &session.connection,
+            &visible,
+            policy.default_offline_personal_workspace,
+        )?;
+        sync::clear_unselected_cache(&session.connection, &session.store)?;
+        if !policy.allow_site_offline {
+            let _ = crate::sites::purge_sites(&session.connection);
+        }
+        if !purged.is_empty() {
+            state.bump_summary_version();
+        }
+        Ok(purged)
+    })
+    .await?;
+    report.access_lost = purged;
+
+    if policy.allow_site_offline {
+        crate::sites::verify_cached_sites_with_state(state, epoch, client, token).await?;
+    }
+
+    for workspace in &visible {
+        let outcome =
+            sync_workspace_with_state(state, epoch, client, token, &workspace.id, policy, observe)
+                .await?;
+        report.merge(outcome);
+        if report.auth_required {
+            break;
+        }
+    }
+
+    with_session(state, epoch, |session| {
+        let _ = crate::security::collect_garbage(&session.connection, &session.store);
+        let _ = crate::security::evict_to_quota(
+            &session.connection,
+            &session.store,
+            policy.cache_limit_bytes,
+        );
+        Ok(())
+    })
+    .await?;
+    Ok(report)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

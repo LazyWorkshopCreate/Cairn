@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { advanceWebAuthBoundary, api, onSessionExpired, refreshWebSession, type BrowserAuthConfig, type Me, type Workspace } from './api'
 import { defineLazyView } from './asyncView'
 import { isDesktopShell } from './platform'
 import { startLayoutTracking, stopLayoutTracking } from './mobile/layout'
+import CairnLogo from './shared/CairnLogo.vue'
+import UiIcon from './shared/UiIcon.vue'
 
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { flushEditorBuffers } from './desktop/editorRecovery'
@@ -21,12 +23,17 @@ import { errorText } from './desktop/errors'
 const WorkbenchView = defineLazyView(() => import('./WorkbenchView.vue'))
 const AssetViewerHost = defineLazyView(() => import('./AssetViewerHost.vue'))
 const TaskAttachmentView = defineLazyView(() => import('./tasks/TaskAttachmentView.vue'))
+const LandingView = defineLazyView(() => import('./landing/LandingView.vue'))
 const route = useRoute()
+const router = useRouter()
 const me = ref<Me>()
 const loading = ref(true)
 const error = ref('')
+const configError = ref('')
 const link = ref('')
 const canBootstrap = ref(false)
+const configPaired = ref(false)
+const canonicalOrigin = ref('')
 const oidcEnabled = ref(false)
 const oidcLoginPath = ref<string | null>(null)
 const oidcPath = '/v1/auth/oidc/login'
@@ -39,7 +46,8 @@ const oidcLoginUrl = computed(() => {
   destination.searchParams.delete('oidc_error')
   destination.searchParams.delete('oidcError')
   const returnTo = destination.pathname + destination.search + destination.hash
-  if (returnTo === '/' || returnTo.startsWith('//') || returnTo.includes('\\')) return oidcLoginPath.value
+  if (returnTo === '/' || returnTo === '/login' || returnTo === '/welcome'
+    || returnTo.startsWith('//') || returnTo.includes('\\')) return oidcLoginPath.value
   return oidcLoginPath.value + '?' + new URLSearchParams({ returnTo })
 })
 
@@ -67,6 +75,12 @@ function oidcErrorText(value: unknown) {
 }
 
 const shell = isDesktopShell()
+const hasOidcError = computed(() => Boolean(oidcErrorText(route.query.oidc_error ?? route.query.oidcError)))
+const isWelcomeRoute = computed(() => !shell && route.name === 'welcome')
+const showLanding = computed(() => !shell && (
+  isWelcomeRoute.value
+  || (route.name === 'home' && !loading.value && !me.value && !configError.value && !hasOidcError.value)
+))
 const access = ref<DesktopAccessStatus>('unpaired')
 const pending = ref<PairingPreview | null>(null)
 const connected = ref(false)
@@ -171,6 +185,7 @@ async function registerDesktopEvents() {
 
 async function signedOut() {
   me.value = undefined
+  configPaired.value = false
   if (shell) {
     await applyAccess('unpaired')
     try { await refreshPendingPairing() }
@@ -184,6 +199,7 @@ async function signedOut() {
 
 async function start(explicit = false) {
   error.value = ''
+  configError.value = ''
   loading.value = true
   try {
     if (shell) {
@@ -194,9 +210,12 @@ async function start(explicit = false) {
       if (!connected.value || !canOpenDesktop.value) return
     } else {
       const config = await api<BrowserAuthConfig>('/v1/auth/config')
+      configPaired.value = config.paired
       canBootstrap.value = config.loopbackBootstrap
       oidcEnabled.value = config.oidcEnabled
       oidcLoginPath.value = validatedOidcLoginPath(config)
+      canonicalOrigin.value = config.canonicalOrigin || ''
+      if (route.name === 'welcome' && !explicit) return
       if (!config.paired) {
         if (!explicit && config.oidcEnabled)
           error.value = oidcErrorText(route.query.oidc_error ?? route.query.oidcError)
@@ -205,6 +224,7 @@ async function start(explicit = false) {
         if (!restored) {
           if (!config.loopbackBootstrap || config.oidcEnabled && !explicit) return
           await api('/v1/auth/bootstrap')
+          configPaired.value = true
         }
       }
     }
@@ -213,8 +233,15 @@ async function start(explicit = false) {
     if (!owner) throw new Error('无法找到默认知识库。')
     sessionStorage.removeItem(signedOutKey)
     me.value = { id: owner.ownerUserId, displayName: 'LocalOwner', defaultWorkspaceId: result.defaultWorkspaceId }
+    if (shell) {
+      if (['home', 'welcome', 'login'].includes(String(route.name))) await router.replace('/knowledge')
+    } else if (route.name === 'home' || route.name === 'login' || (route.name === 'welcome' && explicit)) {
+      await router.replace('/knowledge')
+    }
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '无法连接 Cairn 服务端。'
+    const message = cause instanceof Error ? cause.message : '无法连接 Cairn 服务端。'
+    if (shell) error.value = message
+    else configError.value = message
   } finally { loading.value = false }
 }
 
@@ -229,6 +256,35 @@ function openPairingLink() {
     error.value = '请输入当前 Cairn 服务端的浏览器配对链接。'
   }
 }
+
+async function enterWorkbench() {
+  await router.push('/knowledge')
+  if (!me.value && !loading.value) void start()
+}
+
+async function openLogin() {
+  await router.push('/login')
+}
+
+async function bootstrapFromLanding() {
+  await start(true)
+}
+
+watch(() => route.name, name => {
+  if (shell) {
+    if (me.value && ['home', 'welcome', 'login'].includes(String(name))) void router.replace('/knowledge')
+    return
+  }
+  if (me.value && (name === 'home' || name === 'login')) {
+    void router.replace('/knowledge')
+    return
+  }
+  if (!me.value && !loading.value && name !== 'welcome' && name !== 'login' && name !== 'home') {
+    if (!sessionStorage.getItem(signedOutKey) && (configPaired.value || (canBootstrap.value && !oidcEnabled.value))) {
+      void start()
+    }
+  }
+})
 
 const stop = onSessionExpired(() => { if (me.value) void signedOut() })
 onUnmounted(() => { disposed = true; listeners.forEach(unlisten => unlisten()); stop(); stopLayoutTracking() })
@@ -252,7 +308,18 @@ onMounted(() => {
       @cancel="resetGuard.cancel" @export-and-continue="resetGuard.exportAndContinue"
       @discard-and-continue="resetGuard.discardAndContinue" />
   </template>
-  <div v-if="me" v-show="!shell || canOpenDesktop" class="app-view">
+  <LandingView
+    v-if="showLanding"
+    :signed-in="Boolean(me) || configPaired"
+    :oidc-enabled="oidcEnabled"
+    :oidc-login-url="oidcLoginUrl"
+    :can-bootstrap="canBootstrap"
+    :canonical-origin="canonicalOrigin"
+    @enter-workbench="enterWorkbench"
+    @open-login="openLogin"
+    @bootstrap="bootstrapFromLanding"
+  />
+  <div v-else-if="me && (!shell || canOpenDesktop)" class="app-view">
     <AssetViewerHost v-if="route.name === 'viewer'" :key="route.fullPath" />
     <TaskAttachmentView v-else-if="route.name === 'taskAttachment'"
       :project-id="String(route.params.projectId)" :attachment-id="String(route.params.attachmentId)" />
@@ -260,30 +327,70 @@ onMounted(() => {
       @logout="signedOut" @desktop-access="applyAccess" @editor-buffer-changed="refreshRecoverySummary" />
   </div>
   <main v-else-if="!shell" class="pairing-guide">
-    <h1>Cairn</h1>
-    <p v-if="loading" role="status">正在检查浏览器会话…</p>
-    <div v-else>
-      <a v-if="oidcLoginUrl" :href="oidcLoginUrl" class="primary-button oidc-login">使用 OIDC 登录</a>
-      <h2>配对此浏览器</h2>
-      <p>在已配对浏览器的个人设置中生成一次性配对链接，或在服务端运行 <code>cairn-server pair web</code>。</p>
-      <form @submit.prevent="openPairingLink">
-        <label for="pairing-link">粘贴浏览器配对链接</label>
-        <input id="pairing-link" v-model="link" autocomplete="off" autocapitalize="off" spellcheck="false" required />
-        <button class="primary-button">继续配对</button>
-      </form>
-      <button v-if="canBootstrap" class="secondary-button" @click="start(true)">
-        {{ oidcEnabled ? '使用本机恢复登录' : '进入本机工作台' }}
-      </button>
-      <p v-if="error" class="form-error" role="alert">{{ error }}</p>
-    </div>
+    <section>
+      <CairnLogo />
+      <p v-if="loading" role="status">正在检查浏览器会话…</p>
+      <template v-else>
+        <h1>配对此浏览器</h1>
+        <div v-if="configError" class="pairing-config-error" role="alert">
+          <p class="form-error">{{ configError }}</p>
+          <button type="button" class="secondary-button" @click="start()">重试</button>
+        </div>
+        <a v-if="oidcLoginUrl" :href="oidcLoginUrl" class="primary-button oidc-login">使用 OIDC 登录</a>
+        <p>在已连接的浏览器中打开「设置 → 连接与配对」，选择「浏览器」，生成一次性配对链接。</p>
+        <p>用此浏览器打开链接，或粘贴到下方，确认后即可连接。</p>
+        <form @submit.prevent="openPairingLink">
+          <label for="pairing-link">粘贴浏览器配对链接</label>
+          <input id="pairing-link" v-model="link" autocomplete="off" autocapitalize="off" spellcheck="false"
+            :aria-describedby="error ? 'pairing-error' : undefined" required />
+          <p v-if="error" id="pairing-error" class="form-error" role="alert">{{ error }}</p>
+          <button :class="oidcLoginUrl ? 'text-button' : 'primary-button'">继续配对 <UiIcon name="right" :size="16" /></button>
+        </form>
+        <button v-if="canBootstrap" class="secondary-button" @click="start(true)">
+          {{ oidcEnabled ? '使用本机恢复登录' : '进入本机工作台' }}
+        </button>
+        <details>
+          <summary>没有链接或链接已失效？</summary>
+          每个链接只能使用一次。请在已连接的浏览器中重新生成，或在服务端运行 <code>cairn-server pair web</code>。
+        </details>
+        <p class="pairing-welcome-link">
+          <RouterLink to="/welcome">了解 Cairn 产品介绍 <UiIcon name="right" :size="15" /></RouterLink>
+        </p>
+      </template>
+    </section>
   </main>
 </template>
 
 <style scoped>
 .app-view { display: contents; }
-.pairing-guide { max-width: 32rem; margin: min(12vh, 6rem) auto; padding: 1.5rem; }
-.pairing-guide h1 { font-size: 2.5rem; margin: 0 0 1rem; }
-.oidc-login { display: inline-flex; text-decoration: none; }
-.pairing-guide form { display: grid; gap: .6rem; margin: 1rem 0; }
-.pairing-guide button { justify-self: start; }
+.pairing-guide {
+  min-height: var(--app-height, 100dvh);
+  padding: max(var(--safe-top), clamp(36px, 12vh, 112px)) max(24px, var(--safe-right))
+    max(32px, var(--safe-bottom)) max(24px, var(--safe-left));
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 16px;
+  line-height: 1.8;
+  overflow-wrap: anywhere;
+}
+.pairing-guide section { max-width: 432px; margin: auto; }
+.pairing-guide h1 { margin: 32px 0 20px; color: var(--ink); font-size: 26px; letter-spacing: -.02em; line-height: 1.3; }
+.pairing-guide p { margin: 12px 0 0; }
+.pairing-guide form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 24px; }
+.pairing-guide label, .pairing-guide details, .pairing-guide .form-error { margin: 0; font-size: 14px; }
+.pairing-guide input { width: 100%; min-height: 44px; border-color: #758781; font-size: 16px; }
+.pairing-guide button, .oidc-login {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  min-height: var(--tap-primary); width: 100%; font-size: 16px; text-decoration: none;
+}
+.pairing-guide button { margin-top: 8px; }
+.pairing-guide details { margin-top: 24px; }
+.pairing-guide summary { cursor: pointer; color: var(--accent); min-height: var(--tap-min); }
+.pairing-guide summary:hover { color: var(--accent-hover); }
+.pairing-welcome-link { margin: 20px 0 0; font-size: 14px; }
+.pairing-welcome-link a { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-weight: 600; text-decoration: none; }
+.pairing-welcome-link a:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 4px; }
+.pairing-config-error { display: grid; gap: 8px; margin-top: 16px; }
+.pairing-config-error .form-error { margin: 0; }
+.pairing-guide :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

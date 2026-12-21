@@ -36,6 +36,7 @@ type DeviceAuth = AuthManager<Arc<dyn CredentialStore>>;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionStatus {
+    pub access_epoch: u64,
     pub signed_in: bool,
     pub instance_id: String,
     pub user_id: Option<String>,
@@ -97,10 +98,17 @@ pub struct DesktopState {
     auth: AsyncRwLock<Option<Arc<DeviceAuth>>>,
     pending: PairingQueue,
     identity_transition: Mutex<()>,
+    /// 串行化后台与手动同步轮次；锁顺序约定：总是先取 `sync_run` 再短暂取 `session`，
+    /// 网络 I/O 期间不持有 `session`，避免阻塞 `local_search` 等本地读写。
+    sync_run: Mutex<()>,
     session: Mutex<Option<Session>>,
     policy: RwLock<DesktopPolicy>,
     policy_binding: StdMutex<Option<PolicyBinding>>,
     summary_version: AtomicU64,
+    /// 本地前台在线写入/冲突解决变更代际：用于丢弃在途拉取的过期 manifest。
+    cache_generation: AtomicU64,
+    /// 离线范围切换代际：防止 `full -> none -> full` ABA 竞态把过期拉取写回。
+    sync_mode_generation: AtomicU64,
     sync_epoch: tokio::sync::watch::Sender<u64>,
     /// 记录「已通过未同步摘要校验、但目录删除失败」的待清理目录，允许下次退出/切服重试。
     pending_cleanup: StdMutex<Option<PathBuf>>,
@@ -128,10 +136,13 @@ impl DesktopState {
             auth: AsyncRwLock::new(None),
             pending: PairingQueue::default(),
             identity_transition: Mutex::new(()),
+            sync_run: Mutex::new(()),
             session: Mutex::new(None),
             policy: RwLock::new(DesktopPolicy::fail_closed()),
             policy_binding: StdMutex::new(None),
             summary_version: AtomicU64::new(1),
+            cache_generation: AtomicU64::new(1),
+            sync_mode_generation: AtomicU64::new(1),
             sync_epoch: tokio::sync::watch::channel(1).0,
             pending_cleanup: StdMutex::new(None),
         })
@@ -157,6 +168,27 @@ impl DesktopState {
 
     pub fn bump_summary_version(&self) -> u64 {
         self.summary_version.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn cache_generation(&self) -> u64 {
+        self.cache_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn bump_cache_generation(&self) -> u64 {
+        self.cache_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    pub fn sync_mode_generation(&self) -> u64 {
+        self.sync_mode_generation.load(Ordering::SeqCst)
+    }
+
+    pub fn bump_sync_mode_generation(&self) -> u64 {
+        self.sync_mode_generation.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    #[cfg(test)]
+    pub fn is_sync_run_locked(&self) -> bool {
+        self.sync_run.try_lock().is_err()
     }
 
     pub fn current_sync_epoch(&self) -> u64 {
@@ -188,11 +220,11 @@ impl DesktopState {
             &config.instance_id,
             &config.user_id,
         ));
+        *self.auth.write().await = Some(Arc::clone(&auth));
         self.revoked.store(
             config.device_revoked || auth.load()?.is_none(),
             Ordering::SeqCst,
         );
-        *self.auth.write().await = Some(Arc::clone(&auth));
         self.open_session(&auth, &config.user_id, &config.display_name)
             .await?;
         Ok(())
@@ -318,8 +350,9 @@ impl DesktopState {
             *self.server.write().unwrap() = Some(server.clone());
             return Ok(server);
         }
-        let has_session_or_auth =
-            self.session.lock().await.is_some() || self.auth.read().await.is_some();
+        let has_session_or_auth = self.session.lock().await.is_some()
+            || self.auth.read().await.is_some()
+            || !saved.user_id.is_empty();
         if has_session_or_auth {
             self.destroy_session_and_data(confirmed_version, true)
                 .await?;
@@ -546,8 +579,9 @@ impl DesktopState {
     }
 
     pub async fn status(&self) -> Result<SessionStatus> {
-        let server = self.server().map(|url| url.to_string()).unwrap_or_default();
         let guard = self.session.lock().await;
+        let server = self.server().map(|url| url.to_string()).unwrap_or_default();
+        let access_epoch = self.current_sync_epoch();
         match guard.as_ref() {
             Some(session) => {
                 let verified: Option<String> = session
@@ -557,6 +591,7 @@ impl DesktopState {
                     })
                     .unwrap_or(None);
                 Ok(SessionStatus {
+                    access_epoch,
                     instance_id: self.instance_id(),
                     signed_in: true,
                     user_id: Some(session.user_id.clone()),
@@ -566,6 +601,7 @@ impl DesktopState {
                 })
             }
             None => Ok(SessionStatus {
+                access_epoch,
                 instance_id: self.instance_id(),
                 signed_in: false,
                 user_id: None,
@@ -650,18 +686,15 @@ impl DesktopState {
         let auth = self.auth().await?;
         self.verify_instance(&auth, epoch).await?;
         let client = self.authenticated_api_client(&auth, epoch);
-        let result = async {
+        let result: Result<DesktopPolicy> = async {
             let token = auth.access_token().await?;
             match self.refresh_policy(&client, &token).await {
                 Err(AppError::AuthRequired) => {
                     let token = auth.force_refresh(&token).await?;
-                    self.refresh_policy(&client, &token).await?;
+                    self.refresh_policy(&client, &token).await
                 }
-                other => {
-                    other?;
-                }
+                other => other,
             }
-            Ok(())
         }
         .await;
         if matches!(result, Err(AppError::AuthRequired)) {
@@ -669,7 +702,20 @@ impl DesktopState {
         } else if result.is_err() {
             self.mark_offline(epoch);
         }
-        result?;
+        let refreshed = result?;
+        self.require_access_epoch(epoch)?;
+        if self.session.lock().await.is_none() {
+            let saved = config::load(&self.config_root)?;
+            if !saved.user_id.is_empty() {
+                self.open_session_at(
+                    auth.account(),
+                    &saved,
+                    self.storage_origin(auth.server()),
+                    Some(&refreshed),
+                )
+                .await?;
+            }
+        }
         self.require_access_epoch(epoch)?;
         self.online.store(true, Ordering::SeqCst);
         Ok(epoch)
@@ -870,6 +916,10 @@ impl DesktopState {
         Ok(())
     }
 
+    pub async fn sync_run_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.sync_run.lock().await
+    }
+
     pub async fn session_lock(&self) -> tokio::sync::MutexGuard<'_, Option<Session>> {
         self.session.lock().await
     }
@@ -1000,6 +1050,9 @@ impl DesktopState {
         session: &mut Option<Session>,
         (prepared, binding, policy): (Session, PolicyBinding, DesktopPolicy),
     ) {
+        if crate::outbox::reset_sending(&prepared.connection).unwrap_or(0) > 0 {
+            self.bump_summary_version();
+        }
         self.set_policy(policy);
         *self.policy_binding.lock().unwrap() = Some(binding);
         *session = Some(prepared);
@@ -1158,7 +1211,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let config_root = temp.path().join("config");
         let data_root = temp.path().join("data");
-        let credentials = Arc::new(crate::auth::MemoryCredentials::default());
+        let credentials: Arc<dyn CredentialStore> =
+            Arc::new(crate::auth::MemoryCredentials::default());
         let queue = PairingQueue::default();
         let state = DesktopState::with_credentials(
             config_root.clone(),
@@ -1797,5 +1851,146 @@ mod tests {
             asset_resp.status, 403,
             "Fail-Closed 态必须拒绝离线协议资源读取"
         );
+    }
+
+    #[tokio::test]
+    async fn startup_keyring_failure_does_not_appear_unpaired_or_bypass_binding() {
+        struct FailingCredentials;
+        impl CredentialStore for FailingCredentials {
+            fn get(&self, _account: &str) -> Result<Option<String>> {
+                Err(AppError::Api("keyring locked".into()))
+            }
+            fn set(&self, _account: &str, _value: &str) -> Result<()> {
+                Err(AppError::Api("keyring locked".into()))
+            }
+            fn delete(&self, _account: &str) -> Result<()> {
+                Err(AppError::Api("keyring locked".into()))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let config_root = dir.path().join("config");
+        let data_root = dir.path().join("data");
+        let server_url = Url::parse("https://one.example.com/").unwrap();
+        config::save(
+            &config_root,
+            &DesktopConfig {
+                server: server_url.to_string(),
+                instance_id: "inst-1".into(),
+                user_id: "u1".into(),
+                display_name: "Owner".into(),
+                ..DesktopConfig::default()
+            },
+        )
+        .unwrap();
+        let user_dir = config::data_dir(
+            &data_root,
+            &config::instance_origin(&server_url, "inst-1"),
+            "u1",
+        );
+        std::fs::create_dir_all(&user_dir).unwrap();
+        std::fs::write(user_dir.join("knowledge.db"), b"placeholder").unwrap();
+
+        let state = DesktopState::with_credentials(
+            config_root.clone(),
+            data_root,
+            Arc::new(FailingCredentials),
+        )
+        .unwrap();
+        assert!(state.initialize().await.is_err());
+        assert_eq!(
+            state.desktop_access_status().await,
+            DesktopAccessStatus::LeaseExpired,
+            "keyring 故障绝不能伪装成 Unpaired"
+        );
+        assert!(matches!(
+            state
+                .set_server_confirmed("https://other.example.com/", None)
+                .await,
+            Err(AppError::Storage(_))
+        ));
+        assert_eq!(
+            config::load(&config_root).unwrap().server,
+            "https://one.example.com/"
+        );
+    }
+
+    #[tokio::test]
+    async fn verify_online_access_reopens_session_and_preserves_refreshed_policy() {
+        const INSTANCE_ID: &str = "01234567-89ab-cdef-0123-456789abcdef";
+        const OWNER_ID: &str = "11111111-2222-3333-4444-555555555555";
+        let dir = tempfile::tempdir().unwrap();
+        let config_root = dir.path().join("config");
+        let data_root = dir.path().join("data");
+        let credentials: Arc<dyn CredentialStore> =
+            Arc::new(crate::auth::MemoryCredentials::default());
+        let server = MockServer::spawn(|request| {
+            let line = request.lines().next().unwrap_or_default();
+            if line.starts_with("GET /v1/auth/config ") {
+                (200, format!(r#"{{"instanceId":"{INSTANCE_ID}"}}"#), vec![])
+            } else if line.starts_with("GET /v1/sync/desktop-policy ") {
+                (
+                    200,
+                    format!(
+                        r#"{{"instanceId":"{INSTANCE_ID}","ownerId":"{OWNER_ID}","offlineLeaseDays":5,"cacheLimitBytes":2048,"allowSiteOffline":false,"requireEncryption":true,"manifestMaxNodes":100,"manifestMaxBytes":65536,"defaultOfflinePersonalWorkspace":false}}"#
+                    ),
+                    vec![],
+                )
+            } else {
+                (404, "{}".into(), vec![])
+            }
+        });
+        let server_url = Url::parse(&server.origin).unwrap();
+        config::save(
+            &config_root,
+            &DesktopConfig {
+                server: server_url.to_string(),
+                instance_id: INSTANCE_ID.into(),
+                user_id: OWNER_ID.into(),
+                display_name: "Owner".into(),
+                ..DesktopConfig::default()
+            },
+        )
+        .unwrap();
+        let http = config::http_client(Some(&server_url)).unwrap();
+        let auth = Arc::new(AuthManager::new_bound(
+            server_url.clone(),
+            http,
+            credentials.clone(),
+            INSTANCE_ID,
+            OWNER_ID,
+        ));
+        auth.store(&crate::auth::StoredToken {
+            access_token: "access-ok".into(),
+            refresh_token: "refresh-ok".into(),
+            expires_at: now_unix() + 3600,
+        })
+        .unwrap();
+
+        let state = DesktopState::with_credentials(
+            config_root.clone(),
+            data_root.clone(),
+            credentials.clone(),
+        )
+        .unwrap();
+        *state.server.write().unwrap() = Some(server_url);
+        *state.instance_id.write().unwrap() = INSTANCE_ID.into();
+        *state.auth.write().await = Some(auth);
+        assert!(state.session.lock().await.is_none());
+
+        state.verify_online_access().await.unwrap();
+        assert!(state.session.lock().await.is_some());
+        assert_eq!(state.policy().offline_lease_days, 5);
+        assert_eq!(
+            state.desktop_access_status().await,
+            DesktopAccessStatus::Online
+        );
+        drop(state);
+
+        // Fresh restart must load the persisted 5-day policy snapshot written by verify_online_access.
+        let restarted =
+            DesktopState::with_credentials(config_root, data_root, credentials).unwrap();
+        restarted.initialize().await.unwrap();
+        assert_eq!(restarted.policy().offline_lease_days, 5);
     }
 }

@@ -376,7 +376,7 @@ describe('TV2-5 rich text security, editor compartments/fullscreen, attachments,
     expect(root.querySelector('.editor-inline-slot .cm-editor')).toBe(cmBefore)
   })
 
-  it('mounts TaskFormDialog M2 near-fullscreen with wide class, collapsible attachments/references, tag input, attachment upload binding, and 412 conflict reread', async () => {
+  it('mounts TaskFormDialog M2 as a wide drawer with collapsible attachments/references, tag input, attachment upload binding, and 412 conflict reread', async () => {
     vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(() => {})
     const saved = vi.fn()
     apiMock.mockImplementation(async (path, init) => {
@@ -407,10 +407,10 @@ describe('TV2-5 rich text security, editor compartments/fullscreen, attachments,
     )
     await flush()
 
-    // Near-fullscreen wide class and width
+    // Task form drawer leaves the workspace visible on desktop
     const dialog = root.querySelector<HTMLElement>('[role="dialog"]')!
     expect(dialog.classList.contains('task-form-dialog-wide')).toBe(true)
-    expect(dialog.dataset.width).toBe('min(94vw, 1344px)')
+    expect(dialog.dataset.width).toBe('min(94vw, 720px)')
 
     // References section is collapsed by default in M2; clicking + Git expands it automatically
     expect(root.querySelector('.refs-body')).toBeNull()
@@ -712,7 +712,7 @@ describe('TV2-5 rich text security, editor compartments/fullscreen, attachments,
 
       const taskPanelSource = readFileSync(resolve(__dirname, 'TaskPanel.vue'), 'utf8')
       expect(taskPanelSource).not.toMatch(/:global\(\[data-layout=/)
-      expect(taskPanelSource).toMatch(/\.task-panel\.is-compact\s+\.tag-selected-chip[\s\S]*?min-height:\s*var\(--tap-min,\s*44px\)/)
+      expect(taskPanelSource).toMatch(/\.filter-sheet-form\.is-compact\s+\.tag-selected-chip[\s\S]*?min-height:\s*var\(--tap-min,\s*44px\)/)
     } finally {
       layoutState.level = prevLevel
     }
@@ -800,10 +800,10 @@ describe('TV2-5 rich text security, editor compartments/fullscreen, attachments,
     }
 
     const workbenchSrc = readFileSync(resolve(srcRoot, 'WorkbenchView.vue'), 'utf8')
-    expect(workbenchSrc).toContain('class="index-disclosure-chevron"')
+    expect(workbenchSrc).toMatch(/class="workspace-chevron"[^>]*>\s*<svg\b/)
     const styleCss = readFileSync(resolve(srcRoot, 'style.css'), 'utf8')
     expect(styleCss).not.toContain('⌄')
-    expect(styleCss).toMatch(/\.file-index-panel \.index-disclosure span\s*\{[^}]*display:\s*inline-flex;\s*align-items:\s*center;\s*justify-content:\s*center;/i)
+    expect(styleCss).toMatch(/\.workspace-chevron\s*\{[^}]*display:\s*grid;[^}]*place-items:\s*center;/i)
   })
 
   it('does not render redundant footer 关闭 buttons in ElDialog footers across web/src', () => {
@@ -1180,5 +1180,29 @@ describe('TV2-5 rich text security, editor compartments/fullscreen, attachments,
     await flush()
     expect(root.textContent).toContain('staged-fail.png')
     expect(root.querySelector('[role="alert"]')).not.toBeNull()
+  })
+
+  it('accepts 0.1-decimal story points via step="any", keeps create submit enabled with projects, and jumps to projectId from another tab', async () => {
+    const root = mount(() => h(TaskFormDialog, {
+      mode: 'create',
+      scope: 'all',
+      meId: 'u1',
+      projects: [{ id: 'p1', name: '核心后端' }, { id: 'p2', name: '前端体验' }],
+    }))
+    await flush()
+    const pts = root.querySelector<HTMLInputElement>('input[data-field="estimatedPoints"]')!
+    expect(pts.getAttribute('step')).toBe('any')
+    pts.value = '1.2'
+    pts.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(pts.validity.valid).toBe(true)
+    const submitBtn = button(root, '创建任务') as HTMLButtonElement
+    expect(submitBtn.disabled).toBe(false)
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    tabs[1].click()
+    await flush()
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true')
+    root.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await flush()
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true')
   })
 })

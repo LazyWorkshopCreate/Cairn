@@ -1,0 +1,436 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cairn — 个人自托管知识库、静态站点与任务工作台</title>
+  <meta name="description" content="Cairn 是一个单所有者、自托管、本地优先的知识库、静态站点发布与任务工作台，支持一次性密钥配对、三级只读分享、桌面 SQLCipher 离线同步与 CLI / MCP AI Agent 接入。">
+  <meta property="og:title" content="Cairn — 个人自托管知识库、静态站点与任务工作台">
+  <meta property="og:description" content="单所有者 · 自托管 · 本地优先。把知识库、静态站点发布、任务台账与 AI Agent 协作收进一座只属于你的工作台。">
+  <meta property="og:type" content="website">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+  <script src="main.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">跳到主要内容</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="#top" aria-label="Cairn 首页" data-i18n-aria="brand.home">
+        <img src="assets/cairn.svg" alt="" width="96" height="28">
+      </a>
+
+      <nav class="desktop-nav" aria-label="主导航" data-i18n-aria="nav.label">
+        <a href="#workbench" data-i18n="nav.workbench">工作台</a>
+        <a href="#capabilities" data-i18n="nav.capabilities">核心能力</a>
+        <a href="#security" data-i18n="nav.security">安全边界</a>
+        <a href="#agent" data-i18n="nav.agent">AI Agent</a>
+        <a href="#deploy" data-i18n="nav.deploy">部署</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="语言切换" data-i18n-aria="lang.label">
+          <button type="button" class="lang-btn" data-lang="zh" aria-pressed="true">中</button>
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+        <a class="btn-header-ghost" href="https://github.com/LazyWorkshopCreate/Cairn" target="_blank" rel="noopener noreferrer">
+          <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M9 19c-4.5 1.4-4.5-2.5-6-3m12 6v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>
+          </svg>
+          <span>GitHub</span>
+        </a>
+        <button type="button" class="menu-toggle" aria-expanded="false" aria-controls="mobile-nav" aria-label="展开菜单" data-i18n-aria="nav.openMenu">
+          <svg class="icon icon-menu" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+          <svg class="icon icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="mobile-nav" class="mobile-drawer" hidden>
+      <nav aria-label="移动端导航" data-i18n-aria="nav.mobileLabel">
+        <a href="#workbench" data-i18n="nav.workbench">工作台</a>
+        <a href="#capabilities" data-i18n="nav.capabilities">核心能力</a>
+        <a href="#security" data-i18n="nav.security">安全边界</a>
+        <a href="#agent" data-i18n="nav.agent">AI Agent</a>
+        <a href="#deploy" data-i18n="nav.deploy">部署</a>
+        <a href="https://github.com/LazyWorkshopCreate/Cairn" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="hero">
+      <div class="hero-contours" aria-hidden="true"></div>
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span class="eyebrow-bar" aria-hidden="true"></span>
+            <span data-i18n="hero.eyebrow">单所有者 · 自托管 · 本地优先</span>
+          </p>
+          <h1 data-i18n="hero.title">一座只属于你的个人知识、站点与任务工作台</h1>
+          <p class="hero-lead" data-i18n="hero.lead">像山径上的路标石堆一样清晰、稳固。没有多租户、组织矩阵与客服门户负担——将 64 层知识库、受控静态站点发布、任务台账与 CLI / MCP Agent 协作收进你亲自掌控的服务器与设备。</p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="#deploy" data-i18n="hero.ctaPrimary">开始自托管</a>
+            <a class="btn btn-secondary" href="#workbench" data-i18n="hero.ctaSecondary">浏览工作台</a>
+            <a class="btn btn-text" href="https://github.com/LazyWorkshopCreate/Cairn/releases" target="_blank" rel="noopener noreferrer" data-i18n="hero.ctaReleases">查看版本发布 ↗</a>
+          </div>
+          <ul class="hero-meta" aria-label="关键特性" data-i18n-aria="hero.metaLabel">
+            <li data-i18n="hero.meta1">无账密登录 · 一次性配对</li>
+            <li data-i18n="hero.meta2">桌面 SQLCipher 离线读写</li>
+            <li data-i18n="hero.meta3">.NET 10 · PostgreSQL 18 · Rust</li>
+          </ul>
+        </div>
+
+        <div class="hero-stage">
+          <div class="stage-bar">
+            <span class="stage-label" data-i18n="hero.modeLabel">浏览方式</span>
+            <div class="mode-switch" role="group" aria-label="预览浏览方式" data-i18n-aria="hero.modeAria">
+              <button type="button" class="mode-btn is-active" data-hero-mode="tree" aria-pressed="true" data-i18n="hero.modeTree">A · 合并侧栏</button>
+              <button type="button" class="mode-btn" data-hero-mode="summary" aria-pressed="false" data-i18n="hero.modeSummary">B · 分栏速览</button>
+            </div>
+          </div>
+
+          <figure class="browser-frame">
+            <div class="browser-chrome" aria-hidden="true">
+              <span class="chrome-dots"><i></i><i></i><i></i></span>
+              <span class="chrome-tab">
+                <img src="assets/favicon.svg" alt="" width="14" height="14">
+                <span data-i18n="hero.tabTitle">溪谷环线 · Cairn</span>
+              </span>
+            </div>
+            <img id="hero-screen" src="assets/screens/web-tree.png" alt="Cairn 桌面工作台默认 A 合并侧栏界面，左侧合并搜索、模块导航与文件树，右侧为溪谷环线文档阅读区" data-i18n-alt="hero.screenTreeAlt" width="1440" height="900">
+          </figure>
+
+          <figure class="phone-inset" aria-hidden="true">
+            <img src="assets/screens/phone-document.png" alt="" width="390" height="844" loading="lazy">
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="workbench" class="section section-surface">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-index">01</p>
+          <div>
+            <h2 data-i18n="workbench.title">真实工作台，不为演示而简化</h2>
+            <p class="section-lead" data-i18n="workbench.lead">以下全部为隔离示例数据下的产品实拍界面。A/B 两种知识库浏览方式共享当前文档、草稿、选区、撤销栈与阅读位置，一键切换、本地记忆。</p>
+          </div>
+        </div>
+
+        <div class="showcase-tabs" role="tablist" aria-label="工作台视图展示" data-i18n-aria="workbench.tablistAria">
+          <button type="button" role="tab" id="tab-tree" aria-controls="panel-tree" aria-selected="true" tabindex="0" data-i18n="workbench.tabTree">A · 合并侧栏</button>
+          <button type="button" role="tab" id="tab-summary" aria-controls="panel-summary" aria-selected="false" tabindex="-1" data-i18n="workbench.tabSummary">B · 分栏速览</button>
+          <button type="button" role="tab" id="tab-tasks" aria-controls="panel-tasks" aria-selected="false" tabindex="-1" data-i18n="workbench.tabTasks">并排与任务</button>
+          <button type="button" role="tab" id="tab-sites" aria-controls="panel-sites" aria-selected="false" tabindex="-1" data-i18n="workbench.tabSites">静态站点</button>
+          <button type="button" role="tab" id="tab-offline" aria-controls="panel-offline" aria-selected="false" tabindex="-1" data-i18n="workbench.tabOffline">桌面离线与分享</button>
+        </div>
+
+        <div class="showcase-panels">
+          <div id="panel-tree" class="showcase-panel" role="tabpanel" aria-labelledby="tab-tree">
+            <div class="showcase-visual">
+              <img src="assets/screens/web-tree.png" alt="Cairn 知识库 A 合并侧栏视图" data-i18n-alt="workbench.treeAlt" width="1440" height="900" loading="lazy">
+            </div>
+            <div class="showcase-info">
+              <h3 data-i18n="workbench.treeTitle">沉静专注的阅读与写作空间</h3>
+              <p data-i18n="workbench.treeDesc">首次打开默认使用 A 合并侧栏，把搜索、模块导航、空间切换与 64 层目录树收进一栏，为正文保留最大 796 px 的舒适行宽。</p>
+              <ul class="check-list">
+                <li data-i18n="workbench.treePoint1">CodeMirror 6 源码编辑、Markdown / Mermaid / KaTeX 渲染</li>
+                <li data-i18n="workbench.treePoint2">历史版本差异对比、只读快照与划词批注定位</li>
+                <li data-i18n="workbench.treePoint3">Ctrl/⌘ K 全局检索（PostgreSQL simple + pg_trgm）</li>
+              </ul>
+            </div>
+          </div>
+
+          <div id="panel-summary" class="showcase-panel" role="tabpanel" aria-labelledby="tab-summary" hidden>
+            <div class="showcase-visual">
+              <img src="assets/screens/web-summary.png" alt="Cairn 知识库 B 分栏速览视图" data-i18n-alt="workbench.summaryAlt" width="1440" height="900" loading="lazy">
+            </div>
+            <div class="showcase-info">
+              <h3 data-i18n="workbench.summaryTitle">对照同级摘要，零中断切换</h3>
+              <p data-i18n="workbench.summaryDesc">在空间名旁切换至 B 分栏速览，即时筛选当前层级或主动加载「全部文件」清单。同名文件显示路径区分，不会逐行拉取正文。</p>
+              <ul class="check-list">
+                <li data-i18n="workbench.summaryPoint1">仅重排导航：0 次自动保存、0 次正文重载、0 条新历史</li>
+                <li data-i18n="workbench.summaryPoint2">保留筛选词、列表滚动位置与当前文档光标选区</li>
+                <li data-i18n="workbench.summaryPoint3">存储受限时本次仍可切换，并明确提示无法记住偏好</li>
+              </ul>
+            </div>
+          </div>
+
+          <div id="panel-tasks" class="showcase-panel" role="tabpanel" aria-labelledby="tab-tasks" hidden>
+            <div class="showcase-visual showcase-duo">
+              <img src="assets/screens/tasks.png" alt="Cairn 任务看板视图与未结任务统计" data-i18n-alt="workbench.tasksAlt" width="1440" height="900" loading="lazy">
+              <img src="assets/screens/web-split.png" alt="Cairn 并排编辑草稿与已保存预览" data-i18n-alt="workbench.splitAlt" width="1440" height="900" loading="lazy">
+            </div>
+            <div class="showcase-info">
+              <h3 data-i18n="workbench.tasksTitle">并排写作与两级任务台账</h3>
+              <p data-i18n="workbench.tasksDesc">文档与任务彼此打通：从文档直接创建关联任务，在列表、看板、甘特图之间查看同一条任务详情，严格维护「需求 → 子任务」两级结构。</p>
+              <ul class="check-list">
+                <li data-i18n="workbench.tasksPoint1">自定义工作流、Story Points 完成结清与负数冲正</li>
+                <li data-i18n="workbench.tasksPoint2">文档、Git 提交与软件发布台账关联及报表下钻</li>
+                <li data-i18n="workbench.tasksPoint3">并排预览明确标出已保存版本，Ctrl/⌘ S 保存后更新</li>
+              </ul>
+            </div>
+          </div>
+
+          <div id="panel-sites" class="showcase-panel" role="tabpanel" aria-labelledby="tab-sites" hidden>
+            <div class="showcase-visual">
+              <img src="assets/screens/sites.png" alt="Cairn 静态站点版本历史与历史预览界面" data-i18n-alt="workbench.sitesAlt" width="1440" height="900" loading="lazy">
+            </div>
+            <div class="showcase-info">
+              <h3 data-i18n="workbench.sitesTitle">静态站点 Sites：发布、预览与一键回滚</h3>
+              <p data-i18n="workbench.sitesDesc">上传 HTML 或 ZIP 即可生成版本化站点发布。选中历史版本仅切换隔离预览，不影响线上访客，确认后带 If-Match 原子回滚。</p>
+              <ul class="check-list">
+                <li data-i18n="workbench.sitesPoint1">Private、/p/{slug} 密码短链、直接公开三种可见性</li>
+                <li data-i18n="workbench.sitesPoint2">零配置同源无源沙箱或独立 *.sites.* 子域双模式</li>
+                <li data-i18n="workbench.sitesPoint3">逐站 SiteCspPolicy、自动安全扫描与站点 Agent 规则</li>
+              </ul>
+            </div>
+          </div>
+
+          <div id="panel-offline" class="showcase-panel" role="tabpanel" aria-labelledby="tab-offline" hidden>
+            <div class="showcase-visual showcase-duo-mixed">
+              <img class="duo-wide" src="assets/screens/linux-offline.png" alt="Cairn Linux 桌面客户端离线编辑并显示待同步 1 项" data-i18n-alt="workbench.offlineAlt" width="1379" height="820" loading="lazy">
+              <img class="duo-narrow" src="assets/screens/share.png" alt="Cairn 三级只读知识分享页面" data-i18n-alt="workbench.shareAlt" width="320" height="680" loading="lazy">
+            </div>
+            <div class="showcase-info">
+              <h3 data-i18n="workbench.offlineTitle">断网照常写作，分享始终只读隔离</h3>
+              <p data-i18n="workbench.offlineDesc">Tauri 2 桌面客户端把选定空间加密缓存在本机 SQLCipher 与 Outbox 中；断网修改即时落盘并标出「待同步」，重连后按冲突对比安全合并。</p>
+              <ul class="check-list">
+                <li data-i18n="workbench.offlinePoint1">整库、子树含子页、单篇文档三级 /share/{slug} 外发</li>
+                <li data-i18n="workbench.offlinePoint2">可选访问密码、有效期、暂停、恢复与永久禁用</li>
+                <li data-i18n="workbench.offlinePoint3">分享正文位于无脚本 iframe srcdoc，零管理导航泄露</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="capabilities" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-index">02</p>
+          <div>
+            <h2 data-i18n="cap.title">三块路标石，撑起个人数字工作区</h2>
+            <p class="section-lead" data-i18n="cap.lead">围绕唯一所有者设计的完整闭环，无冗余权限矩阵，但保留高效整理、发布与交付所需的全部专业能力。</p>
+          </div>
+        </div>
+
+        <div class="pillars-grid">
+          <article class="pillar-card">
+            <div class="pillar-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 6Q8 3 2.75 4.5V19Q8 17.5 12 20.5 16 17.5 21.25 19V4.5Q16 3 12 6V20.5"/>
+              </svg>
+            </div>
+            <h3 data-i18n="cap.knowledgeTitle">知识库与三级分享</h3>
+            <p data-i18n="cap.knowledgeDesc">多个人空间、64 层文档树、CodeMirror 6 与 Mermaid / KaTeX、自托管 PDF.js、版本 Diff 与恢复、划词批注，以及确定性本地分块检索。</p>
+            <ul class="tag-row">
+              <li data-i18n="cap.kTag1">多空间</li>
+              <li data-i18n="cap.kTag2">三级分享</li>
+              <li data-i18n="cap.kTag3">PDF.js 沙箱</li>
+              <li data-i18n="cap.kTag4">离线同步</li>
+            </ul>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+                <path d="M3 9h18M8.5 9v11M12.5 13h5M12.5 16h3"/>
+              </svg>
+            </div>
+            <h3 data-i18n="cap.sitesTitle">静态站点 Sites</h3>
+            <p data-i18n="cap.sitesDesc">把报告、原型与个人主页直接打包为 HTML/ZIP 发布。支持历史预览、一键回滚、短链授权码、独立泛子域与每站独立的 CSP 策略。</p>
+            <ul class="tag-row">
+              <li data-i18n="cap.sTag1">ZIP 发布</li>
+              <li data-i18n="cap.sTag2">一键回滚</li>
+              <li data-i18n="cap.sTag3">/p/{slug} 短链</li>
+              <li data-i18n="cap.sTag4">*.sites.*</li>
+            </ul>
+          </article>
+
+          <article class="pillar-card">
+            <div class="pillar-icon">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m3 7 2.5 2.5L10 4M13 7h8M3 16l2.5 2.5L10 13M13 16h8"/>
+              </svg>
+            </div>
+            <h3 data-i18n="cap.tasksTitle">任务、发布与报表</h3>
+            <p data-i18n="cap.tasksDesc">多级项目树关联知识库与站点，支持独立任务与需求子任务、自定义工作流、Story Points 结算与冲正、软件发布台账及统计下钻。</p>
+            <ul class="tag-row">
+              <li data-i18n="cap.tTag1">列表/看板/甘特</li>
+              <li data-i18n="cap.tTag2">Story Points</li>
+              <li data-i18n="cap.tTag3">发布台账</li>
+              <li data-i18n="cap.tTag4">统计下钻</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="security" class="section section-dark">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-index">03</p>
+          <div>
+            <h2 data-i18n="sec.title">默认拒绝，公网部署也守住边界</h2>
+            <p class="section-lead" data-i18n="sec.lead">哪怕直接放在 HTTPS 反向代理之后面向公网运行，未配对访客也只能看到零数据引导页；管理 Cookie 与访客页面在响应层彻底隔断。</p>
+          </div>
+        </div>
+
+        <div class="security-grid">
+          <article class="security-card">
+            <h3 data-i18n="sec.card1Title">一次性配对 · 无账密表单</h3>
+            <p data-i18n="sec.card1Desc">所有数据路由默认鉴权。桌面端走 cairn://pair，远端浏览器通过 URL Fragment /pair-web#k=... 并在显式 POST 确认后换发 HttpOnly 会话；密钥仅以 SHA-256 哈希落库，单事务抢占即失效。可选单 Owner OIDC。</p>
+          </article>
+
+          <article class="security-card">
+            <h3 data-i18n="sec.card2Title">严格代理与回环边界</h3>
+            <p data-i18n="sec.card2Desc">在 UseForwardedHeaders 前捕获原始 socket 与代理头，任何代理转发请求都会自动放弃回环免登。全局防伪中间件校验可信 Origin、Sec-Fetch-Site 与 X-CSRF-TOKEN。公网配置强制 https:// 并启用 HSTS。</p>
+          </article>
+
+          <article class="security-card">
+            <h3 data-i18n="sec.card3Title">四类响应级沙箱隔离</h3>
+            <p data-i18n="sec.card3Desc">文本与附件强制 nosniff 与 attachment（阻断 .svg 与可执行文件）；PDF 经独立 /_viewer/pdf/ 通过一次性 MessageChannel 传字节；分享页采用无脚本 iframe srcdoc；静态站点在不透明源或独立域运行。</p>
+          </article>
+
+          <article class="security-card">
+            <h3 data-i18n="sec.card4Title">加密离线与密钥保护</h3>
+            <p data-i18n="sec.card4Desc">桌面端使用 SQLCipher 加密数据库、加密 Blob 缓存与系统钥匙串（cairn-desktop / cairn-cli）。所有配对页面与日志均屏蔽明文密钥；设备撤销后即时隐藏缓存，同时保留未同步草稿导出通道。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="agent" class="section section-surface">
+      <div class="container agent-layout">
+        <div class="agent-copy">
+          <p class="section-index">04</p>
+          <h2 data-i18n="agent.title">为 AI Agent 与终端原生准备</h2>
+          <p class="section-lead" data-i18n="agent.lead">内置 4 个客户端平台的离线 Skill + CLI 压缩包、动态 /agent-setup.md 指引与个人具名 Remote MCP 令牌。把规则直接写在空间、项目或站点上，让 Agent 按你的约束工作。</p>
+          <ul class="check-list">
+            <li data-i18n="agent.point1">首选无密钥安装指引 + --code-stdin，避免密钥进入聊天与命令参数</li>
+            <li data-i18n="agent.point2">覆盖 windows-x64、macos-arm64、macos-x64、linux-x64</li>
+            <li data-i18n="agent.point3">支持 cairn.read / cairn.write 最小权限令牌与完整 Sites 工具集</li>
+          </ul>
+        </div>
+
+        <div class="code-card">
+          <div class="code-tabs" role="tablist" aria-label="Agent 接入示例" data-i18n-aria="agent.tablistAria">
+            <button type="button" role="tab" id="agent-tab-cli" aria-controls="agent-panel-cli" aria-selected="true" tabindex="0" data-i18n="agent.tabCli">CLI 配对</button>
+            <button type="button" role="tab" id="agent-tab-skill" aria-controls="agent-panel-skill" aria-selected="false" tabindex="-1" data-i18n="agent.tabSkill">Skill 安装</button>
+            <button type="button" role="tab" id="agent-tab-mcp" aria-controls="agent-panel-mcp" aria-selected="false" tabindex="-1" data-i18n="agent.tabMcp">MCP 与站点</button>
+            <button type="button" class="copy-btn" data-copy-target="agent" data-i18n="common.copy">复制</button>
+          </div>
+
+          <div id="agent-panel-cli" role="tabpanel" aria-labelledby="agent-tab-cli">
+            <pre><code data-i18n-code="agentCli"># 在服务端通过本地 IPC 签发一次性密钥（仅打印到受控终端）
+cairn-server pair cli --url https://cairn.example.com
+
+# 通过标准输入传递密钥，不写入命令历史或日志
+cairn auth pair --server https://cairn.example.com --code-stdin</code></pre>
+          </div>
+
+          <div id="agent-panel-skill" role="tabpanel" aria-labelledby="agent-tab-skill" hidden>
+            <pre><code data-i18n-code="agentSkill"># 让 Agent 先阅读你的实例专属无密钥安装指引
+curl -fsSL https://cairn.example.com/agent-setup.md
+
+# 或按平台下载内置 CLI + Skill 离线压缩包
+# /downloads/skill-linux-x64
+# /downloads/skill-macos-arm64
+# /downloads/skill-macos-x64
+# /downloads/skill-windows-x64</code></pre>
+          </div>
+
+          <div id="agent-panel-mcp" role="tabpanel" aria-labelledby="agent-tab-mcp" hidden>
+            <pre><code data-i18n-code="agentMcp"># 在「设置 → MCP 令牌」创建具名个人令牌（cairn.read / cairn.write）
+# Remote MCP 端点：
+https://cairn.example.com/mcp
+
+# 或直接用 CLI 发布静态站点版本
+cairn sites publish &lt;site-id&gt; ./dist</code></pre>
+          </div>
+          <p class="copy-status" id="agent-copy-status" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+    </section>
+
+    <section id="deploy" class="section">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-index">05</p>
+          <div>
+            <h2 data-i18n="deploy.title">装在手边桌面，或托管在你自己的服务器</h2>
+            <p class="section-lead" data-i18n="deploy.lead">单二进制服务端 + PostgreSQL 18，内嵌工作台前端与 PDF.js 查看器。无论局域网主机、NAS 还是公网云主机都能独立运行。</p>
+          </div>
+        </div>
+
+        <div class="deploy-grid">
+          <article class="deploy-card">
+            <h3 data-i18n="deploy.deskTitle">桌面客户端</h3>
+            <p class="deploy-platform" data-i18n="deploy.deskSub">macOS · Windows · Linux</p>
+            <p data-i18n="deploy.deskDesc">Tauri 2 原生壳（io.cairn.desktop），支持按需选择「仅客户端」「仅服务端」或完整安装，内置 SQLCipher 加密离线引擎与待同步冲突管理。</p>
+          </article>
+
+          <article class="deploy-card">
+            <h3 data-i18n="deploy.serverTitle">自托管服务端</h3>
+            <p class="deploy-platform" data-i18n="deploy.serverSub">Docker Compose · Linux systemd</p>
+            <p data-i18n="deploy.serverDesc">配套 Caddy 与 Nginx TLS 反代模板。通过 cairn-server 本地 IPC 无头签发配对密钥，以及执行一致性 backup / restore 加密备份与恢复。</p>
+          </article>
+
+          <article class="deploy-card">
+            <h3 data-i18n="deploy.webTitle">远程浏览器与移动端</h3>
+            <p class="deploy-platform" data-i18n="deploy.webSub">320 px — 1440 px+</p>
+            <p data-i18n="deploy.webDesc">通过 /pair-web#k=... 一次性配对接入，手机提供单列导航、底部四项切换与 44 px 触控热区，软键盘弹起时仍稳固保持主要操作可达。</p>
+          </article>
+        </div>
+
+        <div class="quickstart-box">
+          <div class="quickstart-head">
+            <h3 data-i18n="deploy.quickTitle">快速开始（Docker Compose）</h3>
+            <button type="button" class="copy-btn copy-btn-light" data-copy-target="deploy" data-i18n="common.copy">复制</button>
+          </div>
+          <pre><code id="deploy-code">git clone https://github.com/LazyWorkshopCreate/Cairn.git
+cd Cairn/deploy
+cp .env.example .env
+docker compose -f compose.yaml up -d</code></pre>
+          <p class="copy-status copy-status-light" id="deploy-copy-status" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/cairn-inverse.svg" alt="Cairn" width="102" height="30">
+        <p data-i18n="footer.tagline">把分散的笔记、站点与待办，叠成只属于你的路标。</p>
+        <p class="footer-stack">.NET 10 · PostgreSQL 18 · Vue 3 · Tauri 2 · Rust</p>
+      </div>
+
+      <div class="footer-links">
+        <a href="#workbench" data-i18n="nav.workbench">工作台</a>
+        <a href="#capabilities" data-i18n="nav.capabilities">核心能力</a>
+        <a href="#security" data-i18n="nav.security">安全边界</a>
+        <a href="#agent" data-i18n="nav.agent">AI Agent</a>
+        <a href="https://github.com/LazyWorkshopCreate/Cairn" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+        <a href="https://github.com/LazyWorkshopCreate/Cairn/releases" target="_blank" rel="noopener noreferrer" data-i18n="footer.releases">Releases ↗</a>
+      </div>
+
+      <div class="footer-lang">
+        <div class="lang-switch lang-switch-dark" role="group" aria-label="语言切换" data-i18n-aria="lang.label">
+          <button type="button" class="lang-btn" data-lang="zh" aria-pressed="true">中</button>
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

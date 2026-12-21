@@ -70,6 +70,12 @@ describe('Requirements Web UI (v0.5.0 S2)', () => {
 
   it('renders requirements list with child task progress and Story Points rollup', async () => {
     apiMock.mockImplementation(async (path: string) => {
+      if (path.includes('/tasks?')) {
+        return { items: [
+          { projectId: PROJECT_ID, taskId: 'child-task', requirementId: REQ_ID, title: '对应子任务', status: 'done', estimatedPoints: 2 },
+          { projectId: PROJECT_ID, taskId: 'standalone', title: '不相关任务', status: 'todo' },
+        ] }
+      }
       if (path.includes('/requirements')) {
         return {
           items: [
@@ -115,12 +121,14 @@ describe('Requirements Web UI (v0.5.0 S2)', () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const opened: [string, string][] = []
+    const openTask = vi.fn()
     const app = createApp({
       render: () =>
         h(RequirementPanel, {
           scope: PROJECT_ID,
           meId: USER_ID,
           writableProjects: [{ id: PROJECT_ID, name: '知识库' }],
+          onOpenTask: openTask,
           onOpenRequirement: (p: string, r: string) => opened.push([p, r]),
         }),
     })
@@ -145,6 +153,12 @@ describe('Requirements Web UI (v0.5.0 S2)', () => {
     expect(host.querySelector('.status-pill .status-dot')).not.toBeNull()
     expect(host.querySelector('.title-line .tag-pill')?.textContent?.trim()).toBe('# v0.5.0')
     expect(host.querySelector('footer[aria-label="需求列表分页"]')).not.toBeNull()
+
+    expect(host.querySelector('.child-link')?.textContent).toContain('对应子任务')
+    expect(host.textContent).not.toContain('不相关任务')
+    expect(host.textContent).toContain('查看全部 4 项子任务')
+    host.querySelector<HTMLButtonElement>('.child-link')!.click()
+    expect(openTask).toHaveBeenCalledWith(PROJECT_ID, 'child-task')
 
     // Toggle includeDescendants pill
     const descBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === '含子项目')!
@@ -615,6 +629,26 @@ describe('Requirements Web UI (v0.5.0 S2)', () => {
     await flush()
     expect(deletes.some(path => path.includes('switch-att'))).toBe(true)
     expect(document.body.textContent).not.toContain('switch.png')
+  })
+
+  it('clears requirement rows and emits permission-error on 403/404 list response', async () => {
+    const denied = vi.fn()
+    apiMock.mockRejectedValueOnce(new ApiError(403, 'Forbidden'))
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const app = createApp({
+      render: () => h(RequirementPanel, {
+        scope: PROJECT_ID,
+        meId: USER_ID,
+        writableProjects: [{ id: PROJECT_ID, name: '知识库' }],
+        onPermissionError: denied,
+      }),
+    })
+    app.mount(host)
+    cleanups.push(() => { app.unmount(); host.remove() })
+    await flush()
+    expect(denied).toHaveBeenCalledTimes(1)
+    expect(host.querySelectorAll('.req-row')).toHaveLength(0)
   })
 
 })

@@ -11,7 +11,6 @@ import { readSelectedNodeSource } from '../workbench/fileKind'
 describe('desktopRaw offline write contract', () => {
   beforeEach(() => {
     invokeMock.mockReset()
-    consumeLocalWrite()
     updateDesktopConnectivity('online')
   })
 
@@ -23,6 +22,22 @@ describe('desktopRaw offline write contract', () => {
       await desktopRaw('/v1/workspaces/ws-1/files/tree')
       expect(desktopOffline()).toBe(expected)
     }
+  })
+
+  it('blocks offline manifests and ignores a late response after the browser cancels a read', async () => {
+    const path = '/v1/workspaces/ws-1/sync/manifest'
+    updateDesktopConnectivity('network_offline')
+    await expect(desktopRaw(path, { networkOnly: true })).rejects.toThrow(/需要连接/)
+    expect(invokeMock).not.toHaveBeenCalled()
+    updateDesktopConnectivity('online')
+    const scope = new AbortController()
+    invokeMock.mockImplementationOnce(async () => {
+      updateDesktopConnectivity('network_offline')
+      scope.abort()
+      return { status: 200, responseSource: 'network', headers: {}, body: [] }
+    })
+    await expect(desktopRaw(path, { networkOnly: true, signal: scope.signal })).rejects.toThrow()
+    expect(desktopOffline()).toBe(true)
   })
 
   it('forwards network-only reads and never queues a network-only file write', async () => {
@@ -50,7 +65,7 @@ describe('desktopRaw offline write contract', () => {
 
     expect(response.status).toBe(412)
     expect(desktopOffline()).toBe(true)
-    expect(consumeLocalWrite()).toBe(false)
+    expect(consumeLocalWrite(response)).toBe(false)
     expect(invokeMock).toHaveBeenCalledExactlyOnceWith('api_request', expect.any(Object))
   })
 
@@ -66,7 +81,6 @@ describe('desktopRaw offline write contract', () => {
       })
     ).rejects.toBe('冲突：同一目录已有同名文件。')
 
-    expect(consumeLocalWrite()).toBe(false)
     expect(invokeMock).toHaveBeenCalledTimes(1)
   })
 
@@ -86,8 +100,11 @@ describe('desktopRaw offline write contract', () => {
     })
 
     expect(response.status).toBe(200)
-    expect(consumeLocalWrite()).toBe(true)
-    expect(consumeLocalWrite()).toBe(false)
+    invokeMock.mockResolvedValueOnce({ status: 200, headers: {}, body: [], responseSource: 'network' })
+    const network = await desktopRaw('/v1/workspaces/ws-1/files/b.md', { method: 'PUT', body: 'other' })
+    expect(consumeLocalWrite(network)).toBe(false)
+    expect(consumeLocalWrite(response)).toBe(true)
+    expect(consumeLocalWrite(response)).toBe(false)
   })
 
   it('serializes FormData bodies to multipart bytes with boundary for desktop CSV imports', async () => {

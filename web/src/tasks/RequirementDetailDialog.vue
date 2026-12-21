@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { ElDialog } from 'element-plus'
-import { api } from '../api'
+import { api, ApiError } from '../api'
 import { useContainerWidth } from '../composables/useContainerMetrics'
 import { confirmAction } from '../dialog'
 import { layoutState } from '../mobile/layout'
@@ -53,6 +53,7 @@ const emit = defineEmits<{
   'create-child-task': [detail: RequirementDetail]
   'open-task': [projectId: string, taskId: string]
   changed: []
+  denied: []
 }>()
 
 const compact = computed(() => layoutState.level === 'compact')
@@ -84,6 +85,7 @@ async function load() {
   } catch (cause) {
     error.value = taskError(cause)
     detail.value = null
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) emit('denied')
   } finally {
     loading.value = false
   }
@@ -108,6 +110,7 @@ async function openAttachPicker() {
     ungroupedTasks.value = res.items ?? []
   } catch (cause) {
     error.value = taskError(cause)
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) emit('denied')
   } finally {
     ungroupedLoading.value = false
   }
@@ -124,6 +127,7 @@ async function confirmAttach() {
     emit('changed')
   } catch (cause) {
     error.value = taskError(cause)
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) emit('denied')
   } finally {
     busy.value = false
   }
@@ -140,6 +144,7 @@ async function detachTask(task: Row) {
     emit('changed')
   } catch (cause) {
     error.value = taskError(cause)
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) emit('denied')
   } finally {
     busy.value = false
   }
@@ -156,6 +161,7 @@ async function removeRequirement() {
     emit('close')
   } catch (cause) {
     error.value = taskError(cause)
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) emit('denied')
   } finally {
     busy.value = false
   }
@@ -503,7 +509,7 @@ async function handleDownloadAttachment(att: AttachmentView) {
 .req-detail.is-narrow .attach-item input { width: 18px; height: 18px; margin-top: 0; }
 .task-link { border: 0; background: transparent; color: var(--ink); font-weight: 500; cursor: pointer; text-align: left; padding: 0; }
 .task-link:hover { color: var(--accent, #0f766e); text-decoration: underline; }
-.task-link:focus-visible, .text-btn:focus-visible { outline: 2px solid var(--focus-ring, #55ada5); outline-offset: 2px; border-radius: 4px; }
+.task-link:focus-visible, .text-btn:focus-visible { outline: 2px solid var(--control-focus, #0b6b5f); outline-offset: 2px; border-radius: 4px; }
 .overdue-text { color: #b91c1c; font-weight: 600; }
 .text-btn { border: 0; background: transparent; color: var(--accent, #0f766e); cursor: pointer; font-size: 12.5px; white-space: nowrap; }
 .muted-btn { color: var(--muted); }

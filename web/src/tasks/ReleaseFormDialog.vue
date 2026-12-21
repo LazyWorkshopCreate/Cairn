@@ -4,7 +4,7 @@ import { ElDialog } from 'element-plus'
 import { api } from '../api'
 import { confirmAction } from '../dialog'
 import { layoutState } from '../mobile/layout'
-import { focusFormControl, formField, FormFieldError } from '../shared/formValidation'
+import { focusFormControl, formField, FormFieldError, moveTabFocus } from '../shared/formValidation'
 import { projectPath, useCommand, type ProjectNode, type ProjectResource } from './projectUi'
 import {
   actions,
@@ -34,6 +34,7 @@ const project = ref(
     ?? (props.scope === 'all' ? (props.projects.length === 1 ? props.projects[0]!.id : '') : props.scope),
 )
 const createTab = ref<'basic' | 'site'>('basic')
+const createTabs = ['basic', 'site'] as const
 const releaseForm = ref<HTMLFormElement>()
 const component = ref('')
 const version = ref('')
@@ -191,9 +192,12 @@ async function close() {
     :close-on-click-modal="false"
   >
     <form id="release-form-main" ref="releaseForm" class="release-form" :novalidate="mode === 'create'" @submit.prevent="submit">
-      <div v-if="mode === 'create'" class="site-dialog-tabs" role="tablist" aria-label="版本信息">
-        <button type="button" role="tab" :aria-selected="createTab === 'basic'" @click="createTab = 'basic'">基本信息</button>
-        <button type="button" role="tab" :aria-selected="createTab === 'site'" @click="createTab = 'site'">关联站点</button>
+      <div v-if="mode === 'create'" class="site-dialog-tabs" role="tablist" aria-label="版本信息"
+        @keydown="moveTabFocus($event, createTabs, createTab, next => { createTab = next })">
+        <button type="button" role="tab" :tabindex="createTab === 'basic' ? 0 : -1"
+          :aria-selected="createTab === 'basic'" :class="{ active: createTab === 'basic' }" @click="createTab = 'basic'">基本信息</button>
+        <button type="button" role="tab" :tabindex="createTab === 'site' ? 0 : -1"
+          :aria-selected="createTab === 'site'" :class="{ active: createTab === 'site' }" @click="createTab = 'site'">关联站点</button>
       </div>
       <fieldset :disabled="busy || uncertain">
         <template v-if="mode === 'create'">
@@ -280,7 +284,7 @@ async function close() {
     <template #footer>
       <div class="actions">
         <button type="button" class="secondary-button" :disabled="busy" @click="close">取消</button>
-        <button type="submit" form="release-form-main" class="primary-button" :disabled="busy || !project">
+        <button type="submit" form="release-form-main" class="primary-button" :disabled="busy || (mode === 'create' ? !projects.length : !project)">
           {{ uncertain ? '重试原请求' : modeNames[mode] }}
         </button>
       </div>

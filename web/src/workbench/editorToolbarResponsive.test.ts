@@ -274,6 +274,21 @@ describe('useContainerMetrics & S1 editor toolbar responsive layout', () => {
 
     const toolbar = host.querySelector('.editor-toolbar') as HTMLElement
     expect(toolbar).toBeTruthy()
+    const file = toolbar.querySelector<HTMLButtonElement>('.file-title')!
+    expect(file.textContent).toContain('spec.md')
+    file.click()
+    await flush()
+    expect(file.getAttribute('aria-expanded')).toBe('true')
+    expect(toolbar.querySelector('.index-status')?.textContent).toContain('索引')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flush()
+    expect(document.activeElement).toBe(file)
+    expect(toolbar.querySelector('.index-status')).toBeNull()
+    const edit = Array.from(toolbar.querySelectorAll('button')).find(b => b.textContent?.trim() === '编辑')!
+    expect(edit).toBeTruthy()
+    expect(toolbar.querySelector('.desktop-tabs')).toBeNull()
+    edit.click()
+    await flush()
     const tablist = toolbar.querySelector('.desktop-tabs[role="tablist"]')
     expect(tablist).toBeTruthy()
     const tabs = Array.from(toolbar.querySelectorAll('.desktop-tabs button[role="tab"]')) as HTMLButtonElement[]
@@ -364,12 +379,28 @@ describe('useContainerMetrics & S1 editor toolbar responsive layout', () => {
     expect(toolbar.querySelector('.toolbar-more-menu')).toBeNull()
     expect(document.activeElement).toBe(moreBtn)
 
-    // Widen back above threshold + hysteresis (620px) -> direct buttons return
+    // A resize keeps the toggle and the existing editor buffer.
     toolbarWidth = 620
     resizeCallbacks.forEach(cb => cb())
     await flush()
     expect(toolbar.classList.contains('is-narrow')).toBe(false)
-    expect(toolbar.querySelector('.preview-theme-switch')).toBeTruthy()
+    moreBtn.click()
+    await flush()
+    const darkToggle = Array.from(toolbar.querySelectorAll('.toolbar-more-item')).find(el => el.textContent?.includes('深色预览'))
+    expect(darkToggle?.getAttribute('aria-pressed')).toBe('true')
+    expect(editor.value).toBe('# 标题\n未保存改动')
+    moreBtn.click()
+    const modal = document.body.appendChild(document.createElement('div'))
+    modal.setAttribute('aria-modal', 'true')
+    const height = vi.spyOn(modal, 'offsetHeight', 'get').mockReturnValue(200)
+    const save = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true }))
+    const writes = () => mockedRaw.mock.calls.filter(([, init]) => init?.method === 'PUT').length
+    expect(save()).toBe(true)
+    expect(writes()).toBe(0)
+    height.mockRestore()
+    expect(save()).toBe(false)
+    expect(writes()).toBe(1)
+    await flush()
   })
 })
 

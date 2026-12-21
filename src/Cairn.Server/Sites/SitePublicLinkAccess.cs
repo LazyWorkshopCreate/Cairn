@@ -92,10 +92,12 @@ public sealed class SitePublicLinkAccess(CairnDbContext db, TimeProvider clock)
         CancellationToken cancellationToken)
     {
         var (token, expires) = await CreateSessionAsync(link, cancellationToken);
+        var opaque = BrowserCookiePolicy.CanUseOpaqueSubresourceCookie(response.HttpContext.Request);
         response.Cookies.Append(CookieName(link.SiteId), token, new CookieOptions
         {
-            HttpOnly = true, Secure = BrowserCookiePolicy.Secure(response.HttpContext.Request),
-            SameSite = SameSiteMode.Lax, Path = $"/s/{link.SiteId:D}/", Expires = expires
+            HttpOnly = true, Secure = opaque,
+            SameSite = opaque ? SameSiteMode.None : SameSiteMode.Lax,
+            Path = $"/s/{link.SiteId:D}/", Expires = expires
         });
     }
 

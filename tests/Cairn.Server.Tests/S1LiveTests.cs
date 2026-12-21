@@ -145,7 +145,13 @@ public sealed partial class S1LiveTests(SharedPostgresFixture postgres)
             Assert.Equal(item.Content, seeded[key].Content);
             Assert.True(seeded[key].IsBuiltIn);
         }
-        Assert.Single(await db.Database.GetAppliedMigrationsAsync(ct));
+        Assert.Empty(await db.Database.GetPendingMigrationsAsync(ct));
+        var applied = (await db.Database.GetAppliedMigrationsAsync(ct)).ToArray();
+        Assert.Contains("20261216104139_InitialPersonalSchema", applied);
+        Assert.Contains(applied, id => id.EndsWith("_AddSearchAndWorkerEfficiencyIndexes", StringComparison.Ordinal));
+        Assert.Contains(applied, id => id.EndsWith("_AddDualLaneIndexingStates", StringComparison.Ordinal));
+        Assert.Contains(applied, id => id.EndsWith("_AddTokenizedVectorsAndSiteSearchChunks", StringComparison.Ordinal));
+        Assert.Contains(applied, id => id.EndsWith("_AddSearchDocumentsProjection", StringComparison.Ordinal));
         Assert.Equal(4, await db.Database.SqlQuery<int>($"""SELECT count(*)::int AS "Value" FROM "OpenIddictApplications" """).SingleAsync(ct));
         return id;
     }
@@ -239,8 +245,18 @@ public sealed partial class S1LiveTests(SharedPostgresFixture postgres)
         using var form = new FormUrlEncodedContent([new("code", "code-for-test")]);
         using var unlock = await live.Client.PostAsync(url, form);
         Assert.Equal(HttpStatusCode.SeeOther, unlock.StatusCode);
-        Assert.Contains("cairn_public_", unlock.Headers.GetValues("Set-Cookie").Single());
-        Assert.Contains("First release", await live.Client.GetStringAsync(unlock.Headers.Location));
+        var publicCookieHeader = unlock.Headers.GetValues("Set-Cookie").Single();
+        Assert.Contains("cairn_public_", publicCookieHeader);
+        Assert.Contains("samesite=none", publicCookieHeader, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("secure", publicCookieHeader, StringComparison.OrdinalIgnoreCase);
+        var publicCookie = publicCookieHeader.Split(';', 2)[0];
+        using (var unlockedReq = new HttpRequestMessage(HttpMethod.Get, unlock.Headers.Location))
+        {
+            unlockedReq.Headers.Add("Cookie", publicCookie);
+            using var unlockedPage = await live.Client.SendAsync(unlockedReq);
+            Assert.Equal(HttpStatusCode.OK, unlockedPage.StatusCode);
+            Assert.Contains("First release", await unlockedPage.Content.ReadAsStringAsync());
+        }
         var siteResult = await live.RpcAsync(token, "tools/call", new { name = "site_get", arguments = new { siteId = site } });
         Assert.Contains("Personal site", siteResult.GetRawText());
         var linkId = link.GetProperty("id").GetGuid();
@@ -248,10 +264,20 @@ public sealed partial class S1LiveTests(SharedPostgresFixture postgres)
         await live.JsonAsync(HttpMethod.Put, statePath, HttpStatusCode.NoContent, new { state = "paused" });
         using (var paused = await live.Client.GetAsync(url))
             Assert.Equal(HttpStatusCode.NotFound, paused.StatusCode);
-        using (var pausedSession = await live.Client.GetAsync(unlock.Headers.Location))
+        using (var pausedReq = new HttpRequestMessage(HttpMethod.Get, unlock.Headers.Location))
+        {
+            pausedReq.Headers.Add("Cookie", publicCookie);
+            using var pausedSession = await live.Client.SendAsync(pausedReq);
             Assert.Equal(HttpStatusCode.NotFound, pausedSession.StatusCode);
+        }
         await live.JsonAsync(HttpMethod.Put, statePath, HttpStatusCode.NoContent, new { state = "active" });
-        Assert.Contains("First release", await live.Client.GetStringAsync(unlock.Headers.Location));
+        using (var activeReq = new HttpRequestMessage(HttpMethod.Get, unlock.Headers.Location))
+        {
+            activeReq.Headers.Add("Cookie", publicCookie);
+            using var activePage = await live.Client.SendAsync(activeReq);
+            Assert.Equal(HttpStatusCode.OK, activePage.StatusCode);
+            Assert.Contains("First release", await activePage.Content.ReadAsStringAsync());
+        }
         await live.JsonAsync(HttpMethod.Delete, $"/v1/sites/{site}/public-links/{linkId}", HttpStatusCode.NoContent);
         await live.JsonAsync(HttpMethod.Put, statePath, HttpStatusCode.NotFound, new { state = "active" });
         using (var revoked = await live.Client.GetAsync(url))

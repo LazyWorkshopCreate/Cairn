@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import TaskStatusMark from './TaskStatusMark.vue'
 import { layoutState } from '../mobile/layout'
 import {
   avatarChar,
@@ -16,6 +17,8 @@ import {
 const props = withDefaults(
   defineProps<{
     rows: Row[]
+    scope?: string
+    meId?: string
     groups?: GanttAssigneeGroup[]
     groupBy?: 'task' | 'assignee'
     from: string
@@ -40,6 +43,7 @@ const emit = defineEmits<{
 }>()
 
 const compact = computed(() => layoutState.level === 'compact')
+const scroller = ref<HTMLElement>()
 const collapsedIds = ref(new Set<string | null>())
 
 watch(
@@ -88,6 +92,15 @@ const todayLabel = computed(() =>
   props.businessDate ? `今日 ${Number(props.businessDate.slice(-2))}` : '今日',
 )
 
+// Keep today's schedule visible when the timeline is wider than the viewport.
+watch([scroller, compact, todayOffset, days], () => {
+  const viewport = scroller.value
+  const axis = viewport?.querySelector<HTMLElement>('.axis')
+  if (!viewport || !axis || todayOffset.value === null) return
+  const visibleWidth = viewport.clientWidth - (viewport.scrollWidth - axis.clientWidth)
+  viewport.scrollLeft = axis.clientWidth * (todayOffset.value + 0.5) / days.value - visibleWidth / 2
+}, { flush: 'post' })
+
 function spanDates(startDate: string, endDate: string) {
   const fromOrd = ordinal(props.from)
   const start = Math.max(0, ordinal(startDate) - fromOrd)
@@ -120,6 +133,7 @@ function tickLabel(offset: number): string {
 }
 
 const isAssigneeMode = computed(() => props.groupBy === 'assignee')
+const sections = computed(() => isAssigneeMode.value ? props.groups : [null])
 const effectiveAssigneeCount = computed(() => props.assigneeCount ?? props.groups.length)
 const isEmpty = computed(() => (isAssigneeMode.value ? props.groups.length === 0 : props.rows.length === 0))
 
@@ -243,7 +257,7 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 
     <p v-if="isEmpty" class="gantt-empty">当前筛选范围内没有任务。</p>
 
-    <div v-else class="scroll">
+    <div v-else ref="scroller" class="scroll">
       <div class="timeline">
         <div class="entry header">
           <div class="header-left">
@@ -272,202 +286,144 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
             <span
               v-if="todayPercent"
               class="today-pill"
-              :style="{ left: todayPercent }"
+              :style="{ left: 'clamp(26px, ' + todayPercent + ', 100% - 26px)' }"
             >
               {{ todayLabel }}
             </span>
           </div>
         </div>
 
-        <template v-if="!isAssigneeMode">
-          <button
-            v-for="r in rows"
-            :key="r.taskId"
-            type="button"
-            class="entry task-entry"
-            @click="emit('open', r)"
-          >
-            <span class="row-info">
-              <strong class="row-title">{{ r.title }}</strong>
-              <span class="row-meta">
-                <span>{{ r.projectName }} · {{ r.assigneeDisplayName }}</span>
-                <span class="status-tag" :class="'status-' + (r.statusCategory || r.status)">{{ statusLabel(r.status, r.statusName) }}</span>
-                <span v-if="r.estimatedPoints != null || (r.spentPoints ?? 0) > 0" class="pts-meta">
-                  {{ formatWorkloadSummary(r.estimatedPoints, r.spentPoints) }}
-                </span>
-                <span v-if="r.isOverdue" class="warn-pill warn-red">已逾期</span>
-                <span v-if="r.needsReassignment" class="warn-pill warn-amber">需改派</span>
+        <template v-for="group in sections" :key="group?.assigneeId ?? 'ungrouped'">
+          <div v-if="group" class="entry group-entry">
+            <button
+              type="button"
+              class="group-toggle"
+              :aria-expanded="!collapsedIds.has(group.assigneeId)"
+              @click="toggleGroup(group.assigneeId)"
+            >
+              <span
+                class="group-chevron"
+                :class="{ expanded: !collapsedIds.has(group.assigneeId) }"
+                aria-hidden="true"
+              >
+                <svg viewBox="0 0 12 12" fill="none">
+                  <path
+                    d="M4.25 2.75L7.75 6L4.25 9.25"
+                    stroke="currentColor"
+                    stroke-width="1.5"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
               </span>
-            </span>
-
-            <span class="track" :style="span(r)">
+              <span
+                class="avatar-dot"
+                :class="avatarTone(group.assigneeId || group.assigneeDisplayName)"
+                aria-hidden="true"
+              >
+                {{ avatarChar(group.assigneeDisplayName) }}
+              </span>
+              <span class="group-name">{{ group.assigneeDisplayName }}</span>
+              <span class="group-count">{{ group.taskCount }} 项</span>
+              <span v-if="(group.estimatedPoints ?? 0) > 0 || (group.spentPoints ?? 0) > 0" class="group-count">
+                {{ formatPoints(group.spentPoints ?? 0) }}/{{ formatPoints(group.estimatedPoints ?? 0) }} 点
+              </span>
+              <span class="group-risks">
+                <span
+                  v-for="(part, idx) in groupRiskParts(group)"
+                  :key="idx"
+                  class="risk-item"
+                  :class="'risk-' + part.tone"
+                >
+                  {{ part.text }}
+                </span>
+              </span>
+            </button>
+            <div class="track group-track" :style="spanDates(group.spanStart, group.spanEnd)">
               <span
                 v-for="i in ticks"
-                :key="'g-' + i"
+                :key="'gg-' + i"
                 class="grid-line"
                 :style="{ left: (100 * (i + 0.5)) / days + '%' }"
                 aria-hidden="true"
               />
               <span v-if="todayPercent" class="today-line" :style="{ left: todayPercent }" aria-hidden="true" />
-
               <span
-                v-if="r.plannedStartDate && r.dueDate"
-                class="bar"
-                :class="barTone(r)"
-                :title="r.plannedStartDate + ' 至 ' + r.dueDate"
+                class="summary-bar"
+                :class="{
+                  'is-collapsed': collapsedIds.has(group.assigneeId),
+                  'has-overdue': group.overdueCount > 0,
+                }"
+                :title="`总占期 ${group.spanStart} 至 ${group.spanEnd}`"
               >
-                <span v-if="r.plannedStartDate < from" class="left" aria-label="起于当前窗口前">‹</span>
-                <span class="bar-label">
-                  {{ formatShortDate(r.plannedStartDate) }} → {{ formatShortDate(r.dueDate) }}
+                <span v-if="group.spanStart < from" class="left" aria-label="起于当前窗口前">‹</span>
+                <span class="summary-bar-label">
+                  <template v-if="collapsedIds.has(group.assigneeId)">
+                    {{ group.taskCount }} 项 · {{ formatShortDate(group.spanStart) }} → {{ formatShortDate(group.spanEnd) }}
+                  </template>
+                  <template v-else>
+                    总占期 {{ formatShortDate(group.spanStart) }} ~ {{ formatShortDate(group.spanEnd) }}
+                  </template>
                 </span>
-                <span v-if="r.dueDate > to" class="right" aria-label="延续至当前窗口后">›</span>
+                <span v-if="group.spanEnd > to" class="right" aria-label="延续至当前窗口后">›</span>
               </span>
-              <span
-                v-else
-                class="point-wrap"
-                :title="pointLabel(r)"
-              >
-                <span class="bar point" :class="barTone(r)" />
-                <small class="point-label">{{ pointLabel(r, true) }}</small>
-              </span>
-            </span>
-          </button>
-        </template>
-
-        <template v-else>
-          <template v-for="group in groups" :key="group.assigneeId ?? 'unassigned'">
-            <div class="entry group-entry">
-              <button
-                type="button"
-                class="group-toggle"
-                :aria-expanded="!collapsedIds.has(group.assigneeId)"
-                @click="toggleGroup(group.assigneeId)"
-              >
-                <span
-                  class="group-chevron"
-                  :class="{ expanded: !collapsedIds.has(group.assigneeId) }"
-                  aria-hidden="true"
-                >
-                  <svg viewBox="0 0 12 12" fill="none">
-                    <path
-                      d="M4.25 2.75L7.75 6L4.25 9.25"
-                      stroke="currentColor"
-                      stroke-width="1.5"
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                    />
-                  </svg>
-                </span>
-                <span
-                  class="avatar-dot"
-                  :class="avatarTone(group.assigneeId || group.assigneeDisplayName)"
-                  aria-hidden="true"
-                >
-                  {{ avatarChar(group.assigneeDisplayName) }}
-                </span>
-                <span class="group-name">{{ group.assigneeDisplayName }}</span>
-                <span class="group-count">{{ group.taskCount }} 项</span>
-                <span v-if="(group.estimatedPoints ?? 0) > 0 || (group.spentPoints ?? 0) > 0" class="group-count">
-                  {{ formatPoints(group.spentPoints ?? 0) }}/{{ formatPoints(group.estimatedPoints ?? 0) }} 点
-                </span>
-                <span class="group-risks">
-                  <span
-                    v-for="(part, idx) in groupRiskParts(group)"
-                    :key="idx"
-                    class="risk-item"
-                    :class="'risk-' + part.tone"
-                  >
-                    {{ part.text }}
+            </div>
+          </div>
+          <template v-if="!group || !collapsedIds.has(group.assigneeId)">
+            <button
+              v-for="r in group?.items ?? rows"
+              :key="r.taskId"
+              type="button"
+              class="entry task-entry"
+              :class="{ 'is-child': group }"
+              @click="emit('open', r)"
+            >
+              <span class="row-info">
+                <strong class="row-title">
+                  <TaskStatusMark :category="r.statusCategory ?? r.status" :color="r.statusColor" />
+                  {{ r.title }}
+                </strong>
+                <span class="row-meta">
+                  <span v-if="r.projectId !== scope">{{ r.projectName }}</span>
+                  <span v-if="!group && r.assigneeId !== meId">{{ r.assigneeDisplayName || '未安排' }}</span>
+                  <span class="status-tag" :class="'status-' + (r.statusCategory || r.status)">{{ statusLabel(r.status, r.statusName) }}</span>
+                  <span v-if="r.estimatedPoints != null || (r.spentPoints ?? 0) > 0" class="pts-meta">
+                    {{ formatWorkloadSummary(r.estimatedPoints, r.spentPoints) }}
                   </span>
+                  <span v-if="r.isOverdue" class="warn-pill warn-red">已逾期</span>
+                  <span v-if="r.needsReassignment" class="warn-pill warn-amber">需改派</span>
                 </span>
-              </button>
-
-              <div class="track group-track" :style="spanDates(group.spanStart, group.spanEnd)">
+              </span>
+              <span class="track" :style="span(r)">
                 <span
                   v-for="i in ticks"
-                  :key="'gg-' + i"
+                  :key="'cg-' + i"
                   class="grid-line"
                   :style="{ left: (100 * (i + 0.5)) / days + '%' }"
                   aria-hidden="true"
                 />
                 <span v-if="todayPercent" class="today-line" :style="{ left: todayPercent }" aria-hidden="true" />
-
                 <span
-                  class="summary-bar"
-                  :class="{
-                    'is-collapsed': collapsedIds.has(group.assigneeId),
-                    'has-overdue': group.overdueCount > 0,
-                  }"
-                  :title="`总占期 ${group.spanStart} 至 ${group.spanEnd}`"
+                  v-if="r.plannedStartDate && r.dueDate"
+                  class="bar"
+                  :class="barTone(r)"
+                  :title="r.plannedStartDate + ' 至 ' + r.dueDate"
                 >
-                  <span v-if="group.spanStart < from" class="left" aria-label="起于当前窗口前">‹</span>
-                  <span class="summary-bar-label">
-                    <template v-if="collapsedIds.has(group.assigneeId)">
-                      {{ group.taskCount }} 项 · {{ formatShortDate(group.spanStart) }} → {{ formatShortDate(group.spanEnd) }}
-                    </template>
-                    <template v-else>
-                      总占期 {{ formatShortDate(group.spanStart) }} ~ {{ formatShortDate(group.spanEnd) }}
-                    </template>
+                  <span v-if="r.plannedStartDate < from" class="left" aria-label="起于当前窗口前">‹</span>
+                  <span class="bar-label">
+                    {{ formatShortDate(r.plannedStartDate) }} → {{ formatShortDate(r.dueDate) }}
                   </span>
-                  <span v-if="group.spanEnd > to" class="right" aria-label="延续至当前窗口后">›</span>
+                  <span v-if="r.dueDate > to" class="right" aria-label="延续至当前窗口后">›</span>
                 </span>
-              </div>
+                <span v-else class="point-wrap" :title="pointLabel(r)">
+                  <span class="bar point" :class="barTone(r)" />
+                  <small class="point-label">{{ pointLabel(r, true) }}</small>
+                </span>
+              </span>
+            </button>
+            <div v-if="group?.itemsTruncated" class="truncated-row" role="status">
+              当前时间窗仅展示前 {{ group.items.length }} 项（共 {{ group.taskCount }} 项任务）
             </div>
-
-            <template v-if="!collapsedIds.has(group.assigneeId)">
-              <button
-                v-for="r in group.items"
-                :key="group.assigneeId + '-' + r.taskId"
-                type="button"
-                class="entry task-entry is-child"
-                @click="emit('open', r)"
-              >
-                <span class="row-info">
-                  <strong class="row-title">{{ r.title }}</strong>
-                  <span class="row-meta">
-                    <span>{{ r.projectName }}</span>
-                    <span class="status-tag" :class="'status-' + (r.statusCategory || r.status)">{{ statusLabel(r.status, r.statusName) }}</span>
-                    <span v-if="r.estimatedPoints != null || (r.spentPoints ?? 0) > 0" class="pts-meta">
-                      {{ formatWorkloadSummary(r.estimatedPoints, r.spentPoints) }}
-                    </span>
-                    <span v-if="r.isOverdue" class="warn-pill warn-red">已逾期</span>
-                    <span v-if="r.needsReassignment" class="warn-pill warn-amber">需改派</span>
-                  </span>
-                </span>
-
-                <span class="track" :style="span(r)">
-                  <span
-                    v-for="i in ticks"
-                    :key="'cg-' + i"
-                    class="grid-line"
-                    :style="{ left: (100 * (i + 0.5)) / days + '%' }"
-                    aria-hidden="true"
-                  />
-                  <span v-if="todayPercent" class="today-line" :style="{ left: todayPercent }" aria-hidden="true" />
-
-                  <span
-                    v-if="r.plannedStartDate && r.dueDate"
-                    class="bar"
-                    :class="barTone(r)"
-                    :title="r.plannedStartDate + ' 至 ' + r.dueDate"
-                  >
-                    <span v-if="r.plannedStartDate < from" class="left" aria-label="起于当前窗口前">‹</span>
-                    <span class="bar-label">
-                      {{ formatShortDate(r.plannedStartDate) }} → {{ formatShortDate(r.dueDate) }}
-                    </span>
-                    <span v-if="r.dueDate > to" class="right" aria-label="延续至当前窗口后">›</span>
-                  </span>
-                  <span v-else class="point-wrap" :title="pointLabel(r)">
-                    <span class="bar point" :class="barTone(r)" />
-                    <small class="point-label">{{ pointLabel(r, true) }}</small>
-                  </span>
-                </span>
-              </button>
-
-              <div v-if="group.itemsTruncated" class="truncated-row" role="status">
-                当前时间窗仅展示前 {{ group.items.length }} 项（共 {{ group.taskCount }} 项任务）
-              </div>
-            </template>
           </template>
         </template>
       </div>
@@ -478,7 +434,8 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 <style scoped>
 .gantt {
   display: grid;
-  gap: 10px;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 
@@ -613,9 +570,11 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 }
 
 .scroll {
-  overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  overflow: auto;
+  max-height: max(260px, calc(100dvh - 280px));
+  scroll-padding-top: 40px;
+  isolation: isolate;
+  border-block: 1px solid var(--line);
   background: var(--surface);
 }
 
@@ -625,7 +584,7 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 
 .entry {
   display: grid;
-  grid-template-columns: minmax(260px, 31%) 1fr;
+  grid-template-columns: clamp(230px, 30%, 300px) 1fr;
   align-items: stretch;
   width: 100%;
   text-align: left;
@@ -640,14 +599,27 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 }
 
 .entry.header {
-  background: var(--sidebar);
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  background: var(--canvas);
   border-bottom: 1px solid var(--line);
   color: var(--muted);
   font-size: 11.5px;
   font-weight: 600;
 }
 
+.header-left,
+.row-info,
+.group-toggle {
+  position: sticky;
+  left: 0;
+  z-index: 3;
+  background: var(--surface);
+}
+
 .header-left {
+  background: var(--canvas);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -712,14 +684,15 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
   transition: background-color 0.12s ease;
 }
 
-.task-entry:hover {
-  background: #fafcfb;
+.task-entry:hover,
+.task-entry:hover .row-info {
+  background: var(--canvas);
 }
 
 .row-info {
   display: grid;
   gap: 3px;
-  padding: 10px 12px;
+  padding: 8px 12px;
   border-right: 1px solid var(--line-soft);
   min-width: 0;
 }
@@ -729,6 +702,9 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 }
 
 .row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   color: var(--ink);
   font-size: 13px;
   font-weight: 600;
@@ -737,10 +713,14 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 }
 
 .task-entry:hover .row-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   color: var(--accent);
 }
 
 .row-meta {
+  padding-left: 23px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -761,7 +741,7 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 .status-todo { background: #f3f4f6; color: #4b5563; }
 .status-in_progress { background: var(--accent-soft); color: var(--accent); }
 .status-done { background: #ecfdf3; color: #15803d; }
-.status-canceled { background: #f4f4f5; color: #71717a; }
+.status-canceled { background: #f4f4f5; color: #52525b; }
 
 .warn-pill {
   display: inline-flex;
@@ -808,9 +788,9 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
   width: var(--width);
   transform: translateY(-50%);
   min-width: 18px;
-  height: 22px;
+  height: 18px;
   padding: 0 7px;
-  border-radius: 6px;
+  border-radius: 4px;
   background: var(--accent);
   color: #fff;
   font-size: 11px;
@@ -824,11 +804,11 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
   z-index: 2;
 }
 
-.bar-in_progress { background: #0b6b5f; }
-.bar-todo { background: #64748b; }
-.bar-done { background: #15803d; }
-.bar-canceled { background: #9ca3af; }
-.bar-overdue { background: #b42318; }
+.bar-in_progress { background: #d6ede8; color: var(--accent); }
+.bar-todo { background: #e4e9e9; color: var(--ink-2); }
+.bar-canceled { background: var(--canvas); color: var(--muted); border: 1px dashed var(--line-strong); }
+.bar-overdue { background: var(--danger); }
+.bar.point { border: 1px solid currentColor; }
 
 .bar-label {
   overflow: hidden;
@@ -873,7 +853,7 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 }
 
 .group-entry {
-  background: #f9fafb;
+  background: var(--canvas);
   border-bottom: 1px solid var(--line);
 }
 
@@ -886,7 +866,7 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
   padding: 6px 12px;
   border: 0;
   border-right: 1px solid var(--line);
-  background: transparent;
+  background: var(--canvas);
   color: var(--ink);
   text-align: left;
   flex-wrap: wrap;
@@ -1035,6 +1015,20 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
 }
 
 .gantt.is-compact .entry {
-  grid-template-columns: 185px 1fr;
+  grid-template-columns: clamp(126px, 40vw, 186px) 1fr;
+}
+
+.gantt.is-compact .header-left {
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.gantt.is-compact .row-info,
+.gantt.is-compact .group-toggle {
+  padding-inline: 6px;
+}
+
+.gantt.is-compact .row-meta {
+  padding-left: 0;
 }
 </style>

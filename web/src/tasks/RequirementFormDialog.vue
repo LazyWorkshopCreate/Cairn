@@ -35,6 +35,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   saved: [key: RequirementKey]
+  denied: []
 }>()
 
 const original = props.requirement ?? null
@@ -323,6 +324,7 @@ async function submit() {
         error.value = conflicts.value.length ? '请确认冲突字段后保存。' : '已合并其他编辑者的更新。请核对后再次保存。'
       } catch { error.value = message }
     } else {
+      if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) emit('denied')
       const field = cause instanceof ApiError ? cause.field : undefined
       const target = field === 'addDocumentReferences' || field === 'removeDocumentReferences' ? 'documentReferences'
         : field === 'attachmentIds' || field === 'addAttachmentIds' || field === 'removeAttachmentIds' || field === 'attachments'
@@ -472,5 +474,8 @@ select.input { padding: 0 26px 0 10px; }
 .requirement-conflicts { overflow: auto; max-height: min(26vh, 240px); margin-block: 4px; }
 .requirement-conflicts fieldset { min-width: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; border: 1px solid var(--line); }
 .requirement-conflicts p { margin-block: 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-@media (max-width: 760px) { .req-form-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) {
+  .req-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .chip-x, .text-btn { min-height: var(--tap-min, 44px); min-width: var(--tap-min, 44px); display: inline-flex; align-items: center; justify-content: center; }
+}
 </style>

@@ -335,9 +335,7 @@ describe('TaskGanttView (TV2-4)', () => {
     await flush()
 
     // Switch to gantt view
-    root.querySelector<HTMLButtonElement>('.view-trigger')!.click()
-    await flush()
-    Array.from(root.querySelectorAll<HTMLButtonElement>('.view-menu-item')).find(b => b.textContent?.includes('甘特图'))!.click()
+    button(root, '甘特图').click()
     await flush()
 
     // Switch to week range

@@ -63,7 +63,8 @@ public sealed partial class S2LiveTests
             var parser = new HtmlParser();
             var locked = await parser.ParseDocumentAsync(await visitor.GetStringAsync(url, ct), ct);
             Assert.NotNull(locked.QuerySelector("form input[type=password]"));
-            Assert.Null(locked.QuerySelector("iframe"));
+            Assert.Null(locked.QuerySelector("iframe, script, nav, .share-head"));
+            Assert.DoesNotContain("Parent.md", locked.Body!.TextContent);
             using (var wrong = await UnlockAsync("wrong password"))
             {
                 Assert.Equal(HttpStatusCode.Unauthorized, wrong.StatusCode);
@@ -82,6 +83,7 @@ public sealed partial class S2LiveTests
             if (scope == "workspace")
             {
                 var tree = await parser.ParseDocumentAsync(await visitor.GetStringAsync(url, ct), ct);
+                Assert.Contains("整个知识空间", tree.QuerySelector("header")!.TextContent);
                 Assert.Contains(tree.QuerySelectorAll("nav li ul li ul li a"), item => item.GetAttribute("href") == Node(documentId));
                 Assert.Contains(tree.QuerySelectorAll("nav a"), item => item.GetAttribute("href") == Node(outside));
                 await AssertNavLink(Node(parent), child);
@@ -99,6 +101,18 @@ public sealed partial class S2LiveTests
 
             var pageUrl = scope == "single" ? url : Node(documentId);
             var page = await parser.ParseDocumentAsync(await visitor.GetStringAsync(pageUrl, ct), ct);
+            Assert.Equal("只读", page.QuerySelector("header strong")!.TextContent);
+            Assert.NotNull(page.QuerySelector("link[rel=icon][href='/favicon.svg']"));
+            Assert.NotNull(page.QuerySelector(".share-brand svg[aria-label='Cairn']"));
+            Assert.Null(page.QuerySelector(".share-brand img[src='/favicon.svg']"));
+            Assert.Contains(scope switch
+            {
+                "workspace" => "整个知识空间",
+                "subtree" => "当前页面和子页面",
+                _ => "仅当前页面"
+            }, page.QuerySelector("header")!.TextContent);
+            Assert.Null(page.QuerySelector("header a, #module-navigation, .workbench"));
+            Assert.All(page.QuerySelectorAll("a"), a => Assert.StartsWith(url, a.GetAttribute("href")));
             var expectedBreadcrumbs = scope switch
             {
                 "workspace" => new[] { url, Node(parent), Node(child), Node(documentId) },
@@ -106,6 +120,7 @@ public sealed partial class S2LiveTests
                 _ => new[] { url }
             };
             Assert.Equal(expectedBreadcrumbs, page.QuerySelectorAll("nav > a").Select(link => link.GetAttribute("href")));
+            Assert.Equal(pageUrl, Assert.Single(page.QuerySelectorAll("nav [aria-current=page]")).GetAttribute("href"));
             var frame = Assert.Single(page.QuerySelectorAll("iframe"));
             Assert.NotNull(frame.GetAttribute("sandbox"));
             Assert.DoesNotContain("allow-scripts", frame.GetAttribute("sandbox")!);
@@ -245,7 +260,7 @@ public sealed partial class S2LiveTests
             var sharePath = share.GetProperty("url").GetString()!;
             using (var visitor = NewVisitor(loopback))
                 await AssertShareCookiesAsync(visitor);
-            await AssertSiteCookiesAsync(live, () => NewVisitor(loopback));
+            await AssertSiteCookiesAsync(live, () => NewVisitor(loopback), expectSecureOpaque: true);
 
             if (lan is null)
             {
@@ -331,7 +346,7 @@ public sealed partial class S2LiveTests
                     start.Environment["CAIRN_SITES_BASE_URL"] = $"http://sites.localhost:{start.Environment["CAIRN_PORT"]}");
             await live.BootstrapAsync();
             var siteOrigin = new UriBuilder("http", "sites.localhost", live.Client.BaseAddress!.Port).Uri;
-            await AssertSiteCookiesAsync(live, () => NewVisitor(siteOrigin, resolveLoopback: true), wildcard);
+            await AssertSiteCookiesAsync(live, () => NewVisitor(siteOrigin, resolveLoopback: true), wildcard, expectSecureOpaque: !wildcard);
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -392,7 +407,8 @@ public sealed partial class S2LiveTests
             Assert.Equal(secure, cookie.Split(';', StringSplitOptions.TrimEntries).Contains("secure", StringComparer.OrdinalIgnoreCase));
     }
 
-    private static async Task AssertSiteCookiesAsync(LiveCairn live, Func<HttpClient> visitorFactory, bool wildcard = false)
+    private static async Task AssertSiteCookiesAsync(LiveCairn live, Func<HttpClient> visitorFactory,
+        bool wildcard = false, bool expectSecureOpaque = false)
     {
         var ct = TestContext.Current.CancellationToken;
         const string html = "<html><body>Site cookie round trip</body></html>";
@@ -429,9 +445,22 @@ public sealed partial class S2LiveTests
         async Task AssertSiteAssetAsync(HttpClient visitor, HttpResponseMessage unlocked, string cookieName)
         {
             Assert.Equal(HttpStatusCode.SeeOther, unlocked.StatusCode);
-            AssertCookieSecurity(unlocked, false, cookieName);
+            AssertCookieSecurity(unlocked, expectSecureOpaque, cookieName);
             var assetUrl = new Uri(unlocked.RequestMessage!.RequestUri!, unlocked.Headers.Location!);
-            Assert.Contains("Site cookie round trip", await visitor.GetStringAsync(assetUrl, ct));
+            if (expectSecureOpaque)
+            {
+                var rawCookie = unlocked.Headers.GetValues("Set-Cookie").Single();
+                Assert.Contains("samesite=none", rawCookie, StringComparison.OrdinalIgnoreCase);
+                using var req = new HttpRequestMessage(HttpMethod.Get, assetUrl);
+                req.Headers.Add("Cookie", rawCookie.Split(';', 2)[0]);
+                using var resp = await visitor.SendAsync(req, ct);
+                resp.EnsureSuccessStatusCode();
+                Assert.Contains("Site cookie round trip", await resp.Content.ReadAsStringAsync(ct));
+            }
+            else
+            {
+                Assert.Contains("Site cookie round trip", await visitor.GetStringAsync(assetUrl, ct));
+            }
         }
     }
 }

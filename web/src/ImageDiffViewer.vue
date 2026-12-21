@@ -246,7 +246,7 @@ onBeforeUnmount(() => {
   background: #eaf3ee;
   color: var(--accent, #0b6b5f);
 }
-.diff-icon-btn:focus-visible { outline: 2px solid #55ada5; outline-offset: 1px; }
+.diff-icon-btn:focus-visible { outline: 2px solid var(--control-focus, #0b6b5f); outline-offset: 2px; }
 .diff-icon-btn svg {
   width: 15px;
   height: 15px;

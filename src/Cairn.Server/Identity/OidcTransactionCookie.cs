@@ -71,7 +71,7 @@ internal sealed class OidcTransactionCookie(IDataProtectionProvider keys, Browse
         if (decoded.StartsWith("//", StringComparison.Ordinal) || decoded.Contains('\\')
             || decoded.Any(char.IsControl) || decoded.Split('/').Any(segment => segment is "." or ".."))
             return "/";
-        string[] reserved = ["/v1", "/connect", "/mcp", "/pair-web", "/share", "/p", "/s", "/_site-host"];
+        string[] reserved = ["/v1", "/connect", "/mcp", "/pair-web", "/login", "/share", "/p", "/s", "/_site-host"];
         if (reserved.Any(prefix => new PathString(decoded).StartsWithSegments(prefix))) return "/";
         return Uri.TryCreate(new Uri(redirectUri), value, out var target) ? target.PathAndQuery + target.Fragment : "/";
     }

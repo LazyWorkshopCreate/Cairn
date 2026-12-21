@@ -69,7 +69,11 @@ internal sealed class EmbeddedPostgres : IAsyncDisposable
         }
         if (File.ReadAllText(Path.Combine(cluster, "PG_VERSION")).Trim() != "18")
             throw new InvalidOperationException("Embedded pgdata requires PostgreSQL 18. Use backup/restore to migrate from another major version.");
-        if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(cluster, DataDirectory.DirectoryMode);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(cluster, DataDirectory.DirectoryMode);
+            await StopOrphanAsync(ct);
+        }
 
         var connection = new NpgsqlConnectionStringBuilder
         {
@@ -95,9 +99,12 @@ internal sealed class EmbeddedPostgres : IAsyncDisposable
         else
         {
             var candidate = Path.Combine(Storage.DataPath, "pgsock");
-            if (Encoding.UTF8.GetByteCount(Path.Combine(candidate, ".s.PGSQL.5432")) >= 90
-                || candidate.Contains(',') || candidate.Contains('"'))
-                candidate = Path.Combine("/tmp", "cairn-pg-" + Guid.NewGuid().ToString("N"));
+            if (!UsableSocketPath(candidate))
+            {
+                var name = "cairn-pg-" + Guid.NewGuid().ToString("N");
+                candidate = Path.Combine(Path.GetTempPath(), name);
+                if (!UsableSocketPath(candidate)) candidate = Path.Combine("/tmp", name);
+            }
             DataDirectory.CreatePrivate(candidate);
             File.SetUnixFileMode(candidate, DataDirectory.DirectoryMode);
             socket = candidate;
@@ -164,6 +171,40 @@ internal sealed class EmbeddedPostgres : IAsyncDisposable
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             throw new InvalidOperationException("Embedded PostgreSQL did not become ready. Check PostgreSQL 18 runtime files and data directory permissions.");
+        }
+    }
+
+    private static bool UsableSocketPath(string path) =>
+        Path.IsPathFullyQualified(path) && !path.Contains(',') && !path.Contains('"')
+        && Encoding.UTF8.GetByteCount(Path.Combine(path, ".s.PGSQL.5432")) < 90;
+
+    private async Task StopOrphanAsync(CancellationToken ct)
+    {
+        var file = Path.Combine(cluster, "postmaster.pid");
+        if (!File.Exists(file)) return;
+
+        // pg_ctl status only checks liveness. A stale PID may now belong to another process.
+        // Leave dead PIDs to PostgreSQL's normal startup recovery.
+        var lines = await File.ReadAllLinesAsync(file, ct);
+        if (lines.Length == 0 || !int.TryParse(lines[0], out var pid) || pid <= 1) return;
+        Process process;
+        try { process = Process.GetProcessById(pid); }
+        catch (ArgumentException) { return; }
+        using (process)
+        {
+            if (lines.Length < 5 || lines[1] != cluster || !long.TryParse(lines[2], out var started)
+                || lines[3] != "5432" || !Path.IsPathFullyQualified(lines[4])
+                || process.ProcessName != "postgres"
+                || Math.Abs(new DateTimeOffset(process.StartTime).ToUnixTimeSeconds() - started) > 5)
+                throw new InvalidOperationException("Cannot verify embedded PostgreSQL process identity. Check postmaster.pid before restarting.");
+
+            // PostgreSQL writes the same PID, cluster, start time, port and socket to both locks.
+            var socketLock = Path.Combine(lines[4], ".s.PGSQL.5432.lock");
+            if (!File.Exists(socketLock) || !File.ReadLines(socketLock).Take(5).SequenceEqual(lines.Take(5))
+                || process.HasExited || !File.ReadLines(file).Take(5).SequenceEqual(lines.Take(5)))
+                throw new InvalidOperationException("Cannot verify embedded PostgreSQL socket ownership. Check the cluster before restarting.");
+
+            await PostgresTools.RunAsync(bin, "pg_ctl", ["-D", cluster, "-m", "fast", "-w", "-t", "25", "stop"], ct);
         }
     }
 

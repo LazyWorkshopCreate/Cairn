@@ -324,9 +324,9 @@ public sealed class RevisionTools(
             var segments = FilePath.Parse(clean)
                 ?? throw McpToolException.Validation("Invalid 'destinationFolderPath'.");
             var resolved = await tree.ResolveAsync(workspaceId, segments, cancellationToken);
-            if (resolved is null || resolved.Kind != FileNodeKind.Folder || resolved.DeletedAt is not null)
+            if (resolved is null || resolved.Kind is not (FileNodeKind.Folder or FileNodeKind.Markdown or FileNodeKind.Html) || resolved.DeletedAt is not null)
             {
-                throw McpToolException.NotFound("Destination folder was not found.");
+                throw McpToolException.NotFound("Destination folder or parent document was not found.");
             }
             return resolved.Id;
         }
@@ -334,7 +334,7 @@ public sealed class RevisionTools(
         var folder = await db.FileNodes.AsNoTracking()
             .SingleOrDefaultAsync(item => item.Id == destinationFolderId!.Value
                 && item.WorkspaceId == workspaceId
-                && item.Kind == FileNodeKind.Folder
+                && (item.Kind == FileNodeKind.Folder || item.Kind == FileNodeKind.Markdown || item.Kind == FileNodeKind.Html)
                 && item.DeletedAt == null, cancellationToken);
         if (folder is null || !await tree.IsActiveNodeAsync(workspaceId, folder.Id, cancellationToken))
         {

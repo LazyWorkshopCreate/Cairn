@@ -1,5 +1,25 @@
+<script lang="ts">
+const openSheetStack: symbol[] = []
+let scrollLockCount = 0
+let savedBodyOverflow = ''
+
+function lockSheetBackground() {
+  if (scrollLockCount++ === 0) {
+    savedBodyOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+  }
+}
+
+function unlockSheetBackground() {
+  if (scrollLockCount > 0 && --scrollLockCount === 0) {
+    document.body.style.overflow = savedBodyOverflow
+  }
+}
+</script>
+
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { hasVisibleMessageBox } from '../fullscreen'
 
 const props = withDefaults(defineProps<{
   open: boolean
@@ -20,8 +40,9 @@ const emit = defineEmits<{
 }>()
 const panel = ref<HTMLElement | null>(null)
 const currentSnap = ref<'auto' | 'half' | 'full'>(props.snap)
+const sheetId = Symbol('bottom-sheet')
 let previousFocus: HTMLElement | null = null
-let bodyOverflow = ''
+let locked = false
 
 function close() { emit('close') }
 
@@ -36,11 +57,14 @@ function focusableElements(): HTMLElement[] {
   if (!panel.value) return []
   return Array.from(panel.value.querySelectorAll<HTMLElement>(
     'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'
-  ))
+  )).filter(el => el.offsetParent !== null || el === document.activeElement)
 }
 
 function onKeydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
+    if (event.isComposing || event.defaultPrevented) return
+    if (openSheetStack[openSheetStack.length - 1] !== sheetId || hasVisibleMessageBox()) return
+    event.preventDefault()
     event.stopPropagation()
     close()
     return
@@ -71,12 +95,18 @@ async function focusFirst() {
 }
 
 function lockBackground() {
-  bodyOverflow = document.body.style.overflow
-  document.body.style.overflow = 'hidden'
+  if (locked) return
+  locked = true
+  openSheetStack.push(sheetId)
+  lockSheetBackground()
 }
 
 function unlockBackground() {
-  document.body.style.overflow = bodyOverflow
+  const index = openSheetStack.lastIndexOf(sheetId)
+  if (index >= 0) openSheetStack.splice(index, 1)
+  if (!locked) return
+  locked = false
+  unlockSheetBackground()
 }
 
 watch(() => props.snap, next => {
@@ -87,11 +117,11 @@ watch(() => props.open, async (open, prevOpen) => {
   if (open) {
     currentSnap.value = props.snap
     previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    document.addEventListener('keydown', onKeydown, true)
+    document.addEventListener('keydown', onKeydown)
     lockBackground()
     await focusFirst()
   } else if (prevOpen) {
-    document.removeEventListener('keydown', onKeydown, true)
+    document.removeEventListener('keydown', onKeydown)
     unlockBackground()
     if (previousFocus?.isConnected) previousFocus.focus()
     previousFocus = null
@@ -99,7 +129,7 @@ watch(() => props.open, async (open, prevOpen) => {
 }, { immediate: true })
 
 onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onKeydown, true)
+  document.removeEventListener('keydown', onKeydown)
   if (props.open) {
     unlockBackground()
     if (previousFocus?.isConnected) previousFocus.focus()
@@ -119,6 +149,7 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-modal="true"
         :aria-label="title"
+        @keydown.esc="onKeydown"
       >
         <div v-if="currentSnap !== 'full'" class="mobile-sheet-handle" aria-hidden="true"></div>
         <header class="mobile-sheet-head">
@@ -181,6 +212,11 @@ onBeforeUnmount(() => {
   margin: 0 auto 6px;
   flex: none;
 }
+html:not([data-layout="compact"]) .mobile-sheet-layer { align-items: center; justify-content: center; }
+html:not([data-layout="compact"]) .mobile-sheet {
+  width: min(480px, 92vw); max-height: 84dvh; border-radius: 12px; padding: 12px 20px 18px;
+}
+html:not([data-layout="compact"]) .mobile-sheet-handle { display: none; }
 .mobile-sheet-head { display: flex; align-items: center; gap: 8px; min-height: var(--tap-min); flex: none; }
 .mobile-sheet-head-actions { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .mobile-sheet-title { flex: 1; min-width: 0; margin: 0; color: var(--ink, #1d2c29); font-size: 16px; font-weight: 700; overflow-wrap: anywhere; }

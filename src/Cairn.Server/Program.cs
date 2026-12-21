@@ -34,6 +34,7 @@ if (BackupStore.RestoreInterrupted(dataDir))
     throw new InvalidOperationException("An interrupted restore requires recovery before starting Cairn.");
 var keys = configuredStorage.KeyPath;
 DataDirectory.CreatePrivate(keys);
+DataDirectory.CreatePrivate(configuredStorage.BlobPath);
 config["DataProtection:KeyPath"] = keys;
 config["Blob:RootPath"] = configuredStorage.BlobPath;
 if (!string.IsNullOrWhiteSpace(config["DEEPSEEK_API_KEY"])) config["DeepSeek:ApiKey"] = config["DEEPSEEK_API_KEY"];

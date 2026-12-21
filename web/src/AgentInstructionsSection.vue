@@ -28,6 +28,7 @@ const notice = ref('')
 const conflict = ref(false)
 const permissionLost = ref(false)
 const picker = ref(false)
+const sectionRoot = ref<HTMLElement | null>(null)
 const applyTemplateBtnRef = ref<HTMLButtonElement | null>(null)
 const inherited = ref<Record<string, string>>({})
 const ancestorLoading = ref('')
@@ -105,8 +106,26 @@ async function confirmLeave() {
   return !isDirty.value || await confirmAction('规则草稿尚未保存，离开后将丢弃本次修改。', '离开 Agent 规则', false, '丢弃草稿')
 }
 
+function validateDraft(): boolean {
+  if (!canEdit.value || !isDirty.value) return true
+  if (countAgentRuleRunes(draft.value) > agentRuleLimit) {
+    error.value = `规则正文不能超过 ${agentRuleLimit.toLocaleString()} 码位。`
+    return false
+  }
+  return true
+}
+
+function focusEditor() {
+  const target = sectionRoot.value?.querySelector<HTMLElement>('[contenteditable="true"], textarea, button')
+  target?.focus()
+}
+
 async function save(content: string) {
-  if (!canEdit.value || !data.value || saving.value || conflict.value || countAgentRuleRunes(content) > agentRuleLimit) return
+  if (!canEdit.value || !data.value || saving.value || conflict.value) return
+  if (countAgentRuleRunes(content) > agentRuleLimit) {
+    error.value = `规则正文不能超过 ${agentRuleLimit.toLocaleString()} 码位。`
+    return
+  }
   const previous = data.value
   saving.value = true
   error.value = ''
@@ -198,15 +217,16 @@ async function readAncestor(id: string) {
 }
 
 async function saveDraft() {
+  if (!validateDraft()) return false
   if (isDirty.value) await save(draft.value)
   return !isDirty.value
 }
 
-defineExpose({ confirmLeave, saveDraft, isDirty })
+defineExpose({ confirmLeave, saveDraft, validateDraft, focusEditor, isDirty })
 </script>
 
 <template>
-  <section class="agent-instructions-section" :class="{ 'is-fill': fillHeight }" aria-label="Agent 规则">
+  <section ref="sectionRoot" class="agent-instructions-section" :class="{ 'is-fill': fillHeight }" aria-label="Agent 规则">
     <p v-if="loading" class="muted" role="status">正在读取规则…</p>
     <div v-else-if="loadError" class="agent-rules-state">
       <p role="status">{{ loadError }}</p>

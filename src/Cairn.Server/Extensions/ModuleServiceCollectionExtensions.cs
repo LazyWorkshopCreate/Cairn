@@ -12,6 +12,7 @@ using Cairn.Server.Releases;
 using Cairn.Server.Sites;
 using Cairn.Server.Tasks;
 using Cairn.Server.Workspaces;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Cairn.Server.Extensions;
 
@@ -20,8 +21,13 @@ internal static class ModuleServiceCollectionExtensions
     internal static void AddCairnModules(this IServiceCollection services, IConfiguration config)
     {
         services.AddControllers(options => options.Filters.Add<TrackingExceptionFilter>());
-        services.AddSingleton(TimeProvider.System);
+        services.TryAddSingleton(TimeProvider.System);
         services.AddSingleton<Cairn.Server.Hosting.WriteFreeze>();
+        services.AddSingleton<LocalIndexWakeupBus>();
+        services.AddSingleton<DeepSeekRateGate>();
+        services.AddSingleton<ISearchTokenizer>(CjkBigramSearchTokenizer.Default);
+        services.AddScoped<SearchDocumentWriter>();
+        services.AddScoped<UnifiedSearchService>();
         services.AddMemoryCache();
         services.AddHttpClient("DeepSeek", client => client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
         services.AddScoped<DeepSeekSummaryClient>();
@@ -77,8 +83,11 @@ internal static class ModuleServiceCollectionExtensions
         services.AddOptions<SiteUploadOptions>().Bind(config.GetSection(SiteUploadOptions.Section));
         services.AddSingleton<SiteUploadBudget>();
         services.AddSingleton<IStagingDiskSpaceProbe, DriveStagingDiskSpaceProbe>();
-        services.AddHostedService<FileIndexWorker>();
-        services.AddHostedService<SiteIndexWorker>();
+        services.AddHostedService<FileLexicalIndexWorker>();
+        services.AddHostedService<SiteLexicalIndexWorker>();
+        services.AddHostedService<FileEnrichmentWorker>();
+        services.AddHostedService<SiteEnrichmentWorker>();
+        services.AddHostedService<SearchDocumentBackfillWorker>();
         services.AddHostedService<TaskAttachmentCleanupWorker>();
         services.AddHostedService<HtmlPreviewTicketCleanupWorker>();
         services.AddHostedService<LogArchiveAndRotationWorker>();

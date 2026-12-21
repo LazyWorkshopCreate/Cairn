@@ -4,7 +4,9 @@ import { projectUuidPattern } from './taskRoutes'
 
 const RouteSlot = { name: 'RouteSlot', render: () => null }
 const routes: RouteRecordRaw[] = [
-  { path: '/', redirect: '/knowledge' },
+  { path: '/', name: 'home', component: RouteSlot, meta: { title: 'Cairn' } },
+  { path: '/welcome', name: 'welcome', component: RouteSlot, meta: { title: '产品介绍' } },
+  { path: '/login', name: 'login', component: RouteSlot, meta: { title: '配对与登录' } },
   { path: '/knowledge/:workspaceId?', name: 'knowledge', component: RouteSlot, meta: { title: '知识库' } },
   { path: '/knowledge/:workspaceId/file/:fileId', name: 'file', component: RouteSlot, meta: { title: '知识库' } },
   { path: `/tasks/:projectId(${projectUuidPattern})?`, name: 'tasks', component: RouteSlot, sensitive: true, meta: { title: '任务', area: 'tasks' } },

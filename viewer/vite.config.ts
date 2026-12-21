@@ -17,18 +17,6 @@ function copyPdfjsCmaps() {
 export default defineConfig({
   base: '/_viewer/pdf/',
   plugins: [copyPdfjsCmaps()],
-  server: {
-    proxy: {
-      '/v1/viewer/html-preview': {
-        target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:18760',
-        changeOrigin: false,
-      },
-      '/v1/viewer/html-preview-assets': {
-        target: process.env.VITE_API_PROXY_TARGET || 'http://127.0.0.1:18760',
-        changeOrigin: false,
-      },
-    },
-  },
   build: {
     outDir: 'dist',
     target: 'es2022',

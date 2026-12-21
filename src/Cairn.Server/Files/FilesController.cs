@@ -19,7 +19,8 @@ public sealed class FilesController(
     FileTreeService tree,
     IImmutableBlobStore blobs,
     FileRevisionWriter revisionWriter,
-    UploadStagingBudget staging) : ControllerBase
+    UploadStagingBudget staging,
+    IConfiguration configuration) : ControllerBase
 {
     private Guid? CurrentUserId => Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
 
@@ -239,8 +240,12 @@ public sealed class FilesController(
                 new { error = "upload_staging_busy" }), null);
         }
 
-        // 流式暂存：请求体不整体进内存，大附件也只占用固定缓冲与磁盘暂存。
-        var temporary = Path.Combine(Path.GetTempPath(),
+        // 流式暂存：请求体不整体进内存，大附件也只占用固定缓冲与私有 0600 磁盘暂存。
+        var stagingRoot = Path.Combine(
+            configuration["Blob:RootPath"] is { Length: > 0 } root ? Path.GetFullPath(root) : Path.GetTempPath(),
+            ".upload-staging");
+        Cairn.Server.Hosting.DataDirectory.CreatePrivate(stagingRoot);
+        var temporary = Path.Combine(stagingRoot,
             "kb-upload-" + Guid.NewGuid().ToString("N") + ".tmp");
         var lease = new StagedUpload(staging, reserve, temporary);
         try
@@ -249,8 +254,13 @@ public sealed class FilesController(
             var head = new byte[64];
             var headLength = 0;
             var tail = new byte[2];
-            await using (var destination = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
-                FileShare.None, 81920, FileOptions.Asynchronous))
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                BufferSize = 81920, Options = FileOptions.Asynchronous
+            };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = Cairn.Server.Hosting.DataDirectory.FileMode;
+            await using (var destination = new FileStream(temporary, options))
             {
                 var buffer = new byte[81920];
                 while (true)

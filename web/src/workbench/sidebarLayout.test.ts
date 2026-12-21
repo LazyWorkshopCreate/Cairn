@@ -179,7 +179,7 @@ describe('knowledge & tasks sidebar collapse parity and drag resize', () => {
 
     const kbAside = kbHost.querySelector<HTMLElement>('aside.knowledge-sidebar')!
     expect(kbAside).not.toBeNull()
-    expect(kbAside.style.width).toBe('220px')
+    expect(kbAside.style.width).toBe('274px')
 
     // Toggle button sits in top .sidebar-head (first child of aside), NOT in .file-tools
     const kbHead = kbAside.firstElementChild as HTMLElement
@@ -195,7 +195,7 @@ describe('knowledge & tasks sidebar collapse parity and drag resize', () => {
     // Drag knowledge sidebar wider to 300px
     const kbResizer = kbHost.querySelector<HTMLElement>('.sidebar-resizer[aria-label="调整文件面板宽度"]')!
     expect(kbResizer).not.toBeNull()
-    kbResizer.dispatchEvent(makePointerEvent('pointerdown', { clientX: 220, pointerId: 2 }))
+    kbResizer.dispatchEvent(makePointerEvent('pointerdown', { clientX: 274, pointerId: 2 }))
     window.dispatchEvent(makePointerEvent('pointermove', { clientX: 300, pointerId: 2 }))
     window.dispatchEvent(makePointerEvent('pointerup', { clientX: 300, pointerId: 2 }))
     await nextTick()
@@ -218,11 +218,20 @@ describe('knowledge & tasks sidebar collapse parity and drag resize', () => {
     expect(kbAside.classList.contains('sidebar-collapsed')).toBe(false)
     expect(kbAside.style.width).toBe('300px')
 
-    // Double click resizer resets width to 220px
+    // Double click resizer resets width to 19vw
     const kbResizerAfter = kbHost.querySelector<HTMLElement>('.sidebar-resizer')!
     kbResizerAfter.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     await nextTick()
-    expect(kbAside.style.width).toBe('220px')
+    expect(kbAside.style.width).toBe('274px')
+
+    expect(window.localStorage.getItem('cairn.sidebarWidth.knowledge')).toBeNull()
+    Object.defineProperty(window, 'innerWidth', { value: 1024 })
+    window.dispatchEvent(new Event('resize'))
+    await nextTick()
+    expect(kbAside.style.width).toBe('244px')
+    expect(kbAside.querySelector('.section-nav [aria-current="page"]')?.textContent).toBe('知识库')
+    expect(kbAside.querySelector('[aria-label="打开快捷搜索"]')).not.toBeNull()
+    expect(kbAside.querySelector('[aria-label="设置"]')).not.toBeNull()
 
     // Compact mode hides desktop header & resizer and removes inline width
     layoutState.level = 'compact'
@@ -230,6 +239,39 @@ describe('knowledge & tasks sidebar collapse parity and drag resize', () => {
     expect(kbAside.querySelector('.sidebar-head')).toBeNull()
     expect(kbHost.querySelector('.sidebar-resizer')).toBeNull()
     expect(kbAside.style.width).toBe('')
+  })
+
+  it('keeps separate task and file widths when navigating through the shared rail', async () => {
+    window.localStorage.setItem('cairn.sidebarWidth.tasks', '320')
+    const router = createRouter({ history: createMemoryHistory(), routes: appRouter.options.routes })
+    await router.push('/tasks')
+    await router.isReady()
+    const host = document.createElement('div')
+    document.body.append(host)
+    const app = createApp(WorkbenchView, { me })
+    app.use(router).mount(host)
+    apps.push(app)
+    await flush()
+
+    const rail = host.querySelector<HTMLElement>('.workbench-rail')!
+    expect(rail.style.width).toBe('320px')
+    const separator = host.querySelector<HTMLElement>('[aria-label="调整项目树宽度"]')!
+    separator.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await nextTick()
+    expect(rail.style.width).toBe('336px')
+    expect(window.localStorage.getItem('cairn.sidebarWidth.tasks')).toBe('336')
+    rail.querySelector<HTMLButtonElement>('[aria-label="收起侧栏"]')!.click()
+    await nextTick()
+    expect(host.querySelector('.sidebar-resizer')).toBeNull()
+    expect(rail.style.width).toBe('')
+    rail.querySelector<HTMLButtonElement>('[aria-label="展开侧栏"]')!.click()
+    await router.push('/knowledge/ws-1')
+    await flush()
+    expect(rail.style.width).toBe('274px')
+    expect(window.localStorage.getItem('cairn.sidebarWidth.knowledge')).toBeNull()
+    await router.push('/tasks')
+    await flush()
+    expect(rail.style.width).toBe('336px')
   })
 
   it('supports drag resizing, collapse restore, double-click reset, and compact mode on ProjectsTreeSidebar', async () => {

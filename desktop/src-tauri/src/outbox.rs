@@ -153,6 +153,31 @@ pub fn requeue_auth_required(connection: &Connection) -> Result<usize> {
     Ok(changed)
 }
 
+/// 进程重启或新同步轮次启动（持有 `sync_run` 锁）时回收遗留的 `sending` 认领行，
+/// 避免崩溃/取消后队列项永久滞留在发送中状态。
+pub fn reset_sending(connection: &Connection) -> Result<usize> {
+    let changed = connection.execute(
+        "UPDATE outbox
+         SET state='pending',
+             last_error=CASE WHEN last_error LIKE 'claim:%' THEN NULL ELSE last_error END,
+             updated_at=?1
+         WHERE state='sending'",
+        params![timestamp()],
+    )?;
+    Ok(changed)
+}
+
+pub fn has_sending_op(connection: &Connection, workspace_id: &str, node_id: &str) -> Result<bool> {
+    Ok(connection
+        .query_row(
+            "SELECT 1 FROM outbox WHERE workspace_id=?1 AND node_id=?2 AND state='sending' LIMIT 1",
+            params![workspace_id, node_id],
+            |_| Ok(1i64),
+        )
+        .optional()?
+        .is_some())
+}
+
 fn normalize_revision_token(raw: &str) -> String {
     let trimmed = raw.trim();
     let no_weak = trimmed
@@ -461,7 +486,7 @@ impl<'a> OutboxEngine<'a> {
         let pending_base: Option<(Option<String>, Option<i64>)> = transaction
             .query_row(
                 "SELECT base_revision_id, base_tree_version FROM outbox
-                 WHERE workspace_id=?1 AND node_id=?2 AND state IN ('pending','retry','auth_required')
+                 WHERE workspace_id=?1 AND node_id=?2 AND state IN ('pending','sending','retry','auth_required')
                  ORDER BY seq ASC LIMIT 1",
                 params![workspace_id, id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -669,6 +694,12 @@ impl<'a> OutboxEngine<'a> {
         node_id: &str,
         token: &str,
     ) -> Result<DrainSummary> {
+        if has_sending_op(self.connection, workspace_id, node_id)? {
+            return Ok(DrainSummary {
+                deferred: 1,
+                ..Default::default()
+            });
+        }
         let mut ops = self.pending(workspace_id)?;
         ops.retain(|op| op.node_id.as_deref() == Some(node_id));
         self.drain_operations(client, workspace_id, token, ops)
@@ -683,86 +714,249 @@ impl<'a> OutboxEngine<'a> {
         mut ops: Vec<OutboxOp>,
     ) -> Result<DrainSummary> {
         let mut summary = DrainSummary::default();
-        // 每节点队头阻塞（SOL-R2-08）：后续操作不得越过同节点仍在重试/冲突/失败/鉴权阻塞的前项。
+        // 每节点队头阻塞（SOL-R2-08）：后续操作不得越过同节点仍在发送/重试/冲突/失败/鉴权阻塞的前项。
         // `blocked_nodes` 同时覆盖「本次 drain 里前项刚刚返回非成功」与「库里已有更低 seq 的阻塞行」。
         let mut blocked_nodes: HashSet<String> = HashSet::new();
         let mut blocked_ops: HashSet<String> = HashSet::new();
         for index in 0..ops.len() {
-            let op = ops[index].clone();
+            let op_id = ops[index].op_id.clone();
+            let (live_op, claim_token, outcome) = match self.prepare_drain_op(
+                workspace_id,
+                &op_id,
+                &mut blocked_nodes,
+                &mut blocked_ops,
+            )? {
+                PreparedDrainOp::Skipped => continue,
+                PreparedDrainOp::InFlight | PreparedDrainOp::Deferred => {
+                    summary.deferred += 1;
+                    continue;
+                }
+                PreparedDrainOp::Immediate {
+                    op,
+                    claim_token,
+                    outcome,
+                } => (op, claim_token, outcome),
+                PreparedDrainOp::Request {
+                    op,
+                    claim_token,
+                    request,
+                } => {
+                    let outcome =
+                        execute_prepared_send(client, workspace_id, token, &op, request).await;
+                    (op, claim_token, outcome)
+                }
+            };
+            let applied = self.apply_drain_outcome(
+                &mut ops,
+                index,
+                &live_op,
+                &claim_token,
+                outcome,
+                &mut summary,
+                &mut blocked_nodes,
+                &mut blocked_ops,
+            )?;
+            if let Some(error) = applied.interruption {
+                return Err(error);
+            }
+            if applied.should_break {
+                break;
+            }
+        }
+        Ok(summary)
+    }
+
+    fn prepare_drain_op(
+        &self,
+        workspace_id: &str,
+        op_id: &str,
+        blocked_nodes: &mut HashSet<String>,
+        blocked_ops: &mut HashSet<String>,
+    ) -> Result<PreparedDrainOp> {
+        // 认领前重新读取最新行状态，防止复用快照或并发合并后发送过期内容。
+        let Some(op) = self
+            .connection
+            .query_row(
+                "SELECT op_id, seq, workspace_id, op_type, node_id, base_revision_id,
+                        base_tree_version, payload_sha256, payload_json, depends_on, state,
+                        attempts, last_status, last_error
+                 FROM outbox WHERE workspace_id=?1 AND op_id=?2",
+                params![workspace_id, op_id],
+                map_op,
+            )
+            .optional()?
+        else {
+            return Ok(PreparedDrainOp::Skipped);
+        };
+        if op.state == "done" {
+            return Ok(PreparedDrainOp::Skipped);
+        }
+        if op.state == "sending" {
             if let Some(node_id) = op.node_id.as_deref() {
-                if blocked_nodes.contains(node_id) || self.has_blocked_predecessor(&op)? {
-                    summary.deferred += 1;
-                    continue;
-                }
+                blocked_nodes.insert(node_id.to_string());
             }
-            if let Some(depends_on) = op.depends_on.as_deref() {
-                if blocked_ops.contains(depends_on) || !self.op_succeeded(depends_on)? {
-                    // 依赖未完成的节点本身要当作队列头阻塞：同节点后续操作（即便没有
-                    // 显式依赖）不得越过它（SOL-R3-11）。
-                    if let Some(node_id) = op.node_id.as_deref() {
-                        blocked_nodes.insert(node_id.to_string());
+            blocked_ops.insert(op.op_id.clone());
+            return Ok(PreparedDrainOp::InFlight);
+        }
+        if !matches!(op.state.as_str(), "pending" | "retry") {
+            if let Some(node_id) = op.node_id.as_deref() {
+                blocked_nodes.insert(node_id.to_string());
+            }
+            blocked_ops.insert(op.op_id.clone());
+            return Ok(PreparedDrainOp::Deferred);
+        }
+        if let Some(node_id) = op.node_id.as_deref() {
+            if blocked_nodes.contains(node_id) || self.has_blocked_predecessor(&op)? {
+                return Ok(PreparedDrainOp::Deferred);
+            }
+        }
+        if let Some(depends_on) = op.depends_on.as_deref() {
+            if blocked_ops.contains(depends_on) || !self.op_succeeded(depends_on)? {
+                // 依赖未完成的节点本身要当作队列头阻塞：同节点后续操作（即便没有
+                // 显式依赖）不得越过它（SOL-R3-11）。
+                if let Some(node_id) = op.node_id.as_deref() {
+                    blocked_nodes.insert(node_id.to_string());
+                }
+                return Ok(PreparedDrainOp::Deferred);
+            }
+        }
+        let claim_token = format!("claim:{}", uuid::Uuid::now_v7());
+        let claimed = self.connection.execute(
+            "UPDATE outbox SET state='sending', last_error=?2, updated_at=?3
+             WHERE op_id=?1 AND state IN ('pending','retry')",
+            params![op.op_id, claim_token, timestamp()],
+        )?;
+        if claimed == 0 {
+            if let Some(node_id) = op.node_id.as_deref() {
+                blocked_nodes.insert(node_id.to_string());
+            }
+            blocked_ops.insert(op.op_id.clone());
+            return Ok(PreparedDrainOp::InFlight);
+        }
+        let payload: Value = serde_json::from_str(&op.payload_json).unwrap_or(json!({}));
+        let node_id = op.node_id.clone().unwrap_or_default();
+        match build_request(
+            &*self.connection,
+            self.store,
+            workspace_id,
+            &op,
+            &payload,
+            &node_id,
+        ) {
+            Ok(request) => Ok(PreparedDrainOp::Request {
+                op,
+                claim_token,
+                request,
+            }),
+            Err(AppError::CorruptBlob(reason)) => Ok(PreparedDrainOp::Immediate {
+                op,
+                claim_token,
+                outcome: SendOutcome::CorruptBlob(reason),
+            }),
+            Err(_) => Ok(PreparedDrainOp::Immediate {
+                op,
+                claim_token,
+                outcome: SendOutcome::Failed(422),
+            }),
+        }
+    }
+
+    /// 应用单条发送结果；严格以 `state='sending' AND last_error=claim_token` 为提交条件，
+    /// 供锁分离路径在持锁期间同步更新 `summary_version`，并在释放锁后再发送修订确认事件。
+    #[allow(clippy::too_many_arguments)]
+    fn apply_drain_outcome(
+        &mut self,
+        ops: &mut [OutboxOp],
+        index: usize,
+        op: &OutboxOp,
+        claim_token: &str,
+        outcome: SendOutcome,
+        summary: &mut DrainSummary,
+        blocked_nodes: &mut HashSet<String>,
+        blocked_ops: &mut HashSet<String>,
+    ) -> Result<ApplyDrainResult> {
+        let mut ack = None;
+        let mut should_break = false;
+        let mut mutated = false;
+        let mut interruption = None;
+        match outcome {
+            SendOutcome::Success(result) => {
+                let (applied, rev_ack) = self.apply_success(op, claim_token, &result)?;
+                if applied {
+                    mutated = true;
+                    ack = rev_ack;
+                    if let Some(ref item) = ack {
+                        summary.revisions.push(item.clone());
                     }
-                    summary.deferred += 1;
-                    continue;
-                }
-            }
-            let outcome = self.send_one(client, workspace_id, token, &op).await;
-            match outcome {
-                SendOutcome::Success(result) => {
-                    summary.revisions.extend(self.apply_success(&op, &result)?);
                     // 内存中的待发列表也要继承已确认前项的基线，否则同一次 drain
                     // 里后续操作仍会拿旧的 If-Match 发送。
-                    propagate_success_baseline(&mut ops, index, &result);
+                    propagate_success_baseline(ops, index, op, &result);
                     summary.succeeded += 1;
                 }
-                SendOutcome::Conflict(kind, server_revision, server_hash) => {
-                    self.record_conflict(
-                        &op,
-                        &kind,
-                        server_revision.as_deref(),
-                        server_hash.as_deref(),
-                    )?;
+            }
+            SendOutcome::Conflict(kind, server_revision, server_hash) => {
+                if self.record_conflict(
+                    op,
+                    claim_token,
+                    &kind,
+                    server_revision.as_deref(),
+                    server_hash.as_deref(),
+                )? {
+                    mutated = true;
                     summary.conflicts += 1;
-                    block_operation(&mut blocked_nodes, &mut blocked_ops, &op);
+                    block_operation(blocked_nodes, blocked_ops, op);
                 }
-                SendOutcome::Retry(status, interruption) => {
-                    self.connection.execute(
-                        "UPDATE outbox SET state='retry', attempts=attempts+1, last_status=?2,
-                             updated_at=?3 WHERE op_id=?1",
-                        params![op.op_id, status, timestamp()],
-                    )?;
+            }
+            SendOutcome::Retry(status, err) => {
+                let changed = self.connection.execute(
+                    "UPDATE outbox SET state='retry', attempts=attempts+1, last_status=?2,
+                         last_error=NULL, updated_at=?3
+                     WHERE op_id=?1 AND state='sending' AND last_error=?4",
+                    params![op.op_id, status, timestamp(), claim_token],
+                )?;
+                if changed > 0 {
+                    mutated = true;
                     summary.retried += 1;
-                    block_operation(&mut blocked_nodes, &mut blocked_ops, &op);
-                    if let Some(error) = interruption {
-                        return Err(error);
-                    }
+                    block_operation(blocked_nodes, blocked_ops, op);
                 }
-                SendOutcome::Failed(status) => {
-                    self.connection.execute(
-                        "UPDATE outbox SET state='failed', last_status=?2, updated_at=?3 WHERE op_id=?1",
-                        params![op.op_id, status, timestamp()],
-                    )?;
+                interruption = err;
+            }
+            SendOutcome::Failed(status) => {
+                let changed = self.connection.execute(
+                    "UPDATE outbox SET state='failed', last_status=?2, last_error=NULL, updated_at=?3
+                     WHERE op_id=?1 AND state='sending' AND last_error=?4",
+                    params![op.op_id, status, timestamp(), claim_token],
+                )?;
+                if changed > 0 {
+                    mutated = true;
                     summary.failed += 1;
-                    block_operation(&mut blocked_nodes, &mut blocked_ops, &op);
+                    block_operation(blocked_nodes, blocked_ops, op);
                 }
-                SendOutcome::AuthRequired => {
-                    self.connection.execute(
-                        "UPDATE outbox SET state='auth_required', updated_at=?2 WHERE op_id=?1",
-                        params![op.op_id, timestamp()],
-                    )?;
+            }
+            SendOutcome::AuthRequired => {
+                let changed = self.connection.execute(
+                    "UPDATE outbox SET state='auth_required', last_error=NULL, updated_at=?2
+                     WHERE op_id=?1 AND state='sending' AND last_error=?3",
+                    params![op.op_id, timestamp(), claim_token],
+                )?;
+                if changed > 0 {
+                    mutated = true;
                     summary.auth_required = true;
-                    block_operation(&mut blocked_nodes, &mut blocked_ops, &op);
-                    break;
+                    block_operation(blocked_nodes, blocked_ops, op);
+                    should_break = true;
                 }
-                SendOutcome::CorruptBlob(reason) => {
-                    let now = timestamp();
-                    self.connection.execute(
-                        "UPDATE outbox SET state='corrupt_blob', last_error=?2, updated_at=?3 WHERE op_id=?1",
-                        params![op.op_id, reason, now],
-                    )?;
+            }
+            SendOutcome::CorruptBlob(reason) => {
+                let now = timestamp();
+                let transaction = self.connection.transaction()?;
+                let changed = transaction.execute(
+                    "UPDATE outbox SET state='corrupt_blob', last_error=?2, updated_at=?3
+                     WHERE op_id=?1 AND state='sending' AND last_error=?4",
+                    params![op.op_id, reason, now, claim_token],
+                )?;
+                if changed > 0 {
                     if let Some(ref node_id) = op.node_id {
-                        let server_rev: Option<String> = self
-                            .connection
+                        let server_rev: Option<String> = transaction
                             .query_row(
                                 "SELECT server_revision_id FROM nodes WHERE id=?1",
                                 params![node_id],
@@ -770,8 +964,7 @@ impl<'a> OutboxEngine<'a> {
                             )
                             .ok()
                             .flatten();
-                        let existing_conflict: i64 = self
-                            .connection
+                        let existing_conflict: i64 = transaction
                             .query_row(
                                 "SELECT COUNT(*) FROM conflicts WHERE node_id=?1 AND resolved_at IS NULL",
                                 params![node_id],
@@ -779,7 +972,7 @@ impl<'a> OutboxEngine<'a> {
                             )
                             .unwrap_or(0);
                         if existing_conflict == 0 {
-                            let _ = self.connection.execute(
+                            let _ = transaction.execute(
                                 "INSERT INTO conflicts (id, workspace_id, node_id, op_id, kind, base_revision_id,
                                      local_sha256, server_revision_id, server_sha256, created_at)
                                  VALUES (?1,?2,?3,?4,'corrupt_blob',?5,?6,?7,NULL,?8)",
@@ -795,17 +988,24 @@ impl<'a> OutboxEngine<'a> {
                                 ],
                             );
                         }
-                        let _ = self.connection.execute(
+                        let _ = transaction.execute(
                             "UPDATE nodes SET local_state='conflict' WHERE id=?1",
                             params![node_id],
                         );
                     }
+                    transaction.commit()?;
+                    mutated = true;
                     summary.failed += 1;
-                    block_operation(&mut blocked_nodes, &mut blocked_ops, &op);
+                    block_operation(blocked_nodes, blocked_ops, op);
                 }
             }
         }
-        Ok(summary)
+        Ok(ApplyDrainResult {
+            should_break,
+            ack,
+            mutated,
+            interruption,
+        })
     }
 
     /// 库里是否存在同节点、更低 seq 且尚未确认（`state <> 'done'`）的前项。
@@ -838,128 +1038,23 @@ impl<'a> OutboxEngine<'a> {
         Ok(state.as_deref() == Some("done"))
     }
 
-    /// 取 `&mut self`：`rusqlite::Connection` 不是 `Sync`，只有独占借用才能让
-    /// 这个 future 满足 `Send`（Tauri 后台任务要求）。
-    async fn send_one(
-        &mut self,
-        client: &ApiClient,
-        workspace_id: &str,
-        token: &str,
-        op: &OutboxOp,
-    ) -> SendOutcome {
-        let payload: Value = serde_json::from_str(&op.payload_json).unwrap_or(json!({}));
-        let node_id = op.node_id.clone().unwrap_or_default();
-        let built = build_request(
-            &*self.connection,
-            self.store,
-            workspace_id,
-            op,
-            &payload,
-            &node_id,
-        );
-        let (method, path, headers, body) = match built {
-            Ok(value) => value,
-            Err(AppError::CorruptBlob(reason)) => return SendOutcome::CorruptBlob(reason),
-            Err(_) => return SendOutcome::Failed(422),
-        };
-        let response = match client
-            .request(method, &path, Some(token), &headers, body)
-            .await
-        {
-            Ok(value) => value,
-            Err(AppError::NetworkOffline) => {
-                return SendOutcome::Retry(0, Some(AppError::NetworkOffline))
-            }
-            Err(_) => return SendOutcome::Retry(0, Some(AppError::DesktopAccessUnavailable)),
-        };
-        let status = i64::from(response.status);
-        if status == 401 {
-            return SendOutcome::AuthRequired;
-        }
-        if (200..300).contains(&status) {
-            let value: Value = serde_json::from_slice(&response.body).unwrap_or(json!({}));
-            if op.op_type == "create_file" && value["modifiedSinceCreation"].as_bool() == Some(true)
-            {
-                return SendOutcome::Conflict(
-                    "content".into(),
-                    value["revisionId"].as_str().map(str::to_owned),
-                    None,
-                );
-            }
-            return SendOutcome::Success(SuccessResult {
-                etag: response.header("etag").map(str::to_owned),
-                node_id: value.get("id").and_then(Value::as_str).map(str::to_string),
-                revision_id: value
-                    .get("revisionId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                tree_version: value.get("treeVersion").and_then(Value::as_i64),
-            });
-        }
-        let value: Value = serde_json::from_slice(&response.body).unwrap_or(json!({}));
-        let error = value.get("error").and_then(Value::as_str).unwrap_or("");
-        match status {
-            412 => {
-                let mut server_revision = value
-                    .get("currentRevisionId")
-                    .and_then(Value::as_str)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string);
-                if server_revision.is_none() && op.op_type != "create_file" && !node_id.is_empty() {
-                    if let Ok(detail) = client
-                        .request(
-                            Method::GET,
-                            &format!("/v1/workspaces/{workspace_id}/files/nodes/{node_id}"),
-                            Some(token),
-                            &[],
-                            Vec::new(),
-                        )
-                        .await
-                    {
-                        if (200..300).contains(&i64::from(detail.status)) {
-                            if let Ok(meta) = serde_json::from_slice::<Value>(&detail.body) {
-                                server_revision = meta
-                                    .get("currentRevisionId")
-                                    .and_then(Value::as_str)
-                                    .filter(|value| !value.is_empty())
-                                    .map(str::to_string);
-                            }
-                        }
-                    }
-                }
-                SendOutcome::Conflict(
-                    if op.op_type == "delete_node" {
-                        "local_delete_remote_edit"
-                    } else {
-                        "content"
-                    }
-                    .into(),
-                    server_revision,
-                    None,
-                )
-            }
-            409 => SendOutcome::Conflict(
-                if error == "local_delete_remote_edit" {
-                    error.into()
-                } else {
-                    "name_taken".into()
-                },
-                None,
-                None,
-            ),
-            404 => SendOutcome::Conflict("remote_deleted".into(), None, None),
-            428 | 413 | 415 | 422 => SendOutcome::Failed(status),
-            429 | 500 | 502 | 503 | 504 => SendOutcome::Retry(status, None),
-            _ => SendOutcome::Failed(status),
-        }
-    }
+    // `send_one` 已拆解为 `prepare_drain_op` + `execute_prepared_send`，不再持有数据库连接跨网络 I/O。
 
     fn apply_success(
         &mut self,
         op: &OutboxOp,
+        claim_token: &str,
         result: &SuccessResult,
-    ) -> Result<Option<crate::events::RevisionSynced>> {
+    ) -> Result<(bool, Option<crate::events::RevisionSynced>)> {
         let transaction = self.connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE outbox SET state='done', last_status=200, last_error=NULL, updated_at=?2
+             WHERE op_id=?1 AND state='sending' AND last_error=?3",
+            params![op.op_id, timestamp(), claim_token],
+        )?;
+        if changed == 0 {
+            return Ok((false, None));
+        }
         let mut acknowledged = None;
         if let Some(node_id) = &op.node_id {
             if let (Some(server_revision_id), Some(sha)) = (&result.revision_id, &op.payload_sha256)
@@ -1018,8 +1113,16 @@ impl<'a> OutboxEngine<'a> {
                          current_revision_id=CASE WHEN ?5 IS NULL OR current_revision_id=?5
                            THEN COALESCE(?3, current_revision_id) ELSE current_revision_id END,
                          tree_version=COALESCE(?4, tree_version),
-                         local_state=CASE WHEN ?5 IS NOT NULL AND current_revision_id<>?5
-                           THEN local_state ELSE 'synced' END
+                         local_state=CASE
+                           WHEN (?5 IS NOT NULL AND current_revision_id<>?5)
+                             OR EXISTS(
+                               SELECT 1 FROM outbox o
+                               WHERE o.workspace_id=?6 AND o.node_id=?1 AND o.op_id<>?7
+                                 AND o.state IN ('pending','sending','retry','auth_required','blocked','conflict','corrupt_blob')
+                             )
+                           THEN local_state
+                           ELSE 'synced'
+                         END
                      WHERE id=?1",
                     params![
                         node_id,
@@ -1027,11 +1130,13 @@ impl<'a> OutboxEngine<'a> {
                         result.revision_id,
                         result.tree_version,
                         acknowledged.as_ref().map(|ack| &ack.local_revision_id),
+                        op.workspace_id,
+                        op.op_id,
                     ],
                 )?;
             }
             // 同一节点后续排队操作继承本次已确认的基线：改名/移动推进树版本，
-            // 正文更新推进 revision。基线只来自本地前项的真实提交结果，因此若远端
+            // 创建/正文更新推进 revision。基线只来自本地前项的真实提交结果，因此若远端
             // 在此期间并行写入，后续 If-Match 仍会失败并进入冲突中心。
             if let Some(tree_version) = result.tree_version {
                 transaction.execute(
@@ -1041,33 +1146,39 @@ impl<'a> OutboxEngine<'a> {
                     params![op.workspace_id, node_id, tree_version, timestamp(), op.seq],
                 )?;
             }
-            if op.op_type == "update_file" {
+            if matches!(op.op_type.as_str(), "update_file" | "create_file") {
                 if let Some(revision_id) = &result.revision_id {
                     transaction.execute(
                         "UPDATE outbox SET base_revision_id=?3, updated_at=?4
-                         WHERE workspace_id=?1 AND node_id=?2 AND seq>?5 AND op_type='update_file'
+                         WHERE workspace_id=?1 AND node_id=?2 AND seq>?5
+                           AND op_type IN ('update_file','delete_node')
                            AND state IN ('pending','retry','auth_required')",
                         params![op.workspace_id, node_id, revision_id, timestamp(), op.seq],
                     )?;
                 }
             }
         }
-        transaction.execute(
-            "UPDATE outbox SET state='done', last_status=200, updated_at=?2 WHERE op_id=?1",
-            params![op.op_id, timestamp()],
-        )?;
         transaction.commit()?;
-        Ok(acknowledged)
+        Ok((true, acknowledged))
     }
 
     fn record_conflict(
         &mut self,
         op: &OutboxOp,
+        claim_token: &str,
         kind: &str,
         server_revision: Option<&str>,
         server_hash: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let transaction = self.connection.transaction()?;
+        let changed = transaction.execute(
+            "UPDATE outbox SET state='conflict', last_error=NULL, updated_at=?2
+             WHERE op_id=?1 AND state='sending' AND last_error=?3",
+            params![op.op_id, timestamp(), claim_token],
+        )?;
+        if changed == 0 {
+            return Ok(false);
+        }
         let node_id = op.node_id.clone().unwrap_or_default();
         transaction.execute(
             "INSERT INTO conflicts (id, workspace_id, node_id, op_id, kind, base_revision_id,
@@ -1087,15 +1198,11 @@ impl<'a> OutboxEngine<'a> {
             ],
         )?;
         transaction.execute(
-            "UPDATE outbox SET state='conflict', updated_at=?2 WHERE op_id=?1",
-            params![op.op_id, timestamp()],
-        )?;
-        transaction.execute(
             "UPDATE nodes SET local_state='conflict' WHERE id=?1",
             params![node_id],
         )?;
         transaction.commit()?;
-        Ok(())
+        Ok(true)
     }
 
     /// 冲突解决（§7.3）：保留服务器版本、保留本地版本（更新基线后重放）、另存副本。
@@ -1249,12 +1356,40 @@ impl<'a> OutboxEngine<'a> {
                     }
                 }
                 if let Some(op_id) = &op_id {
-                    transaction.execute(
-                        "UPDATE outbox SET state='pending', attempts=0,
-                             base_revision_id=COALESCE(NULLIF(?4,''), (SELECT server_revision_id FROM nodes WHERE id=?2)),
-                             updated_at=?3 WHERE op_id=?1",
-                        params![op_id, node_id, now, conflict_server_revision],
-                    )?;
+                    let effective_server_revision: Option<String> = conflict_server_revision
+                        .clone()
+                        .filter(|value| !value.is_empty())
+                        .or_else(|| {
+                            transaction
+                                .query_row(
+                                    "SELECT server_revision_id FROM nodes WHERE id=?1",
+                                    params![node_id],
+                                    |row| row.get::<_, Option<String>>(0),
+                                )
+                                .ok()
+                                .flatten()
+                                .filter(|value| !value.is_empty())
+                        });
+                    let switch_to_update = kind == "content"
+                        && pending_op
+                            .as_ref()
+                            .is_some_and(|(op_type, _)| op_type == "create_file")
+                        && effective_server_revision.is_some();
+                    if switch_to_update {
+                        transaction.execute(
+                            "UPDATE outbox SET op_type='update_file', state='pending', attempts=0,
+                                 base_revision_id=?4,
+                                 updated_at=?3 WHERE op_id=?1",
+                            params![op_id, node_id, now, effective_server_revision],
+                        )?;
+                    } else {
+                        transaction.execute(
+                            "UPDATE outbox SET state='pending', attempts=0,
+                                 base_revision_id=COALESCE(NULLIF(?4,''), (SELECT server_revision_id FROM nodes WHERE id=?2)),
+                                 updated_at=?3 WHERE op_id=?1",
+                            params![op_id, node_id, now, conflict_server_revision],
+                        )?;
+                    }
                 }
                 transaction.execute(
                     "UPDATE nodes SET local_state='queued' WHERE id=?1",
@@ -1419,11 +1554,16 @@ struct SuccessResult {
 
 /// 把已确认前项的结果写回同节点后续排队操作的内存基线（与 `apply_success`
 /// 的持久化推进保持一致），避免同一次 drain 继续使用过期的 If-Match。
-fn propagate_success_baseline(ops: &mut [OutboxOp], index: usize, result: &SuccessResult) {
-    let Some(node_id) = ops[index].node_id.clone() else {
+fn propagate_success_baseline(
+    ops: &mut [OutboxOp],
+    index: usize,
+    completed: &OutboxOp,
+    result: &SuccessResult,
+) {
+    let Some(node_id) = completed.node_id.clone() else {
         return;
     };
-    let update_file = ops[index].op_type == "update_file";
+    let propagate_revision = matches!(completed.op_type.as_str(), "update_file" | "create_file");
     for later in ops.iter_mut().skip(index + 1) {
         if later.node_id.as_deref() != Some(node_id.as_str()) {
             continue;
@@ -1431,12 +1571,19 @@ fn propagate_success_baseline(ops: &mut [OutboxOp], index: usize, result: &Succe
         if let Some(tree_version) = result.tree_version {
             later.base_tree_version = Some(tree_version);
         }
-        if update_file {
+        if propagate_revision && matches!(later.op_type.as_str(), "update_file" | "delete_node") {
             if let Some(revision_id) = &result.revision_id {
                 later.base_revision_id = Some(revision_id.clone());
             }
         }
     }
+}
+
+struct ApplyDrainResult {
+    should_break: bool,
+    ack: Option<crate::events::RevisionSynced>,
+    mutated: bool,
+    interruption: Option<AppError>,
 }
 
 /// 记录本次 drain 中未确认的操作：同节点后续项必须等它成功或被显式解决后才能发送。
@@ -1451,6 +1598,22 @@ fn block_operation(
     blocked_ops.insert(op.op_id.clone());
 }
 
+enum PreparedDrainOp {
+    Skipped,
+    InFlight,
+    Deferred,
+    Immediate {
+        op: OutboxOp,
+        claim_token: String,
+        outcome: SendOutcome,
+    },
+    Request {
+        op: OutboxOp,
+        claim_token: String,
+        request: OutboxRequest,
+    },
+}
+
 enum SendOutcome {
     Success(SuccessResult),
     Conflict(String, Option<String>, Option<String>),
@@ -1458,6 +1621,221 @@ enum SendOutcome {
     Failed(i64),
     AuthRequired,
     CorruptBlob(String),
+}
+
+async fn execute_prepared_send(
+    client: &ApiClient,
+    workspace_id: &str,
+    token: &str,
+    op: &OutboxOp,
+    (method, path, headers, body): OutboxRequest,
+) -> SendOutcome {
+    let node_id = op.node_id.clone().unwrap_or_default();
+    let response = match client
+        .request(method, &path, Some(token), &headers, body)
+        .await
+    {
+        Ok(value) => value,
+        Err(AppError::NetworkOffline) => {
+            return SendOutcome::Retry(0, Some(AppError::NetworkOffline))
+        }
+        Err(_) => return SendOutcome::Retry(0, Some(AppError::DesktopAccessUnavailable)),
+    };
+    let status = i64::from(response.status);
+    if status == 401 {
+        return SendOutcome::AuthRequired;
+    }
+    if (200..300).contains(&status) {
+        let value: Value = serde_json::from_slice(&response.body).unwrap_or(json!({}));
+        if op.op_type == "create_file" && value["modifiedSinceCreation"].as_bool() == Some(true) {
+            return SendOutcome::Conflict(
+                "content".into(),
+                value["revisionId"].as_str().map(str::to_owned),
+                None,
+            );
+        }
+        return SendOutcome::Success(SuccessResult {
+            etag: response.header("etag").map(str::to_owned),
+            node_id: value.get("id").and_then(Value::as_str).map(str::to_string),
+            revision_id: value
+                .get("revisionId")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            tree_version: value.get("treeVersion").and_then(Value::as_i64),
+        });
+    }
+    let value: Value = serde_json::from_slice(&response.body).unwrap_or(json!({}));
+    let error = value.get("error").and_then(Value::as_str).unwrap_or("");
+    match status {
+        412 => {
+            let mut server_revision = value
+                .get("currentRevisionId")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string);
+            if server_revision.is_none() && op.op_type != "create_file" && !node_id.is_empty() {
+                if let Ok(detail) = client
+                    .request(
+                        Method::GET,
+                        &format!("/v1/workspaces/{workspace_id}/files/nodes/{node_id}"),
+                        Some(token),
+                        &[],
+                        Vec::new(),
+                    )
+                    .await
+                {
+                    if (200..300).contains(&i64::from(detail.status)) {
+                        if let Ok(meta) = serde_json::from_slice::<Value>(&detail.body) {
+                            server_revision = meta
+                                .get("currentRevisionId")
+                                .and_then(Value::as_str)
+                                .filter(|value| !value.is_empty())
+                                .map(str::to_string);
+                        }
+                    }
+                }
+            }
+            SendOutcome::Conflict(
+                if op.op_type == "delete_node" {
+                    "local_delete_remote_edit"
+                } else {
+                    "content"
+                }
+                .into(),
+                server_revision,
+                None,
+            )
+        }
+        409 => {
+            if error == "local_delete_remote_edit" {
+                SendOutcome::Conflict(error.into(), None, None)
+            } else if op.op_type == "create_file" && error == "client_node_id_conflict" {
+                let mut server_revision = None;
+                if !node_id.is_empty() {
+                    if let Ok(detail) = client
+                        .request(
+                            Method::GET,
+                            &format!("/v1/workspaces/{workspace_id}/files/nodes/{node_id}"),
+                            Some(token),
+                            &[],
+                            Vec::new(),
+                        )
+                        .await
+                    {
+                        if (200..300).contains(&i64::from(detail.status)) {
+                            if let Ok(meta) = serde_json::from_slice::<Value>(&detail.body) {
+                                server_revision = meta
+                                    .get("currentRevisionId")
+                                    .and_then(Value::as_str)
+                                    .filter(|value| !value.is_empty())
+                                    .map(str::to_string);
+                            }
+                        }
+                    }
+                }
+                SendOutcome::Conflict("content".into(), server_revision, None)
+            } else {
+                SendOutcome::Conflict("name_taken".into(), None, None)
+            }
+        }
+        404 => SendOutcome::Conflict("remote_deleted".into(), None, None),
+        428 | 413 | 415 | 422 => SendOutcome::Failed(status),
+        429 | 500 | 502 | 503 | 504 => SendOutcome::Retry(status, None),
+        _ => SendOutcome::Failed(status),
+    }
+}
+
+/// 锁分离版本：仅在读取待发项、构造请求与落库结果瞬间持 `state.session` 锁，
+/// HTTP 往返期间完全释放锁，避免同步阻塞 `local_search` 与其它本地交互。
+pub async fn drain_with_state(
+    state: &crate::state::DesktopState,
+    epoch: u64,
+    client: &ApiClient,
+    workspace_id: &str,
+    token: &str,
+    observe: &(dyn Fn(&[crate::events::RevisionSynced]) + Sync),
+) -> Result<DrainSummary> {
+    let mut ops = {
+        state.require_access_epoch(epoch)?;
+        let mut guard = state.session_lock().await;
+        state.require_access_epoch(epoch)?;
+        let session = crate::state::require_session(&mut guard)?;
+        OutboxEngine::new(&mut session.connection, &session.store).pending(workspace_id)?
+    };
+    let mut summary = DrainSummary::default();
+    let mut blocked_nodes: HashSet<String> = HashSet::new();
+    let mut blocked_ops: HashSet<String> = HashSet::new();
+    for index in 0..ops.len() {
+        let op_id = ops[index].op_id.clone();
+        let (live_op, claim_token, outcome) = {
+            let prepared = {
+                state.require_access_epoch(epoch)?;
+                let mut guard = state.session_lock().await;
+                state.require_access_epoch(epoch)?;
+                let session = crate::state::require_session(&mut guard)?;
+                OutboxEngine::new(&mut session.connection, &session.store).prepare_drain_op(
+                    workspace_id,
+                    &op_id,
+                    &mut blocked_nodes,
+                    &mut blocked_ops,
+                )?
+            };
+            match prepared {
+                PreparedDrainOp::Skipped => continue,
+                PreparedDrainOp::InFlight | PreparedDrainOp::Deferred => {
+                    summary.deferred += 1;
+                    continue;
+                }
+                PreparedDrainOp::Immediate {
+                    op,
+                    claim_token,
+                    outcome,
+                } => (op, claim_token, outcome),
+                PreparedDrainOp::Request {
+                    op,
+                    claim_token,
+                    request,
+                } => {
+                    let outcome =
+                        execute_prepared_send(client, workspace_id, token, &op, request).await;
+                    (op, claim_token, outcome)
+                }
+            }
+        };
+        state.require_access_epoch(epoch)?;
+        let applied = {
+            let mut guard = state.session_lock().await;
+            state.require_access_epoch(epoch)?;
+            let session = crate::state::require_session(&mut guard)?;
+            let applied = OutboxEngine::new(&mut session.connection, &session.store)
+                .apply_drain_outcome(
+                    &mut ops,
+                    index,
+                    &live_op,
+                    &claim_token,
+                    outcome,
+                    &mut summary,
+                    &mut blocked_nodes,
+                    &mut blocked_ops,
+                )?;
+            // 仍在持有 `session` 锁时立即推进 `summary_version`，避免后续 HTTP 阻塞期间
+            // 退出/切服确认校验拿到已提交冲突/队列变更前的旧版本号。
+            if applied.mutated {
+                state.bump_summary_version();
+            }
+            applied
+        };
+        if let Some(item) = applied.ack {
+            observe(&[item]);
+        }
+        if let Some(error) = applied.interruption {
+            return Err(error);
+        }
+        if applied.should_break {
+            break;
+        }
+    }
+    Ok(summary)
 }
 
 fn map_op(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxOp> {
@@ -1496,72 +1874,75 @@ pub fn enqueue(
         return Err(AppError::Validation("队列项缺少节点。".into()));
     }
     let node = node_id.unwrap();
-    if op_type == "delete_node" {
-        // 创建后又删除：两条都丢弃，本地节点也不需要同步。
-        let created: Option<String> = connection.query_row(
-            "SELECT op_id FROM outbox WHERE node_id=?1 AND op_type IN ('create_file','create_folder')
-                 AND state IN ('pending','retry','auth_required') LIMIT 1",
-            params![node],
-            |row| row.get(0),
-        ).optional()?;
-        if let Some(created) = created {
-            connection.execute("DELETE FROM outbox WHERE op_id=?1", params![created])?;
-            connection.execute(
-                "DELETE FROM nodes WHERE id=?1 AND server_id IS NULL",
-                params![node],
-            )?;
+    let has_sending: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM outbox WHERE workspace_id=?1 AND node_id=?2 AND state='sending')",
+        params![workspace_id, node],
+        |row| row.get(0),
+    )?;
+    if op_type == "delete_node" && !has_sending {
+        if let Some(created) = try_cancel_uncreated_subtree(connection, workspace_id, node)? {
             return Ok(created);
         }
     }
-    if op_type == "update_file" {
-        // create_file 之后的 update_file 合并进创建请求，不新增队列项（§7.2）；保留原 parentId。
-        let created: Option<(String, String)> = connection.query_row(
-            "SELECT op_id, payload_json FROM outbox WHERE node_id=?1 AND op_type IN ('create_file','create_folder')
-                 AND state IN ('pending','retry','auth_required') LIMIT 1",
-            params![node],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        ).optional()?;
-        if let Some((existing_id, existing_json)) = created {
-            let mut merged: Value =
-                serde_json::from_str(payload_json).unwrap_or_else(|_| json!({}));
-            if let Ok(prev) = serde_json::from_str::<Value>(&existing_json) {
-                if merged.get("parentId").is_none_or(Value::is_null) {
-                    if let Some(prev_parent) = prev.get("parentId").filter(|v| !v.is_null()) {
-                        merged["parentId"] = prev_parent.clone();
-                    }
-                }
-            }
-            connection.execute(
-                "UPDATE outbox SET payload_sha256=?2, payload_json=?3, updated_at=?4 WHERE op_id=?1",
-                params![existing_id, payload_sha256, merged.to_string(), now],
-            )?;
-            return Ok(existing_id);
-        }
-    }
-    let mergeable: Option<(String, String, Option<String>, Option<i64>)> = connection
+    // 仅允许与该节点当前的队尾未完成行合并，严禁越过后续后继行合并到更早的 create/update。
+    type OutboxTailRow = (String, String, String, Option<String>, Option<i64>, String);
+    let tail: Option<OutboxTailRow> = connection
         .query_row(
-            "SELECT op_id, op_type, base_revision_id, base_tree_version FROM outbox WHERE node_id=?1
-             AND state IN ('pending','retry','auth_required') AND op_type IN ('update_file','rename','move')
-         ORDER BY seq DESC LIMIT 1",
+            "SELECT op_id, op_type, state, base_revision_id, base_tree_version, payload_json
+             FROM outbox
+             WHERE node_id=?1 AND state NOT IN ('done','cancelled')
+             ORDER BY seq DESC LIMIT 1",
             params![node],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                ))
+            },
         )
         .optional()?;
-    if matches!(op_type, "update_file" | "rename" | "move") {
-        if let Some((
-            existing_id,
-            existing_op_type,
-            existing_base_revision,
-            existing_base_tree_version,
-        )) = mergeable
-        {
-            // 仅同类型操作可合并：update_file 与 rename/move 的 payload 语义不同，
-            // 跨类型覆写会丢正文或丢目标路径，必须按独立 seq 排队顺次执行。
-            if existing_op_type == op_type {
+    if let Some((
+        existing_id,
+        existing_op_type,
+        existing_state,
+        existing_base_revision,
+        existing_base_tree_version,
+        existing_json,
+    )) = tail.as_ref()
+    {
+        if matches!(
+            existing_state.as_str(),
+            "pending" | "retry" | "auth_required"
+        ) {
+            if op_type == "update_file"
+                && matches!(existing_op_type.as_str(), "create_file" | "create_folder")
+            {
+                let mut merged: Value =
+                    serde_json::from_str(payload_json).unwrap_or_else(|_| json!({}));
+                if let Ok(prev) = serde_json::from_str::<Value>(existing_json) {
+                    if merged.get("parentId").is_none_or(Value::is_null) {
+                        if let Some(prev_parent) = prev.get("parentId").filter(|v| !v.is_null()) {
+                            merged["parentId"] = prev_parent.clone();
+                        }
+                    }
+                }
+                connection.execute(
+                    "UPDATE outbox SET payload_sha256=?2, payload_json=?3, updated_at=?4 WHERE op_id=?1",
+                    params![existing_id, payload_sha256, merged.to_string(), now],
+                )?;
+                return Ok(existing_id.clone());
+            }
+            if matches!(op_type, "update_file" | "rename" | "move") && existing_op_type == op_type {
                 // 合并时保留最早的基线，避免把服务端最新版本误当成本地草稿的起点。
-                let earliest_base_revision =
-                    existing_base_revision.or_else(|| base_revision_id.map(str::to_string));
-                let earliest_base_tree_version = existing_base_tree_version.or(base_tree_version);
+                let earliest_base_revision = existing_base_revision
+                    .clone()
+                    .or_else(|| base_revision_id.map(str::to_string));
+                let earliest_base_tree_version =
+                    (*existing_base_tree_version).or(base_tree_version);
                 connection.execute(
                     "UPDATE outbox SET op_type=?2, payload_sha256=?3, payload_json=?4,
                          base_revision_id=?5, base_tree_version=?6, updated_at=?7 WHERE op_id=?1",
@@ -1575,7 +1956,7 @@ pub fn enqueue(
                         now
                     ],
                 )?;
-                return Ok(existing_id);
+                return Ok(existing_id.clone());
             }
         }
     }
@@ -1584,10 +1965,25 @@ pub fn enqueue(
         connection.query_row("SELECT COALESCE(MAX(seq),0)+1 FROM outbox", [], |row| {
             row.get(0)
         })?;
+    let predecessor: Option<String> = if has_sending {
+        connection
+            .query_row(
+                "SELECT op_id FROM outbox
+                 WHERE workspace_id=?1 AND node_id=?2 AND state='sending'
+                 ORDER BY seq DESC LIMIT 1",
+                params![workspace_id, node],
+                |row| row.get(0),
+            )
+            .optional()?
+    } else if op_type == "delete_node" {
+        tail.map(|(id, _, _, _, _, _)| id)
+    } else {
+        None
+    };
     connection.execute(
         "INSERT INTO outbox (op_id, seq, workspace_id, op_type, node_id, base_revision_id,
-             base_tree_version, payload_sha256, payload_json, state, created_at, updated_at)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,'pending',?10,?10)",
+             base_tree_version, payload_sha256, payload_json, depends_on, state, created_at, updated_at)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,'pending',?11,?11)",
         params![
             op_id,
             seq,
@@ -1598,10 +1994,180 @@ pub fn enqueue(
             base_tree_version,
             payload_sha256,
             payload_json,
+            predecessor,
             now
         ],
     )?;
     Ok(op_id)
+}
+
+/// 计算目标未创建节点在当前工作空间内的完整传递闭包（节点子树 + 未完成队列 +
+/// `depends_on` 依赖 + `create_*` 负载中的 `parentId`）。仅当所有受影响节点均无
+/// `server_id`、无已完成的 `create_*` 且无 `sending` 操作时，才在 `SAVEPOINT`
+/// 内原子取消全部受影响行并清理本地缓存；否则返回 `Ok(None)` 交由调用方追加队尾。
+fn try_cancel_uncreated_subtree(
+    connection: &Connection,
+    workspace_id: &str,
+    root_node: &str,
+) -> Result<Option<String>> {
+    let created: Option<String> = connection
+        .query_row(
+            "SELECT op_id FROM outbox
+             WHERE workspace_id=?1 AND node_id=?2
+               AND op_type IN ('create_file','create_folder')
+               AND state IN ('pending','retry','auth_required')
+             ORDER BY seq ASC LIMIT 1",
+            params![workspace_id, root_node],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(created_op_id) = created else {
+        return Ok(None);
+    };
+
+    let ws_nodes: Vec<(String, Option<String>, Option<String>)> = connection
+        .prepare("SELECT id, parent_id, server_id FROM nodes WHERE workspace_id=?1")?
+        .query_map(params![workspace_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    type WorkspaceOutboxRow = (
+        String,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        String,
+    );
+    let ws_ops: Vec<WorkspaceOutboxRow> = connection
+        .prepare(
+            "SELECT op_id, node_id, op_type, state, depends_on, payload_json
+             FROM outbox
+             WHERE workspace_id=?1 AND state NOT IN ('done','cancelled')",
+        )?
+        .query_map(params![workspace_id], |row| {
+            Ok((
+                row.get(0)?,
+                row.get(1)?,
+                row.get(2)?,
+                row.get(3)?,
+                row.get(4)?,
+                row.get(5)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+
+    let mut affected_nodes = HashSet::from([root_node.to_string()]);
+    let mut affected_op_ids = HashSet::new();
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (id, parent_id, _) in &ws_nodes {
+            if parent_id
+                .as_deref()
+                .is_some_and(|parent| affected_nodes.contains(parent))
+            {
+                changed |= affected_nodes.insert(id.clone());
+            }
+        }
+        for (op_id, node_id, op_type, _state, depends_on, payload_json) in &ws_ops {
+            let parent_in_subtree = matches!(op_type.as_str(), "create_file" | "create_folder")
+                && serde_json::from_str::<Value>(payload_json)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("parentId")
+                            .and_then(Value::as_str)
+                            .map(|parent| affected_nodes.contains(parent))
+                    })
+                    .unwrap_or(false);
+            let matches = node_id
+                .as_deref()
+                .is_some_and(|nid| affected_nodes.contains(nid))
+                || depends_on
+                    .as_deref()
+                    .is_some_and(|dep| affected_op_ids.contains(dep))
+                || parent_in_subtree;
+            if matches {
+                changed |= affected_op_ids.insert(op_id.clone());
+                if let Some(nid) = node_id {
+                    changed |= affected_nodes.insert(nid.clone());
+                }
+            }
+        }
+    }
+
+    // 安全门控：只要子树内任一节点已在服务端存在、已完成 create_* 或处于 sending，绝不取消。
+    for (id, _, server_id) in &ws_nodes {
+        if affected_nodes.contains(id) && server_id.is_some() {
+            return Ok(None);
+        }
+    }
+    for (op_id, _, _, state, _, _) in &ws_ops {
+        if affected_op_ids.contains(op_id) && state == "sending" {
+            return Ok(None);
+        }
+    }
+    for nid in &affected_nodes {
+        let has_blocking_state: bool = connection.query_row(
+            "SELECT EXISTS(
+                 SELECT 1 FROM outbox
+                 WHERE workspace_id=?1 AND node_id=?2
+                   AND (state='sending' OR (state='done' AND op_type IN ('create_file','create_folder')))
+             )",
+            params![workspace_id, nid],
+            |row| row.get(0),
+        )?;
+        if has_blocking_state {
+            return Ok(None);
+        }
+    }
+
+    connection.execute_batch("SAVEPOINT cancel_uncreated_subtree")?;
+    let cancel_result = (|| -> Result<()> {
+        for op_id in &affected_op_ids {
+            connection.execute(
+                "DELETE FROM outbox WHERE workspace_id=?1 AND op_id=?2",
+                params![workspace_id, op_id],
+            )?;
+        }
+        for nid in &affected_nodes {
+            connection.execute("DELETE FROM drafts WHERE node_id=?1", params![nid])?;
+            connection.execute(
+                "DELETE FROM conflicts WHERE workspace_id=?1 AND node_id=?2",
+                params![workspace_id, nid],
+            )?;
+            connection.execute(
+                "DELETE FROM search_fts WHERE workspace_id=?1 AND node_id=?2",
+                params![workspace_id, nid],
+            )?;
+            connection.execute(
+                "DELETE FROM generated_metadata WHERE node_id=?1",
+                params![nid],
+            )?;
+            connection.execute(
+                "DELETE FROM revisions WHERE workspace_id=?1 AND node_id=?2",
+                params![workspace_id, nid],
+            )?;
+            connection.execute(
+                "DELETE FROM nodes WHERE workspace_id=?1 AND id=?2 AND server_id IS NULL",
+                params![workspace_id, nid],
+            )?;
+        }
+        Ok(())
+    })();
+    match cancel_result {
+        Ok(()) => {
+            connection.execute_batch("RELEASE SAVEPOINT cancel_uncreated_subtree")?;
+            Ok(Some(created_op_id))
+        }
+        Err(error) => {
+            let _ = connection.execute_batch(
+                "ROLLBACK TO SAVEPOINT cancel_uncreated_subtree; RELEASE SAVEPOINT cancel_uncreated_subtree;",
+            );
+            Err(error)
+        }
+    }
 }
 
 /// 冲突副本的默认名：保留原扩展名，插入「（冲突副本）」后缀（§7.3）。
@@ -3698,5 +4264,414 @@ mod tests {
             "副本必须直接创建在服务端根目录: {}",
             requests[0].lines().next().unwrap_or_default()
         );
+    }
+
+    #[tokio::test]
+    async fn create_file_modified_since_creation_switches_to_update_on_keep_local() {
+        let phase = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let flag = phase.clone();
+        let server = MockServer::spawn(move |request| {
+            let line = request.lines().next().unwrap_or_default();
+            if flag.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                assert!(line.starts_with("PUT /v1/workspaces/ws-1/files/note.md "));
+                (
+                    200,
+                    r#"{"id":"srv-node","revisionId":"01234567-89ab-cdef-0123-456789abcdef","modifiedSinceCreation":true}"#.into(),
+                    vec![],
+                )
+            } else {
+                assert!(
+                    line.contains("/content "),
+                    "expected PUT .../content replay, got {line}"
+                );
+                let lower = request.to_ascii_lowercase();
+                assert!(
+                    lower.contains("if-match: \"0123456789abcdef0123456789abcdef\""),
+                    "expected If-Match with server revision, got {request}"
+                );
+                (
+                    200,
+                    r#"{"id":"srv-node","revisionId":"fedcba98-7654-3210-fedc-ba9876543210"}"#
+                        .into(),
+                    vec![],
+                )
+            }
+        });
+        let client = ApiClient::new(
+            url::Url::parse(&server.origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let (_dir, mut connection, store) = setup();
+        let mut engine = OutboxEngine::new(&mut connection, &store);
+        let node_id = engine
+            .save_file("ws-1", None, Some("root"), "note.md", 1, b"# local draft")
+            .unwrap();
+        let first = engine.drain(&client, "ws-1", "token").await.unwrap();
+        assert_eq!(first.conflicts, 1);
+
+        let (conflict_id, kind): (String, String) = engine
+            .connection()
+            .query_row(
+                "SELECT id, kind FROM conflicts WHERE node_id=?1 AND resolved_at IS NULL",
+                params![node_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "content");
+
+        engine
+            .resolve(&conflict_id, "keep_local", "ws-1", None, None)
+            .unwrap();
+        let op_type: String = engine
+            .connection()
+            .query_row(
+                "SELECT op_type FROM outbox WHERE node_id=?1 AND state='pending'",
+                params![node_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(op_type, "update_file");
+
+        let second = engine.drain(&client, "ws-1", "token").await.unwrap();
+        assert_eq!(second.succeeded, 1);
+    }
+
+    #[tokio::test]
+    async fn create_file_client_node_id_conflict_fetches_revision_and_switches_to_update() {
+        let server = MockServer::spawn(|request| {
+            let line = request.lines().next().unwrap_or_default();
+            if line.starts_with("PUT /v1/workspaces/ws-1/files/dup.md ") {
+                (409, r#"{"error":"client_node_id_conflict"}"#.into(), vec![])
+            } else if line.starts_with("GET /v1/workspaces/ws-1/files/nodes/") {
+                (
+                    200,
+                    r#"{"currentRevisionId":"11111111-2222-3333-4444-555555555555"}"#.into(),
+                    vec![],
+                )
+            } else if line.contains("/content ") {
+                let lower = request.to_ascii_lowercase();
+                assert!(
+                    lower.contains("if-match: \"11111111222233334444555555555555\""),
+                    "expected If-Match from fetched revision, got {request}"
+                );
+                (
+                    200,
+                    r#"{"revisionId":"66666666-7777-8888-9999-aaaaaaaaaaaa"}"#.into(),
+                    vec![],
+                )
+            } else {
+                (404, "{}".into(), vec![])
+            }
+        });
+        let client = ApiClient::new(
+            url::Url::parse(&server.origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let (_dir, mut connection, store) = setup();
+        let mut engine = OutboxEngine::new(&mut connection, &store);
+        let node_id = engine
+            .save_file("ws-1", None, Some("root"), "dup.md", 1, b"# conflict body")
+            .unwrap();
+        let first = engine.drain(&client, "ws-1", "token").await.unwrap();
+        assert_eq!(first.conflicts, 1);
+
+        let (conflict_id, kind, srv_rev): (String, String, Option<String>) = engine
+            .connection()
+            .query_row(
+                "SELECT id, kind, server_revision_id FROM conflicts WHERE node_id=?1 AND resolved_at IS NULL",
+                params![node_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(kind, "content");
+        assert_eq!(
+            srv_rev.as_deref(),
+            Some("11111111-2222-3333-4444-555555555555")
+        );
+
+        engine
+            .resolve(&conflict_id, "keep_local", "ws-1", None, None)
+            .unwrap();
+        let op_type: String = engine
+            .connection()
+            .query_row(
+                "SELECT op_type FROM outbox WHERE node_id=?1 AND state='pending'",
+                params![node_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(op_type, "update_file");
+
+        let second = engine.drain(&client, "ws-1", "token").await.unwrap();
+        assert_eq!(second.succeeded, 1);
+    }
+
+    #[test]
+    fn cancelling_outer_folder_removes_three_level_subtree_with_depends_on_and_preserves_other_ops()
+    {
+        let (_dir, mut connection, store) = setup();
+        let mut engine = OutboxEngine::new(&mut connection, &store);
+        let folder_a = engine.create_folder("ws-1", "root", "outer").unwrap();
+        let folder_b = engine.create_folder("ws-1", &folder_a, "inner").unwrap();
+        let note_c = engine
+            .save_file("ws-1", None, Some(&folder_b), "note.md", 1, b"nested note")
+            .unwrap();
+        let unrelated = engine
+            .save_file("ws-1", None, Some("root"), "keep.md", 1, b"keep me")
+            .unwrap();
+
+        let op_a: String = engine
+            .connection()
+            .query_row(
+                "SELECT op_id FROM outbox WHERE node_id=?1",
+                params![folder_a],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let op_b: String = engine
+            .connection()
+            .query_row(
+                "SELECT op_id FROM outbox WHERE node_id=?1",
+                params![folder_b],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let op_c: String = engine
+            .connection()
+            .query_row(
+                "SELECT op_id FROM outbox WHERE node_id=?1",
+                params![note_c],
+                |r| r.get(0),
+            )
+            .unwrap();
+        engine
+            .connection()
+            .execute(
+                "UPDATE outbox SET depends_on=?2 WHERE op_id=?1",
+                params![op_b, op_a],
+            )
+            .unwrap();
+        engine
+            .connection()
+            .execute(
+                "UPDATE outbox SET depends_on=?2 WHERE op_id=?1",
+                params![op_c, op_b],
+            )
+            .unwrap();
+        engine
+            .connection()
+            .execute(
+                "INSERT INTO drafts (node_id, content_sha256, updated_at) VALUES (?1, 'abc', '1')",
+                params![note_c],
+            )
+            .unwrap();
+        engine
+            .connection()
+            .execute(
+                "INSERT INTO outbox (op_id, seq, workspace_id, op_type, node_id, payload_json, state, created_at, updated_at)
+                 VALUES ('op-done', 999, 'ws-1', 'update_file', 'srv-done', '{}', 'done', '1', '1')",
+                [],
+            )
+            .unwrap();
+
+        engine.delete_node("ws-1", &folder_a).unwrap();
+
+        let conn = engine.connection();
+        for id in [&folder_a, &folder_b, &note_c] {
+            let nodes: i64 = conn
+                .query_row("SELECT COUNT(*) FROM nodes WHERE id=?1", params![id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            let ops: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM outbox WHERE node_id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let revs: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM revisions WHERE node_id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let fts: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM search_fts WHERE node_id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let drafts: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM drafts WHERE node_id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(nodes, 0, "node {id} must be deleted");
+            assert_eq!(ops, 0, "op for {id} must be deleted");
+            assert_eq!(revs, 0, "revisions for {id} must be deleted");
+            assert_eq!(fts, 0, "fts for {id} must be deleted");
+            assert_eq!(drafts, 0, "drafts for {id} must be deleted");
+        }
+        let unrelated_ops: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE node_id=?1 AND state='pending'",
+                params![unrelated],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let done_ops: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE op_id='op-done' AND state='done'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(unrelated_ops, 1);
+        assert_eq!(done_ops, 1);
+
+        let dangling_parents: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM nodes n WHERE n.workspace_id='ws-1' AND n.parent_id IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM nodes p WHERE p.id=n.parent_id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let dangling_deps: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM outbox o WHERE o.workspace_id='ws-1' AND o.depends_on IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM outbox p WHERE p.op_id=o.depends_on)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dangling_parents, 0);
+        assert_eq!(dangling_deps, 0);
+    }
+
+    #[test]
+    fn cancelling_outer_folder_without_depends_on_cleans_all_nested_children() {
+        let (_dir, mut connection, store) = setup();
+        let mut engine = OutboxEngine::new(&mut connection, &store);
+        let folder_a = engine.create_folder("ws-1", "root", "outer").unwrap();
+        let folder_b = engine.create_folder("ws-1", &folder_a, "inner").unwrap();
+        let note_c = engine
+            .save_file("ws-1", None, Some(&folder_b), "note.md", 1, b"no deps")
+            .unwrap();
+        // Also add a payload-only child op (no nodes row) referencing folder_b via parentId.
+        engine
+            .connection()
+            .execute(
+                "INSERT INTO outbox (op_id, seq, workspace_id, op_type, node_id, payload_json, state, created_at, updated_at)
+                 VALUES ('op-orphan-child', 500, 'ws-1', 'create_file', 'n-orphan-child', ?1, 'pending', '1', '1')",
+                params![format!(r#"{{"name":"orphan.md","parentId":"{folder_b}"}}"#)],
+            )
+            .unwrap();
+
+        engine.delete_node("ws-1", &folder_a).unwrap();
+
+        let conn = engine.connection();
+        for id in [
+            folder_a.as_str(),
+            folder_b.as_str(),
+            note_c.as_str(),
+            "n-orphan-child",
+        ] {
+            let ops: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM outbox WHERE node_id=?1",
+                    params![id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let nodes: i64 = conn
+                .query_row("SELECT COUNT(*) FROM nodes WHERE id=?1", params![id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(ops, 0, "op for {id} must be removed");
+            assert_eq!(nodes, 0, "node {id} must be removed");
+        }
+    }
+
+    #[test]
+    fn cancelling_outer_folder_defers_when_descendant_is_sending_or_synced() {
+        // Case 1: inner folder B is `sending` -> do NOT cancel A/B/C; append delete_node at tail.
+        let (_dir1, mut conn1, store1) = setup();
+        let mut engine1 = OutboxEngine::new(&mut conn1, &store1);
+        let a1 = engine1.create_folder("ws-1", "root", "outer").unwrap();
+        let b1 = engine1.create_folder("ws-1", &a1, "inner").unwrap();
+        let c1 = engine1
+            .save_file("ws-1", None, Some(&b1), "note.md", 1, b"nested")
+            .unwrap();
+        engine1
+            .connection()
+            .execute(
+                "UPDATE outbox SET state='sending', last_error='claim:inner' WHERE node_id=?1",
+                params![b1],
+            )
+            .unwrap();
+        engine1.delete_node("ws-1", &a1).unwrap();
+        let total1: i64 = engine1
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE node_id IN (?1,?2,?3)",
+                params![a1, b1, c1],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(total1, 4, "A/B/C must stay intact and delete_node appended");
+        let tail1: String = engine1
+            .connection()
+            .query_row(
+                "SELECT op_type FROM outbox WHERE node_id=?1 ORDER BY seq DESC LIMIT 1",
+                params![a1],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tail1, "delete_node");
+
+        // Case 2: note C already has `server_id IS NOT NULL` -> do NOT cancel A/B/C; append delete_node.
+        let (_dir2, mut conn2, store2) = setup();
+        let mut engine2 = OutboxEngine::new(&mut conn2, &store2);
+        let a2 = engine2.create_folder("ws-1", "root", "outer").unwrap();
+        let b2 = engine2.create_folder("ws-1", &a2, "inner").unwrap();
+        let c2 = engine2
+            .save_file("ws-1", None, Some(&b2), "note.md", 1, b"synced child")
+            .unwrap();
+        engine2
+            .connection()
+            .execute(
+                "UPDATE nodes SET server_id='srv-c2' WHERE id=?1",
+                params![c2],
+            )
+            .unwrap();
+        engine2.delete_node("ws-1", &a2).unwrap();
+        let total2: i64 = engine2
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM outbox WHERE node_id IN (?1,?2,?3)",
+                params![a2, b2, c2],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            total2, 4,
+            "A/B/C must stay intact when descendant exists on server"
+        );
+        let tail2: String = engine2
+            .connection()
+            .query_row(
+                "SELECT op_type FROM outbox WHERE node_id=?1 ORDER BY seq DESC LIMIT 1",
+                params![a2],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tail2, "delete_node");
     }
 }

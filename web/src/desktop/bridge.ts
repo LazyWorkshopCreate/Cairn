@@ -13,7 +13,7 @@ export interface DesktopResponsePayload {
 
 /** 缓存命中保留当前网络状态，直到服务端实际响应。 */
 const offline = ref(false)
-let localWrite = false
+const queuedWrites = new WeakSet<Response>()
 
 export function updateDesktopConnectivity(status: DesktopAccessStatus): void {
   offline.value = status === 'network_offline' || status === 'lease_expired'
@@ -21,6 +21,7 @@ export function updateDesktopConnectivity(status: DesktopAccessStatus): void {
 
 export function onlineOnlyDesktopPath(path: string): boolean {
   return /^\/v1\/(?:tasks|projects|analytics|sites)(?:[/?]|$)/.test(path)
+    || /^\/v1\/workspaces\/[^/]+\/sync\/manifest(?:[?]|$)/.test(path)
 }
 
 export function desktopOffline(): boolean {
@@ -28,10 +29,8 @@ export function desktopOffline(): boolean {
 }
 
 /** 读取并清空「本次保存写到了本地队列」的标记。 */
-export function consumeLocalWrite(): boolean {
-  const value = localWrite
-  localWrite = false
-  return value
+export function consumeLocalWrite(response: Response): boolean {
+  return queuedWrites.delete(response)
 }
 
 export function desktopIpcAvailable(): boolean {
@@ -93,15 +92,20 @@ function toResponse(payload: DesktopResponsePayload): Response {
  */
 export async function desktopRaw(path: string, init?: ApiRequestInit): Promise<Response> {
   const method = init?.method?.toUpperCase() ?? 'GET'
+  // IPC 无法中途取消。已离开的读取不得再改变客户端的联网状态，已提交的写入仍需处理结果。
+  const readSignal = method === 'GET' || method === 'HEAD' ? init?.signal : undefined
+  readSignal?.throwIfAborted()
   const { headers, body } = await serializeBody(init)
   if (offline.value && onlineOnlyDesktopPath(path)) {
     throw new Error('此功能需要连接 Cairn 服务端。')
   }
   const payload = await invoke<DesktopResponsePayload>('api_request', { method, path, headers, body, networkOnly: init?.networkOnly === true })
+  readSignal?.throwIfAborted()
   if (payload.responseSource === 'network') offline.value = false
   else if (payload.responseSource === 'offlineFallback' || payload.responseSource === 'queuedLocalWrite') offline.value = true
-  if (payload.responseSource === 'queuedLocalWrite') localWrite = payload.status >= 200 && payload.status < 300
-  return toResponse(payload)
+  const response = toResponse(payload)
+  if (payload.responseSource === 'queuedLocalWrite' && response.ok) queuedWrites.add(response)
+  return response
 }
 
 export async function resolveDesktopSaveConflict(

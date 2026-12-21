@@ -9,7 +9,7 @@ public static class LogStreamNames
     public const string DiagnosticLogs = "diagnostic_logs";
     public const string ModelCallAttempts = "model_call_attempts";
 
-    public static readonly string[] All = [AuditEvents, IndexRuns, DiagnosticLogs, ModelCallAttempts];
+    public static readonly string[] All = [AuditEvents, DiagnosticLogs, ModelCallAttempts, IndexRuns];
 
     public static bool IsValid(string? stream) =>
         stream is AuditEvents or IndexRuns or DiagnosticLogs or ModelCallAttempts;

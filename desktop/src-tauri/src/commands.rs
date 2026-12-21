@@ -511,6 +511,16 @@ async fn write_online_file(
     body: &[u8],
 ) -> crate::Result<ApiPayload> {
     // The session lock also guards background replay, manifest application and local writes.
+    if let Some(session) = session.as_deref_mut() {
+        if let Some(target_node) =
+            cache::resolve_path_node(&session.connection, workspace, segments)?
+        {
+            if outbox::has_sending_op(&session.connection, workspace, &target_node)? {
+                // 后台同步已认领该节点在途请求：不发重复 PUT，直接排为后继操作。
+                return queue_file_in_session(state, session, path, headers.clone(), body);
+            }
+        }
+    }
     if let (Some(session), Some(tag)) = (session.as_deref_mut(), headers.get_mut("if-match")) {
         if let Some(node) = cache::resolve_path_node(&session.connection, workspace, segments)? {
             if let Some(revision) = local_revision_id(&session.connection, workspace, &node, tag)? {
@@ -528,19 +538,37 @@ async fn write_online_file(
                     let token = auth.access_token().await?;
                     let mut outbox = OutboxEngine::new(&mut session.connection, &session.store);
                     let replay = outbox.drain_node(client, workspace, &node, &token).await;
+                    state.bump_cache_generation();
                     state.bump_summary_version();
-                    if replay?.auth_required {
+                    let replay = replay?;
+                    if replay.deferred > 0
+                        && outbox::has_sending_op(outbox.connection(), workspace, &node)?
+                    {
+                        return queue_file_in_session(state, session, path, headers.clone(), body);
+                    }
+                    if replay.auth_required {
                         let fresh = auth.force_refresh(&token).await?;
                         outbox.connection().execute(
                             "UPDATE outbox SET state='pending'
                              WHERE workspace_id=?1 AND node_id=?2 AND state='auth_required'",
                             rusqlite::params![workspace, node],
                         )?;
-                        if outbox
-                            .drain_node(client, workspace, &node, &fresh)
-                            .await?
-                            .auth_required
+                        let retry = outbox.drain_node(client, workspace, &node, &fresh).await;
+                        state.bump_cache_generation();
+                        state.bump_summary_version();
+                        let retry = retry?;
+                        if retry.deferred > 0
+                            && outbox::has_sending_op(outbox.connection(), workspace, &node)?
                         {
+                            return queue_file_in_session(
+                                state,
+                                session,
+                                path,
+                                headers.clone(),
+                                body,
+                            );
+                        }
+                        if retry.auth_required {
                             return Err(AppError::AuthRequired);
                         }
                     }
@@ -587,6 +615,7 @@ async fn write_online_file(
                 body,
                 state.policy().offline_lease_days,
             )?;
+            state.bump_cache_generation();
         }
     }
     ipc_response_payload(response).map_err(AppError::Api)
@@ -930,6 +959,16 @@ fn note_sync_mutations(state: &DesktopState, result: &crate::Result<engine::Sync
     }
 }
 
+fn prepare_sync_outbox(state: &DesktopState, session: &Session) {
+    let reset = crate::outbox::reset_sending(&session.connection).unwrap_or(0);
+    // 上一轮刷新遇 5xx/网络暂态失败时 auth_required 项会留在队列里；
+    // 每个同步周期都先重新入队，网络恢复后即可自动重试，而不是必须重新登录。
+    let requeued = crate::outbox::requeue_auth_required(&session.connection).unwrap_or(0);
+    if reset > 0 || requeued > 0 {
+        state.bump_summary_version();
+    }
+}
+
 async fn sync_workspace_now(
     app: &AppHandle,
     state: &DesktopState,
@@ -958,23 +997,27 @@ async fn sync_workspace_now(
             return Err(error.to_string());
         }
     };
+    let _sync_guard = state.sync_run_lock().await;
+    state
+        .require_access_epoch(epoch)
+        .map_err(|e| e.to_string())?;
     let policy = state.policy();
     let mut report = {
-        let (mut guard, _) = state
-            .authorized_session_lock()
-            .await
-            .map_err(|e| e.to_string())?;
-        state
-            .require_access_epoch(epoch)
-            .map_err(|e| e.to_string())?;
-        let session = require_session(&mut guard).map_err(|e| e.to_string())?;
-        // 上一轮刷新遇 5xx/网络暂态失败时 auth_required 项会留在队列里；
-        // 每个同步周期都先重新入队，网络恢复后即可自动重试，而不是必须重新登录。
-        let _ = crate::outbox::requeue_auth_required(&session.connection);
-        let result = engine::sync_workspace_observed(
-            &mut session.connection,
+        {
+            let (mut guard, _) = state
+                .authorized_session_lock()
+                .await
+                .map_err(|e| e.to_string())?;
+            state
+                .require_access_epoch(epoch)
+                .map_err(|e| e.to_string())?;
+            let session = require_session(&mut guard).map_err(|e| e.to_string())?;
+            prepare_sync_outbox(state, session);
+        }
+        let result = engine::sync_workspace_with_state(
+            state,
+            epoch,
             &client,
-            &session.store,
             &token,
             &workspace_id,
             &policy,
@@ -1001,19 +1044,21 @@ async fn sync_workspace_now(
             Ok(fresh_token) => {
                 let _ = state.refresh_policy(&client, &fresh_token).await;
                 let policy = state.policy();
-                let (mut guard, _) = state
-                    .authorized_session_lock()
-                    .await
-                    .map_err(|e| e.to_string())?;
-                state
-                    .require_access_epoch(epoch)
-                    .map_err(|e| e.to_string())?;
-                let session = require_session(&mut guard).map_err(|e| e.to_string())?;
-                let _ = crate::outbox::requeue_auth_required(&session.connection);
-                let result = engine::sync_workspace_observed(
-                    &mut session.connection,
+                {
+                    let (mut guard, _) = state
+                        .authorized_session_lock()
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    state
+                        .require_access_epoch(epoch)
+                        .map_err(|e| e.to_string())?;
+                    let session = require_session(&mut guard).map_err(|e| e.to_string())?;
+                    prepare_sync_outbox(state, session);
+                }
+                let result = engine::sync_workspace_with_state(
+                    state,
+                    epoch,
                     &client,
-                    &session.store,
                     &fresh_token,
                     &workspace_id,
                     &policy,
@@ -1079,6 +1124,25 @@ async fn sync_workspace_now(
     Ok(report)
 }
 
+async fn set_sync_mode_in_state(
+    state: &DesktopState,
+    workspace_id: &str,
+    mode: &str,
+) -> Result<(), String> {
+    let (mut guard, _) = state
+        .authorized_session_lock()
+        .await
+        .map_err(|e| e.to_string())?;
+    let session = require_session(&mut guard).map_err(|e| e.to_string())?;
+    sync::set_sync_mode(&session.connection, workspace_id, mode).map_err(|e| e.to_string())?;
+    state.bump_sync_mode_generation();
+    if mode == "none" {
+        sync::clear_unselected_cache(&session.connection, &session.store)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn sync_set_mode(
     window: WebviewWindow,
@@ -1087,17 +1151,7 @@ pub async fn sync_set_mode(
     mode: String,
 ) -> Result<(), String> {
     require_local(&window)?;
-    let (mut guard, _) = state
-        .authorized_session_lock()
-        .await
-        .map_err(|e| e.to_string())?;
-    let session = require_session(&mut guard).map_err(|e| e.to_string())?;
-    sync::set_sync_mode(&session.connection, &workspace_id, &mode).map_err(|e| e.to_string())?;
-    if mode == "none" {
-        sync::clear_unselected_cache(&session.connection, &session.store)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(())
+    set_sync_mode_in_state(&state, &workspace_id, &mode).await
 }
 
 /// 离线范围是一次性选择：未列出的工作空间回到仅在线（§7.1）。
@@ -1120,6 +1174,7 @@ pub async fn sync_set_offline_workspaces(
     for id in ids {
         sync::set_sync_mode(connection, &id, "full").map_err(|e| e.to_string())?;
     }
+    state.bump_sync_mode_generation();
     sync::clear_unselected_cache(connection, &session.store).map_err(|e| e.to_string())
 }
 
@@ -1689,6 +1744,7 @@ pub async fn resolve_conflict(
             copy_name.as_deref(),
         )
         .map_err(|e| e.to_string())?;
+    state.bump_cache_generation();
     state.bump_summary_version();
     Ok(())
 }
@@ -1757,6 +1813,7 @@ async fn resolve_save_conflict_online(
         .await?;
         state.require_access_epoch(epoch)?;
         if result.status == 200 {
+            state.bump_cache_generation();
             state.bump_summary_version();
         }
         Ok(result)
@@ -2016,6 +2073,20 @@ fn cache_conflict_node(
     Ok(())
 }
 
+async fn local_search_in_state(
+    state: &DesktopState,
+    query: &str,
+    limit: i64,
+) -> Result<Vec<SearchHit>, String> {
+    let lease_days = state.policy().offline_lease_days;
+    let (mut guard, _) = state
+        .authorized_session_lock()
+        .await
+        .map_err(|e| e.to_string())?;
+    let session = require_session(&mut guard).map_err(|e| e.to_string())?;
+    search::search(&session.connection, query, limit, lease_days).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn local_search(
     window: WebviewWindow,
@@ -2024,13 +2095,163 @@ pub async fn local_search(
     limit: i64,
 ) -> Result<Vec<SearchHit>, String> {
     require_local(&window)?;
-    let lease_days = state.policy().offline_lease_days;
-    let (mut guard, _) = state
+    local_search_in_state(&state, &query, limit).await
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateSession {
+    server: String,
+    instance_id: String,
+    access_epoch: u64,
+}
+
+impl UpdateSession {
+    fn validate(&self, server: &Url, instance_id: &str, epoch: u64) -> Result<(), String> {
+        if self.server != server.as_str()
+            || self.instance_id != instance_id
+            || self.access_epoch != epoch
+        {
+            return Err("设备连接已变更，请重新检查更新。".into());
+        }
+        Ok(())
+    }
+}
+
+#[tauri::command]
+pub async fn download_desktop_update(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    expected_session: UpdateSession,
+    download_path: String,
+    file_name: String,
+    expected_sha256: Option<String>,
+) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+
+    require_local(&window)?;
+    let trimmed = download_path.trim();
+    if !trimmed.starts_with("/downloads/desktop-")
+        || trimmed.contains("..")
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.contains("//")
+        || trimmed.contains('\\')
+    {
+        return Err("更新包下载地址无效。".into());
+    }
+    let safe_name = std::path::Path::new(&file_name)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .filter(|value| {
+            !value.is_empty() && !value.contains(['/', '\\']) && *value != "." && *value != ".."
+        })
+        .ok_or_else(|| "更新包文件名无效。".to_string())?
+        .to_string();
+    let expected = expected_sha256
+        .map(|value| value.trim().to_ascii_lowercase())
+        .filter(|value| !value.is_empty());
+    if let Some(ref digest) = expected {
+        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("更新包校验值无效。".into());
+        }
+    }
+
+    let auth = state.auth().await.map_err(|e| e.to_string())?;
+    let validate = || {
+        expected_session.validate(
+            auth.server(),
+            &state.instance_id(),
+            state.current_sync_epoch(),
+        )
+    };
+    validate()?;
+    let destination = app
+        .dialog()
+        .file()
+        .set_file_name(&safe_name)
+        .blocking_save_file()
+        .ok_or_else(|| "已取消下载。".to_string())?
+        .into_path()
+        .map_err(|error| error.to_string())?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "无法确定保存目录。".to_string())?;
+
+    validate()?;
+    verify_api_access(&state, expected_session.access_epoch, &auth)
+        .await
+        .map_err(|e| e.to_string())?;
+    let url = auth
+        .server()
+        .join(trimmed)
+        .map_err(|_| "更新包下载地址无效。".to_string())?;
+    if url.origin() != auth.server().origin() {
+        return Err("拒绝跨源下载更新包。".into());
+    }
+
+    let http =
+        crate::config::download_http_client(Some(auth.server())).map_err(|e| e.to_string())?;
+    let mut token = auth.access_token().await.map_err(|e| e.to_string())?;
+    let mut response = http
+        .get(url.clone())
+        .bearer_auth(&token)
+        .send()
+        .await
+        .map_err(|e| format!("下载失败：{e}"))?;
+    crate::api::reject_redirect(&response).map_err(|e| e.to_string())?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        validate()?;
+        token = auth
+            .force_refresh(&token)
+            .await
+            .map_err(|e| e.to_string())?;
+        response = http
+            .get(url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|e| format!("下载失败：{e}"))?;
+        crate::api::reject_redirect(&response).map_err(|e| e.to_string())?;
+    }
+    if !response.status().is_success() {
+        return Err(format!("下载失败（HTTP {}）。", response.status().as_u16()));
+    }
+
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    let mut hasher = Sha256::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("下载中断：{e}"))?
+    {
+        state
+            .require_access_epoch(expected_session.access_epoch)
+            .map_err(|e| e.to_string())?;
+        hasher.update(&chunk);
+        temp.write_all(&chunk).map_err(|e| e.to_string())?;
+    }
+    temp.flush().map_err(|e| e.to_string())?;
+    let actual = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    if let Some(ref digest) = expected {
+        if &actual != digest {
+            return Err("更新包 SHA-256 校验失败，已放弃保存。".into());
+        }
+    }
+    temp.as_file().sync_all().map_err(|e| e.to_string())?;
+    let (_session, _) = state
         .authorized_session_lock()
         .await
         .map_err(|e| e.to_string())?;
-    let session = require_session(&mut guard).map_err(|e| e.to_string())?;
-    search::search(&session.connection, &query, limit, lease_days).map_err(|e| e.to_string())
+    validate()?;
+    temp.persist(&destination)
+        .map_err(|error| error.error.to_string())?;
+    Ok(destination.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -2135,6 +2356,7 @@ fn queue_file_in_session(
     let mut payload = write_local(session, path, headers, body)?;
     if (200..300).contains(&payload.status) {
         payload.response_source = ResponseSource::QueuedLocalWrite;
+        state.bump_cache_generation();
         state.bump_summary_version();
     }
     Ok(payload)
@@ -2573,10 +2795,8 @@ pub async fn export_drafts(
     require_local(&window)?;
     // 先取出内容再弹对话框：文件对话框是阻塞调用，不应持有会话锁。
     let (drafts, epoch) = {
-        let (mut guard, epoch) = state
-            .authorized_session_lock()
-            .await
-            .map_err(|e| e.to_string())?;
+        let epoch = state.current_sync_epoch();
+        let mut guard = state.session_lock().await;
         let session = require_session(&mut guard).map_err(|e| e.to_string())?;
         (
             gather_drafts(session, &workspace_id).map_err(|e| e.to_string())?,
@@ -2594,10 +2814,7 @@ pub async fn export_drafts(
         .ok_or_else(|| "已取消导出。".to_string())?
         .into_path()
         .map_err(|error| error.to_string())?;
-    let (_guard, _) = state
-        .authorized_session_lock()
-        .await
-        .map_err(|e| e.to_string())?;
+    let _guard = state.session_lock().await;
     state
         .require_access_epoch(epoch)
         .map_err(|e| e.to_string())?;
@@ -2822,6 +3039,38 @@ pub fn spawn_initial_sync(app: AppHandle) {
     });
 }
 
+async fn sync_all_locked(
+    state: &DesktopState,
+    epoch: u64,
+    client: &ApiClient,
+    token: &str,
+    policy: &crate::security::DesktopPolicy,
+    observe: &(dyn Fn(&[crate::events::RevisionSynced]) + Sync),
+) -> Option<crate::Result<engine::SyncReport>> {
+    let _sync_guard = state.sync_run_lock().await;
+    if state.current_sync_epoch() != epoch {
+        return None;
+    }
+    {
+        let mut guard = state.session_lock().await;
+        if state.current_sync_epoch() != epoch {
+            return None;
+        }
+        let session = guard.as_mut()?;
+        prepare_sync_outbox(state, session);
+    }
+    let result = engine::sync_all_with_state(state, epoch, client, token, policy, observe).await;
+    note_sync_mutations(state, &result);
+    Some(match result {
+        Ok(value) => Ok(value),
+        Err(AppError::AuthRequired) => Ok(engine::SyncReport {
+            auth_required: true,
+            ..Default::default()
+        }),
+        Err(error) => Err(error),
+    })
+}
+
 async fn sync_all_once(app: &AppHandle) {
     let state = app.state::<DesktopState>();
     let verification = state.verify_online_access().await;
@@ -2840,69 +3089,25 @@ async fn sync_all_once(app: &AppHandle) {
         return;
     }
     let policy = state.policy();
-    let initial = {
-        let mut guard = state.session_lock().await;
-        if state.current_sync_epoch() != epoch {
-            return;
-        }
-        let Some(session) = guard.as_mut() else {
-            return;
-        };
-        // 即使上次刷新失败留下了 auth_required 项，也要在下一周期先入队再试，避免永久失联。
-        let _ = crate::outbox::requeue_auth_required(&session.connection);
-        let result = engine::sync_all_observed(
-            &mut session.connection,
-            &client,
-            &session.store,
-            &token,
-            &policy,
-            &|items| events::emit_revisions(app, items),
-        )
-        .await;
-        note_sync_mutations(&state, &result);
-        match result {
-            Ok(value) => Ok(value),
-            Err(AppError::AuthRequired) => Ok(engine::SyncReport {
-                auth_required: true,
-                ..Default::default()
-            }),
-            Err(error) => Err(error),
-        }
+    let observe = |items: &[crate::events::RevisionSynced]| events::emit_revisions(app, items);
+    let Some(initial) = sync_all_locked(&state, epoch, &client, &token, &policy, &observe).await
+    else {
+        return;
     };
     let final_result = match initial {
         Ok(mut report) if report.auth_required => match auth.force_refresh(&token).await {
             Ok(fresh_token) => {
-                if state.current_sync_epoch() != epoch {
-                    return;
-                }
-                let mut guard = state.session_lock().await;
-                if state.current_sync_epoch() != epoch {
-                    return;
-                }
-                let Some(session) = guard.as_mut() else {
+                let Some(retry) =
+                    sync_all_locked(&state, epoch, &client, &fresh_token, &policy, &observe).await
+                else {
                     return;
                 };
-                let _ = crate::outbox::requeue_auth_required(&session.connection);
-                let result = engine::sync_all_observed(
-                    &mut session.connection,
-                    &client,
-                    &session.store,
-                    &fresh_token,
-                    &policy,
-                    &|items| events::emit_revisions(app, items),
-                )
-                .await;
-                note_sync_mutations(&state, &result);
-                match result {
+                match retry {
                     Ok(value) => {
                         report.auth_required = false;
                         report.merge(value);
                         Ok(report)
                     }
-                    Err(AppError::AuthRequired) => Ok(engine::SyncReport {
-                        auth_required: true,
-                        ..Default::default()
-                    }),
                     Err(error) => Err(error),
                 }
             }
@@ -2958,6 +3163,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn update_download_requires_the_catalog_session() {
+        let session = UpdateSession {
+            server: "https://one.example/".into(),
+            instance_id: "first".into(),
+            access_epoch: 4,
+        };
+        let server = Url::parse(&session.server).unwrap();
+        assert!(session.validate(&server, "first", 4).is_ok());
+        assert!(session
+            .validate(&Url::parse("https://two.example/").unwrap(), "first", 4)
+            .is_err());
+        assert!(session.validate(&server, "second", 4).is_err());
+        assert!(session.validate(&server, "first", 5).is_err());
+    }
+
+    #[test]
     fn project_reads_and_network_only_pickers_always_use_the_server() {
         for path in [
             "/v1/projects",
@@ -2979,7 +3200,7 @@ mod tests {
             let payload = ApiPayload {
                 status: 200,
                 headers: HashMap::new(),
-                body: Vec::new(),
+                body: br#"{"id":"n-existing","revisionId":"rev-v2","treeVersion":2,"contentType":"text/markdown"}"#.to_vec(),
                 response_source: source,
             };
             assert_eq!(
@@ -3017,7 +3238,7 @@ mod tests {
         let cargo = read("Cargo.toml");
         let lock = read("Cargo.lock");
         let version = DESKTOP_VERSION;
-        assert_eq!(version, "0.1.0-rc.1");
+        assert_eq!(version, "0.1.0-rc.2");
         assert_eq!(env!("CARGO_PKG_VERSION"), version);
         assert!(cargo.contains(&format!("version = \"{version}\"")));
         assert!(read("../../cli/Cargo.toml").contains(&format!("version = \"{version}\"")));
@@ -3053,7 +3274,7 @@ mod tests {
         let bundle: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(serialized["version"], bundle["version"]);
-        assert_eq!(serialized["version"], "0.1.0-rc.1");
+        assert_eq!(serialized["version"], "0.1.0-rc.2");
         assert_eq!(serialized["platform"], current_desktop_platform());
     }
 
@@ -4022,6 +4243,2168 @@ mod tests {
             )
             .unwrap();
         assert!(load_local_conflict_snapshot(&session, "w1", "conf-1", 7).is_err());
+        server_task.abort();
+    }
+
+    async fn spawn_gated_http_mock<F, Fut>(handler: F) -> (String, tokio::task::JoinHandle<()>)
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = (u16, String, String)> + Send + 'static,
+    {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let handler = std::sync::Arc::new(handler);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let handler = std::sync::Arc::clone(&handler);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 8192];
+                    loop {
+                        let n = socket.read(&mut chunk).await.unwrap_or(0);
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&buf);
+                        if let Some(header_end) = text.find("\r\n\r\n") {
+                            let content_length = text[..header_end]
+                                .lines()
+                                .find_map(|line| {
+                                    let (name, value) = line.split_once(':')?;
+                                    name.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0);
+                            if buf.len() >= header_end + 4 + content_length {
+                                break;
+                            }
+                        }
+                    }
+                    if buf.is_empty() {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf).to_string();
+                    let (status, extra_headers, body) = handler(req).await;
+                    let reason = match status {
+                        200 => "OK",
+                        201 => "Created",
+                        206 => "Partial Content",
+                        404 => "Not Found",
+                        _ => "Error",
+                    };
+                    let response = format!(
+                        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra_headers}Connection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                    let _ = socket.shutdown().await;
+                });
+            }
+        });
+        (format!("http://{addr}"), task)
+    }
+
+    fn seed_state_session(
+        dir: &tempfile::TempDir,
+        server_origin: &str,
+    ) -> (std::sync::Arc<DesktopState>, u64) {
+        let state = std::sync::Arc::new(
+            DesktopState::new(dir.path().join("config"), dir.path().join("data")).unwrap(),
+        );
+        state.set_policy(crate::security::DesktopPolicy {
+            offline_lease_days: 7,
+            offline_lease_expires_unix: future_unix(7 * 86_400),
+            cache_limit_bytes: 10 * 1024 * 1024,
+            allow_site_offline: true,
+            ..crate::security::DesktopPolicy::default()
+        });
+        let connection = crate::db::open(&dir.path().join("knowledge.db")).unwrap();
+        let store = crate::blob_store::BlobStore::new(dir.path().join("blobs"), None).unwrap();
+        let now = crate::sync::now_seconds_public();
+        connection
+            .execute(
+                "INSERT INTO workspaces (id, name, kind, role, sync_mode, local_state, last_verified_at)
+                 VALUES ('w1', '个人空间', 0, 4, 'full', 'synced', ?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO nodes (id, server_id, workspace_id, parent_id, name, normalized_name,
+                     kind, tree_version, sort_order, current_revision_id, server_revision_id, local_state)
+                 VALUES ('n-existing', 'n-existing', 'w1', NULL, 'existing.md', 'EXISTING.MD', 1, 1, 0, 'r-old', 'r-old', 'synced')",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO search_fts (node_id, workspace_id, name, description, tags, body)
+                 VALUES ('n-existing', 'w1', 'existing.md', '', '[]', '锁分离基准词')",
+                [],
+            )
+            .unwrap();
+        let session = Session {
+            user_id: "u1".into(),
+            display_name: "LocalOwner".into(),
+            connection,
+            store,
+        };
+        // Persist a minimal config so `mark_revoked` updates a valid desktop.json.
+        crate::config::save(
+            &dir.path().join("config"),
+            &crate::config::DesktopConfig {
+                server: server_origin.to_string(),
+                user_id: "u1".into(),
+                display_name: "LocalOwner".into(),
+                instance_id: "inst-1".into(),
+                ..crate::config::DesktopConfig::default()
+            },
+        )
+        .unwrap();
+        let epoch = state.current_sync_epoch();
+        // Synchronously place session via try_lock (freshly constructed state has no contention).
+        let rt = tokio::runtime::Handle::current();
+        tokio::task::block_in_place(|| {
+            rt.block_on(async {
+                *state.session_lock().await = Some(session);
+            });
+        });
+        (state, epoch)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn local_search_is_not_blocked_while_manifest_sync_waits_on_http() {
+        use sha2::{Digest, Sha256};
+
+        let new_doc_body = "# 新同步文档\n包含 同步完成检索词".to_string();
+        let new_doc_hash = crate::config::to_hex(&Sha256::digest(new_doc_body.as_bytes()));
+        let manifest_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_manifest = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reached = std::sync::Arc::clone(&manifest_reached);
+        let release = std::sync::Arc::clone(&release_manifest);
+        let body_clone = new_doc_body.clone();
+        let hash_clone = new_doc_hash.clone();
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            let body_clone = body_clone.clone();
+            let hash_clone = hash_clone.clone();
+            async move {
+                if req.starts_with("GET /v1/workspaces ") {
+                    (
+                        200,
+                        String::new(),
+                        r#"{"defaultWorkspaceId":"w1","workspaces":[{"id":"w1","name":"个人空间","kind":0,"role":4}]}"#.to_string(),
+                    )
+                } else if req.contains("/sync/manifest") {
+                    reached.notify_one();
+                    release.notified().await;
+                    (
+                        200,
+                        "ETag: \"m-new\"\r\n".to_string(),
+                        format!(
+                            r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[{{"id":"n-new","parentId":null,"name":"new.md","kind":1,"treeVersion":1,"sortOrder":0,"currentRevisionId":"r-new","revision":{{"id":"r-new","sha256":"{hash_clone}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}}]}}"#,
+                            body_clone.len()
+                        ),
+                    )
+                } else if req.contains("/revisions/r-new/content") {
+                    (200, String::new(), body_clone)
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let policy = state.policy();
+        let sync_state = std::sync::Arc::clone(&state);
+        let sync_task = tokio::spawn(async move {
+            sync_all_locked(&sync_state, epoch, &client, "token", &policy, &|_| {}).await
+        });
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            manifest_reached.notified(),
+        )
+        .await
+        .expect("sync should reach manifest HTTP endpoint");
+
+        // While sync holds `sync_run` and waits on `/sync/manifest`, `local_search` must complete promptly.
+        assert!(state.is_sync_run_locked());
+        let search_state = std::sync::Arc::clone(&state);
+        let hits = tokio::time::timeout(std::time::Duration::from_millis(500), async move {
+            local_search_in_state(&search_state, "锁分离基准词", 10).await
+        })
+        .await
+        .expect("local_search must not block while manifest HTTP sync is in flight")
+        .unwrap();
+        assert!(hits.iter().any(|hit| hit.node_id == "n-existing"));
+
+        // A concurrent sync run must still be serialized on `sync_run_lock()`.
+        // Poll the lock future explicitly until we observe `Poll::Pending` before signalling.
+        let waiter_state = std::sync::Arc::clone(&state);
+        let waiter_pending = std::sync::Arc::new(tokio::sync::Notify::new());
+        let waiter_pending_tx = std::sync::Arc::clone(&waiter_pending);
+        let second_acquired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let second_acquired_flag = std::sync::Arc::clone(&second_acquired);
+        let waiter_task = tokio::spawn(async move {
+            let mut lock_fut = std::pin::pin!(waiter_state.sync_run_lock());
+            let mut notified = false;
+            let _guard =
+                std::future::poll_fn(
+                    |cx| match std::future::Future::poll(lock_fut.as_mut(), cx) {
+                        std::task::Poll::Ready(guard) => std::task::Poll::Ready(guard),
+                        std::task::Poll::Pending => {
+                            if !notified {
+                                notified = true;
+                                waiter_pending_tx.notify_one();
+                            }
+                            std::task::Poll::Pending
+                        }
+                    },
+                )
+                .await;
+            second_acquired_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiter_pending.notified())
+            .await
+            .expect("second sync must block on sync_run_lock");
+        assert!(
+            state.is_sync_run_locked()
+                && !second_acquired.load(std::sync::atomic::Ordering::SeqCst),
+            "second sync must wait while first sync holds sync_run_lock"
+        );
+
+        // Release the slow manifest and verify the newly synced document is indexed.
+        release_manifest.notify_one();
+        let report = tokio::time::timeout(std::time::Duration::from_secs(5), sync_task)
+            .await
+            .expect("sync task timed out")
+            .unwrap()
+            .expect("sync should still be active")
+            .unwrap();
+        assert_eq!(report.upserted, 1);
+        assert_eq!(report.downloaded, 1);
+        tokio::time::timeout(std::time::Duration::from_secs(5), waiter_task)
+            .await
+            .expect("waiter task timed out")
+            .unwrap();
+        assert!(second_acquired.load(std::sync::atomic::Ordering::SeqCst));
+
+        let hits_after = local_search_in_state(&state, "同步完成检索词", 10)
+            .await
+            .unwrap();
+        assert!(hits_after.iter().any(|hit| hit.node_id == "n-new"));
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sync_workspace_with_state_rejects_stale_epoch_after_revocation_in_flight() {
+        let manifest_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_manifest = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reached = std::sync::Arc::clone(&manifest_reached);
+        let release = std::sync::Arc::clone(&release_manifest);
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            async move {
+                if req.contains("/sync/manifest") {
+                    reached.notify_one();
+                    release.notified().await;
+                    (
+                        200,
+                        "ETag: \"m-stale\"\r\n".to_string(),
+                        r#"{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[{"id":"n-stale","parentId":null,"name":"stale.md","kind":1,"treeVersion":1,"sortOrder":0,"currentRevisionId":null}]}"#.to_string(),
+                    )
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        // Intentionally omit `with_access_epoch` so the test exercises the post-I/O & post-lock guards.
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let policy = state.policy();
+        let sync_state = std::sync::Arc::clone(&state);
+        let sync_task = tokio::spawn(async move {
+            engine::sync_workspace_with_state(
+                &sync_state,
+                epoch,
+                &client,
+                "token",
+                "w1",
+                &policy,
+                &|_| {},
+            )
+            .await
+        });
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            manifest_reached.notified(),
+        )
+        .await
+        .expect("sync should reach manifest HTTP endpoint");
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), state.mark_revoked(epoch))
+            .await
+            .expect("mark_revoked must not block on in-flight manifest sync");
+        release_manifest.notify_one();
+
+        let err = tokio::time::timeout(std::time::Duration::from_secs(5), sync_task)
+            .await
+            .expect("revoked manifest sync must terminate promptly")
+            .unwrap()
+            .expect_err("revocation during unlocked manifest fetch must abort commit");
+        assert!(matches!(err, AppError::DesktopAccessUnavailable));
+
+        let guard = state.session_lock().await;
+        let session = guard.as_ref().unwrap();
+        let stale_count: i64 = session
+            .connection
+            .query_row("SELECT COUNT(*) FROM nodes WHERE id='n-stale'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            stale_count, 0,
+            "stale manifest must never be written after revocation"
+        );
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn drain_with_state_rejects_stale_epoch_after_revocation_during_upload() {
+        let upload_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_upload = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reached = std::sync::Arc::clone(&upload_reached);
+        let release = std::sync::Arc::clone(&release_upload);
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            async move {
+                if req.starts_with("PUT /v1/workspaces/w1/files/") {
+                    reached.notify_one();
+                    release.notified().await;
+                    (
+                        201,
+                        String::new(),
+                        r#"{"id":"srv-1","revisionId":"rev-srv-1","treeVersion":2}"#.to_string(),
+                    )
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file("w1", None, None, "draft.md", 1, b"pending draft")
+                .unwrap();
+        }
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let observed = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let observed_clone = std::sync::Arc::clone(&observed);
+        let drain_state = std::sync::Arc::clone(&state);
+        let drain_task = tokio::spawn(async move {
+            crate::outbox::drain_with_state(&drain_state, epoch, &client, "w1", "token", &|items| {
+                observed_clone.fetch_add(items.len(), std::sync::atomic::Ordering::SeqCst);
+            })
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), upload_reached.notified())
+            .await
+            .expect("drain should reach upload HTTP endpoint");
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), state.mark_revoked(epoch))
+            .await
+            .expect("mark_revoked must not block on in-flight upload");
+        release_upload.notify_one();
+
+        let err = tokio::time::timeout(std::time::Duration::from_secs(5), drain_task)
+            .await
+            .expect("revoked drain must terminate promptly")
+            .unwrap()
+            .expect_err("revocation during unlocked upload must abort commit");
+        assert!(matches!(err, AppError::DesktopAccessUnavailable));
+        assert_eq!(observed.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let guard = state.session_lock().await;
+        let session = guard.as_ref().unwrap();
+        let (op_state, op_err): (String, Option<String>) = session
+            .connection
+            .query_row("SELECT state, last_error FROM outbox LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(
+            op_state, "sending",
+            "claimed op must not be marked done after revocation"
+        );
+        assert!(op_err.as_deref().is_some_and(|e| e.starts_with("claim:")));
+        assert_eq!(
+            crate::outbox::reset_sending(&session.connection).unwrap(),
+            1
+        );
+        let (reset_state, reset_err): (String, Option<String>) = session
+            .connection
+            .query_row("SELECT state, last_error FROM outbox LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        assert_eq!(reset_state, "pending");
+        assert!(reset_err.is_none());
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn download_and_site_verify_with_state_reject_stale_epoch_in_flight() {
+        use sha2::{Digest, Sha256};
+
+        let body = b"blob payload bytes".to_vec();
+        let hash = crate::config::to_hex(&Sha256::digest(&body));
+        let blob_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_blob = std::sync::Arc::new(tokio::sync::Notify::new());
+        let site_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_site = std::sync::Arc::new(tokio::sync::Notify::new());
+
+        let b_reached = std::sync::Arc::clone(&blob_reached);
+        let b_release = std::sync::Arc::clone(&release_blob);
+        let s_reached = std::sync::Arc::clone(&site_reached);
+        let s_release = std::sync::Arc::clone(&release_site);
+        let body_text = String::from_utf8(body.clone()).unwrap();
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let b_reached = std::sync::Arc::clone(&b_reached);
+            let b_release = std::sync::Arc::clone(&b_release);
+            let s_reached = std::sync::Arc::clone(&s_reached);
+            let s_release = std::sync::Arc::clone(&s_release);
+            let body_text = body_text.clone();
+            async move {
+                if req.contains("/revisions/rev-seg/content") {
+                    b_reached.notify_one();
+                    b_release.notified().await;
+                    (200, String::new(), body_text)
+                } else if req.contains("/v1/sites/s1/releases/r1/manifest") {
+                    s_reached.notify_one();
+                    s_release.notified().await;
+                    (404, String::new(), "{}".to_string())
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        // 1. Blob download stale-epoch test
+        let dir1 = tempfile::tempdir().unwrap();
+        let (state1, epoch1) = seed_state_session(&dir1, &origin);
+        let client1 = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let plan = vec![crate::sync::MissingBlob {
+            node_id: "n-seg".into(),
+            revision_id: "rev-seg".into(),
+            hash: hash.clone(),
+            is_text: true,
+            length: body.len() as i64,
+        }];
+        let s1 = std::sync::Arc::clone(&state1);
+        let mode_gen1 = s1.sync_mode_generation();
+        let dl_task = tokio::spawn(async move {
+            crate::sync::download_blobs_with_state(
+                &s1,
+                epoch1,
+                &client1,
+                "token",
+                "w1",
+                &plan,
+                10 * 1024 * 1024,
+                1024,
+                None,
+                "full",
+                mode_gen1,
+            )
+            .await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), blob_reached.notified())
+            .await
+            .expect("download should reach content HTTP endpoint");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            state1.mark_revoked(epoch1),
+        )
+        .await
+        .expect("mark_revoked must not block on in-flight blob download");
+        release_blob.notify_one();
+        let err1 = tokio::time::timeout(std::time::Duration::from_secs(5), dl_task)
+            .await
+            .expect("revoked download must terminate promptly")
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err1, AppError::DesktopAccessUnavailable));
+        {
+            let guard = state1.session_lock().await;
+            let session = guard.as_ref().unwrap();
+            assert!(!session.store.exists(&hash));
+            let segs: i64 = session
+                .connection
+                .query_row("SELECT COUNT(*) FROM sync_read_segments", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(segs, 0);
+        }
+
+        // 2. Site verification stale-epoch test
+        let dir2 = tempfile::tempdir().unwrap();
+        let (state2, epoch2) = seed_state_session(&dir2, &origin);
+        {
+            let guard = state2.session_lock().await;
+            let session = guard.as_ref().unwrap();
+            session
+                .connection
+                .execute(
+                    "INSERT INTO sites (id, title, role, current_release_id, last_verified_at, local_state)
+                     VALUES ('s1', 'Site', 1, 'r1', ?1, 'synced')",
+                    rusqlite::params![crate::sync::now_seconds_public()],
+                )
+                .unwrap();
+        }
+        let client2 = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let s2 = std::sync::Arc::clone(&state2);
+        let site_task = tokio::spawn(async move {
+            crate::sites::verify_cached_sites_with_state(&s2, epoch2, &client2, "token").await
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), site_reached.notified())
+            .await
+            .expect("site verification should reach manifest HTTP endpoint");
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            state2.mark_revoked(epoch2),
+        )
+        .await
+        .expect("mark_revoked must not block on in-flight site verify");
+        release_site.notify_one();
+        let err2 = tokio::time::timeout(std::time::Duration::from_secs(5), site_task)
+            .await
+            .expect("revoked site verify must terminate promptly")
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(err2, AppError::DesktopAccessUnavailable));
+        {
+            let guard = state2.session_lock().await;
+            let session = guard.as_ref().unwrap();
+            let sites: i64 = session
+                .connection
+                .query_row("SELECT COUNT(*) FROM sites WHERE id='s1'", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(sites, 1, "stale 404 must not purge site after revocation");
+        }
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_offline_edit_during_in_flight_update_is_preserved_as_successor() {
+        let upload_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_upload = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reached = std::sync::Arc::clone(&upload_reached);
+        let release = std::sync::Arc::clone(&release_upload);
+        let server_body_a = "edit-A-body".to_string();
+        let server_hash_a = crate::config::to_hex(&<sha2::Sha256 as sha2::Digest>::digest(
+            server_body_a.as_bytes(),
+        ));
+        let hash_clone = server_hash_a.clone();
+        let body_clone = server_body_a.clone();
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            let hash_clone = hash_clone.clone();
+            let body_clone = body_clone.clone();
+            async move {
+                if req.starts_with("PUT /v1/workspaces/w1/files/nodes/n-existing/content ") {
+                    reached.notify_one();
+                    release.notified().await;
+                    (
+                        200,
+                        "ETag: \"rev-a-srv\"\r\n".to_string(),
+                        r#"{"id":"n-existing","revisionId":"rev-a-srv","treeVersion":2}"#
+                            .to_string(),
+                    )
+                } else if req.contains("/sync/manifest") {
+                    (
+                        200,
+                        "ETag: \"m-after-a\"\r\n".to_string(),
+                        format!(
+                            r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[{{"id":"n-existing","parentId":null,"name":"existing.md","kind":1,"treeVersion":2,"sortOrder":0,"currentRevisionId":"rev-a-srv","revision":{{"id":"rev-a-srv","sha256":"{hash_clone}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}}]}}"#,
+                            body_clone.len()
+                        ),
+                    )
+                } else if req.contains("/revisions/rev-a-srv/content") {
+                    (200, String::new(), body_clone)
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file(
+                    "w1",
+                    Some("n-existing"),
+                    None,
+                    "existing.md",
+                    1,
+                    server_body_a.as_bytes(),
+                )
+                .unwrap();
+        }
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let policy = state.policy();
+        let sync_state = std::sync::Arc::clone(&state);
+        let sync_task = tokio::spawn(async move {
+            engine::sync_workspace_with_state(
+                &sync_state,
+                epoch,
+                &client,
+                "token",
+                "w1",
+                &policy,
+                &|_| {},
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), upload_reached.notified())
+            .await
+            .expect("upload A should be in flight");
+
+        // Concurrent offline edit B arrives while op A is `sending`.
+        let rev_b_local: String;
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file(
+                    "w1",
+                    Some("n-existing"),
+                    None,
+                    "existing.md",
+                    1,
+                    "editBuniqueMarker".as_bytes(),
+                )
+                .unwrap();
+            rev_b_local = session
+                .connection
+                .query_row(
+                    "SELECT current_revision_id FROM nodes WHERE id='n-existing'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        }
+
+        release_upload.notify_one();
+        let report = tokio::time::timeout(std::time::Duration::from_secs(5), sync_task)
+            .await
+            .expect("sync timed out")
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.succeeded, 1);
+
+        // Op A is done, op B survives as a pending successor inheriting A's server baseline,
+        // and apply_manifest did NOT revert nodes.current_revision_id or FTS away from B!
+        {
+            let guard = state.session_lock().await;
+            let session = guard.as_ref().unwrap();
+            type PendingOutboxRow = (String, Option<String>, Option<i64>, Option<String>);
+            let pending: Vec<PendingOutboxRow> = session
+                .connection
+                .prepare(
+                    "SELECT state, base_revision_id, base_tree_version, depends_on
+                     FROM outbox WHERE node_id='n-existing' ORDER BY seq",
+                )
+                .unwrap()
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            assert_eq!(pending.len(), 2, "edit B must not coalesce into sending A");
+            assert_eq!(pending[0].0, "done");
+            assert_eq!(pending[1].0, "pending");
+            assert_eq!(pending[1].1.as_deref(), Some("rev-a-srv"));
+            assert_eq!(pending[1].2, Some(2));
+            assert!(pending[1].3.is_some());
+
+            let current_rev: String = session
+                .connection
+                .query_row(
+                    "SELECT current_revision_id FROM nodes WHERE id='n-existing'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(current_rev, rev_b_local);
+            let local_state: String = session
+                .connection
+                .query_row(
+                    "SELECT local_state FROM nodes WHERE id='n-existing'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(local_state, "queued");
+        }
+        let hits = local_search_in_state(&state, "editBuniqueMarker", 10)
+            .await
+            .unwrap();
+        assert!(hits.iter().any(|h| h.node_id == "n-existing"));
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_offline_edit_during_in_flight_create_propagates_server_baseline() {
+        let create_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_create = std::sync::Arc::new(tokio::sync::Notify::new());
+        let seen_requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let reached = std::sync::Arc::clone(&create_reached);
+        let release = std::sync::Arc::clone(&release_create);
+        let reqs_clone = std::sync::Arc::clone(&seen_requests);
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            let reqs_clone = std::sync::Arc::clone(&reqs_clone);
+            async move {
+                reqs_clone.lock().unwrap().push(req.clone());
+                if req.starts_with("PUT /v1/workspaces/w1/files/created.md ") {
+                    reached.notify_one();
+                    release.notified().await;
+                    (
+                        201,
+                        "ETag: \"rev-create-srv\"\r\n".to_string(),
+                        r#"{"revisionId":"rev-create-srv","treeVersion":3}"#.to_string(),
+                    )
+                } else if req.starts_with("PUT /v1/workspaces/w1/files/nodes/") {
+                    (
+                        200,
+                        "ETag: \"rev-edit-srv\"\r\n".to_string(),
+                        r#"{"revisionId":"rev-edit-srv","treeVersion":4}"#.to_string(),
+                    )
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        let node_id: String;
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            node_id = OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file("w1", None, None, "created.md", 1, b"initial create")
+                .unwrap();
+        }
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let drain_state = std::sync::Arc::clone(&state);
+        let drain_task = tokio::spawn(async move {
+            crate::outbox::drain_with_state(&drain_state, epoch, &client, "w1", "token", &|_| {})
+                .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), create_reached.notified())
+            .await
+            .expect("create_file should be in flight");
+
+        // Concurrent edit B during in-flight create_file A must NOT coalesce into A.
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file(
+                    "w1",
+                    Some(&node_id),
+                    None,
+                    "created.md",
+                    1,
+                    b"edit after create",
+                )
+                .unwrap();
+        }
+
+        release_create.notify_one();
+        let summary = tokio::time::timeout(std::time::Duration::from_secs(5), drain_task)
+            .await
+            .expect("first drain timed out")
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.succeeded, 1);
+
+        // Verify successor B carries create_file's server baseline and replays as PUT .../content with If-Match.
+        {
+            let guard = state.session_lock().await;
+            let session = guard.as_ref().unwrap();
+            let row: (String, String, Option<String>, Option<i64>) = session
+                .connection
+                .query_row(
+                    "SELECT op_type, state, base_revision_id, base_tree_version
+                     FROM outbox WHERE node_id=?1 ORDER BY seq DESC LIMIT 1",
+                    [&node_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .unwrap();
+            assert_eq!(row.0, "update_file");
+            assert_eq!(row.1, "pending");
+            assert_eq!(row.2.as_deref(), Some("rev-create-srv"));
+            assert_eq!(row.3, Some(3));
+        }
+
+        let client2 = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let summary2 =
+            crate::outbox::drain_with_state(&state, epoch, &client2, "w1", "token", &|_| {})
+                .await
+                .unwrap();
+        assert_eq!(summary2.succeeded, 1);
+        let reqs = seen_requests.lock().unwrap().clone();
+        assert!(reqs.iter().any(|r| {
+            r.starts_with(&format!(
+                "PUT /v1/workspaces/w1/files/nodes/{node_id}/content "
+            )) && r
+                .to_ascii_lowercase()
+                .contains("if-match: \"revcreatesrv\"")
+        }));
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn foreground_write_online_file_defers_to_in_flight_sending_op_without_duplicate_put() {
+        let put_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let upload_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_upload = std::sync::Arc::new(tokio::sync::Notify::new());
+        let count_clone = std::sync::Arc::clone(&put_count);
+        let reached = std::sync::Arc::clone(&upload_reached);
+        let release = std::sync::Arc::clone(&release_upload);
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let count_clone = std::sync::Arc::clone(&count_clone);
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            async move {
+                if req.starts_with("PUT /v1/workspaces/w1/files/") {
+                    count_clone.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    reached.notify_one();
+                    release.notified().await;
+                    (
+                        200,
+                        "ETag: \"rev-bg-srv\"\r\n".to_string(),
+                        r#"{"id":"n-existing","revisionId":"rev-bg-srv","treeVersion":2}"#
+                            .to_string(),
+                    )
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        let local_rev_a: String;
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file("w1", Some("n-existing"), None, "existing.md", 1, b"bg-edit")
+                .unwrap();
+            local_rev_a = session
+                .connection
+                .query_row(
+                    "SELECT current_revision_id FROM nodes WHERE id='n-existing'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        }
+
+        let url = Url::parse(&origin).unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let bg_client = ApiClient::new(url.clone(), http.clone());
+        let fg_client = ApiClient::new(url.clone(), http.clone());
+        let creds: std::sync::Arc<dyn CredentialStore> =
+            std::sync::Arc::new(TestCredentials::default());
+        let auth = AuthManager::new(url, http, creds, "u1");
+        auth.store(&crate::auth::StoredToken {
+            access_token: "tok-1".into(),
+            refresh_token: "ref-1".into(),
+            expires_at: future_unix(3600),
+        })
+        .unwrap();
+
+        let drain_state = std::sync::Arc::clone(&state);
+        let drain_task = tokio::spawn(async move {
+            crate::outbox::drain_with_state(&drain_state, epoch, &bg_client, "w1", "tok-1", &|_| {})
+                .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), upload_reached.notified())
+            .await
+            .expect("background drain should be in flight");
+
+        // Foreground write_online_file arrives on the same node while background op is `sending`.
+        let mut headers = HashMap::from([
+            ("if-match".into(), format!("\"{local_rev_a}\"")),
+            ("content-type".into(), "text/markdown".into()),
+        ]);
+        let fg_payload = {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut();
+            write_online_file(
+                &state,
+                &auth,
+                &fg_client,
+                session,
+                "/v1/workspaces/w1/files/existing.md",
+                "w1",
+                &["existing.md".to_string()],
+                &mut headers,
+                b"fg-edit-queued",
+            )
+            .await
+            .unwrap()
+        };
+        assert!(matches!(
+            fg_payload.response_source,
+            ResponseSource::QueuedLocalWrite
+        ));
+        assert_eq!(
+            put_count.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "foreground write must NOT emit a duplicate PUT while background op is sending"
+        );
+
+        release_upload.notify_one();
+        let bg_summary = tokio::time::timeout(std::time::Duration::from_secs(5), drain_task)
+            .await
+            .expect("drain timed out")
+            .unwrap()
+            .unwrap();
+        assert_eq!(bg_summary.succeeded, 1);
+        assert_eq!(bg_summary.conflicts, 0);
+        assert_eq!(put_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        let guard = state.session_lock().await;
+        let session = guard.as_ref().unwrap();
+        let states: Vec<String> = session
+            .connection
+            .prepare("SELECT state FROM outbox WHERE node_id='n-existing' ORDER BY seq")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(states, vec!["done", "pending"]);
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_manifest_does_not_revert_intervening_foreground_online_save() {
+        use sha2::{Digest, Sha256};
+
+        let old_body = "old-manifest-v1";
+        let old_hash = crate::config::to_hex(&Sha256::digest(old_body.as_bytes()));
+        let new_body = "newForegroundV2Marker";
+        let new_hash = crate::config::to_hex(&Sha256::digest(new_body.as_bytes()));
+        let manifest_attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_first = std::sync::Arc::new(tokio::sync::Notify::new());
+
+        let attempts = std::sync::Arc::clone(&manifest_attempts);
+        let reached = std::sync::Arc::clone(&first_reached);
+        let release = std::sync::Arc::clone(&release_first);
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let attempts = std::sync::Arc::clone(&attempts);
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            let old_hash = old_hash.clone();
+            let new_hash = new_hash.clone();
+            async move {
+                if req.contains("/sync/manifest") {
+                    let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        reached.notify_one();
+                        release.notified().await;
+                        (
+                            200,
+                            "ETag: \"m-v1\"\r\n".to_string(),
+                            format!(
+                                r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[{{"id":"n-existing","parentId":null,"name":"existing.md","kind":1,"treeVersion":1,"sortOrder":0,"currentRevisionId":"rev-v1","revision":{{"id":"rev-v1","sha256":"{old_hash}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}}]}}"#,
+                                old_body.len()
+                            ),
+                        )
+                    } else {
+                        (
+                            200,
+                            "ETag: \"m-v2\"\r\n".to_string(),
+                            format!(
+                                r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[{{"id":"n-existing","parentId":null,"name":"existing.md","kind":1,"treeVersion":2,"sortOrder":0,"currentRevisionId":"rev-v2","revision":{{"id":"rev-v2","sha256":"{new_hash}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:01Z"}}}}]}}"#,
+                                new_body.len()
+                            ),
+                        )
+                    }
+                } else if req.starts_with("PUT /v1/workspaces/w1/files/existing.md ") {
+                    (
+                        200,
+                        "ETag: \"rev-v2\"\r\n".to_string(),
+                        r#"{"id":"n-existing","revisionId":"rev-v2","treeVersion":2,"contentType":"text/markdown"}"#.to_string(),
+                    )
+                } else if req.contains("/revisions/rev-v1/content") {
+                    (200, String::new(), old_body.to_string())
+                } else if req.contains("/revisions/rev-v2/content") {
+                    (200, String::new(), new_body.to_string())
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let policy = state.policy();
+        let sync_state = std::sync::Arc::clone(&state);
+        let sync_task = tokio::spawn(async move {
+            engine::sync_workspace_with_state(
+                &sync_state,
+                epoch,
+                &client,
+                "token",
+                "w1",
+                &policy,
+                &|_| {},
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), first_reached.notified())
+            .await
+            .expect("first manifest fetch should be in flight");
+
+        // Drive a real foreground `write_online_file` (no manual `bump_cache_generation()`).
+        let url = Url::parse(&origin).unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let fg_client = ApiClient::new(url.clone(), http.clone());
+        let creds: std::sync::Arc<dyn CredentialStore> =
+            std::sync::Arc::new(TestCredentials::default());
+        let auth = AuthManager::new(url, http, creds, "u1");
+        auth.store(&crate::auth::StoredToken {
+            access_token: "tok-1".into(),
+            refresh_token: "ref-1".into(),
+            expires_at: future_unix(3600),
+        })
+        .unwrap();
+        let mut headers = HashMap::from([
+            ("if-match".into(), "\"r-old\"".into()),
+            ("content-type".into(), "text/markdown".into()),
+        ]);
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut();
+            let payload = write_online_file(
+                &state,
+                &auth,
+                &fg_client,
+                session,
+                "/v1/workspaces/w1/files/existing.md",
+                "w1",
+                &["existing.md".to_string()],
+                &mut headers,
+                new_body.as_bytes(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(payload.status, 200);
+        }
+
+        release_first.notify_one();
+        let _report = tokio::time::timeout(std::time::Duration::from_secs(5), sync_task)
+            .await
+            .expect("sync timed out")
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            manifest_attempts.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "sync must discard stale manifest v1 and refetch after cache_generation bump"
+        );
+        let guard = state.session_lock().await;
+        let session = guard.as_ref().unwrap();
+        let current_rev: String = session
+            .connection
+            .query_row(
+                "SELECT current_revision_id FROM nodes WHERE id='n-existing'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(current_rev, "rev-v2");
+        let hits = search::search(&session.connection, "newForegroundV2Marker", 10, 7).unwrap();
+        assert!(hits.iter().any(|h| h.node_id == "n-existing"));
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deselecting_workspace_during_in_flight_pull_aborts_cache_and_segment_writes() {
+        use sha2::{Digest, Sha256};
+
+        let body = "deselected-body-content";
+        let hash = crate::config::to_hex(&Sha256::digest(body.as_bytes()));
+        let content_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_content = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reached = std::sync::Arc::clone(&content_reached);
+        let release = std::sync::Arc::clone(&release_content);
+        let hash_clone = hash.clone();
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            let hash_clone = hash_clone.clone();
+            async move {
+                if req.contains("/sync/manifest") {
+                    (
+                        200,
+                        "ETag: \"m-deselect\"\r\n".to_string(),
+                        format!(
+                            r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[{{"id":"n-deselected","parentId":null,"name":"drop.md","kind":1,"treeVersion":1,"sortOrder":0,"currentRevisionId":"rev-drop","revision":{{"id":"rev-drop","sha256":"{hash_clone}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}}]}}"#,
+                            body.len()
+                        ),
+                    )
+                } else if req.contains("/revisions/rev-drop/content") {
+                    reached.notify_one();
+                    release.notified().await;
+                    (
+                        206,
+                        format!("Content-Range: bytes 0-{}/{}\r\n", 4, body.len()),
+                        body[..5].to_string(),
+                    )
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let mut policy = state.policy();
+        policy.sync_segment_bytes = 5;
+        let sync_state = std::sync::Arc::clone(&state);
+        let sync_task = tokio::spawn(async move {
+            engine::sync_workspace_with_state(
+                &sync_state,
+                epoch,
+                &client,
+                "token",
+                "w1",
+                &policy,
+                &|_| {},
+            )
+            .await
+        });
+
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            content_reached.notified(),
+        )
+        .await
+        .expect("segment download should be in flight");
+
+        // User deselects workspace to `none` while segment HTTP request is in flight.
+        set_sync_mode_in_state(&state, "w1", "none").await.unwrap();
+        release_content.notify_one();
+
+        let report = tokio::time::timeout(std::time::Duration::from_secs(5), sync_task)
+            .await
+            .expect("sync timed out")
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.downloaded, 0);
+        assert_eq!(report.upserted, 0);
+
+        let guard = state.session_lock().await;
+        let session = guard.as_ref().unwrap();
+        assert!(!session.store.exists(&hash));
+        let segs: i64 = session
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM sync_read_segments WHERE workspace_id='w1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(segs, 0);
+        let nodes: i64 = session
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM nodes WHERE id='n-deselected'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(nodes, 0);
+        let verified: Option<String> = session
+            .connection
+            .query_row(
+                "SELECT last_verified_at FROM workspaces WHERE id='w1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(
+            verified.is_none(),
+            "deselected workspace must not renew last_verified_at"
+        );
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mid_sync_conflict_bumps_summary_version_before_releasing_session_lock() {
+        let second_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_second = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reached = std::sync::Arc::clone(&second_reached);
+        let release = std::sync::Arc::clone(&release_second);
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            async move {
+                if req.starts_with("PUT /v1/workspaces/w1/files/first.md ") {
+                    (
+                        412,
+                        String::new(),
+                        r#"{"error":"revision_conflict","currentRevisionId":"srv-1"}"#.to_string(),
+                    )
+                } else if req.starts_with("PUT /v1/workspaces/w1/files/second.md ") {
+                    reached.notify_one();
+                    release.notified().await;
+                    (
+                        201,
+                        String::new(),
+                        r#"{"revisionId":"srv-2","treeVersion":2}"#.to_string(),
+                    )
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            let mut engine = OutboxEngine::new(&mut session.connection, &session.store);
+            engine
+                .save_file("w1", None, None, "first.md", 1, b"first conflict")
+                .unwrap();
+            engine
+                .save_file("w1", None, None, "second.md", 1, b"second stalled")
+                .unwrap();
+        }
+        let pre_conflict_version = state.unsynced_summary().await.unwrap().summary_version;
+
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let drain_state = std::sync::Arc::clone(&state);
+        let drain_task = tokio::spawn(async move {
+            crate::outbox::drain_with_state(&drain_state, epoch, &client, "w1", "token", &|_| {})
+                .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), second_reached.notified())
+            .await
+            .expect("second op should be stalled in flight after first op conflicted");
+
+        // While second op is STILL stalled, summary_version must ALREADY reflect the conflict!
+        let mid_summary = state.unsynced_summary().await.unwrap();
+        assert_eq!(mid_summary.conflicts, 1);
+        assert!(
+            mid_summary.summary_version > pre_conflict_version,
+            "summary_version must bump before releasing session lock on mid-sync conflict"
+        );
+        let logout_err = state
+            .logout_confirmed(Some(pre_conflict_version))
+            .await
+            .expect_err("stale pre-conflict confirmation must be rejected mid-sync");
+        assert!(matches!(logout_err, AppError::Conflict(_)));
+
+        // logout_confirmed bumped sync_epoch before rejecting the stale confirmation.
+        release_second.notify_one();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), drain_task)
+            .await
+            .expect("drain timed out")
+            .unwrap();
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn create_retry_then_edit_c_never_overwrites_c_with_older_b() {
+        let create_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_create = std::sync::Arc::new(tokio::sync::Notify::new());
+        let create_attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let final_body = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+
+        let reached = std::sync::Arc::clone(&create_reached);
+        let release = std::sync::Arc::clone(&release_create);
+        let attempts = std::sync::Arc::clone(&create_attempts);
+        let final_body_w = std::sync::Arc::clone(&final_body);
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            let attempts = std::sync::Arc::clone(&attempts);
+            let final_body_w = std::sync::Arc::clone(&final_body_w);
+            async move {
+                if req.starts_with("PUT /v1/workspaces/w1/files/chain.md ") {
+                    let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        reached.notify_one();
+                        release.notified().await;
+                        return (503, String::new(), "{}".to_string());
+                    }
+                    let body = req.split("\r\n\r\n").nth(1).unwrap_or_default();
+                    *final_body_w.lock().unwrap() = format!("create:{body}");
+                    return (
+                        201,
+                        "ETag: \"rev-create-srv\"\r\n".to_string(),
+                        r#"{"revisionId":"rev-create-srv","treeVersion":1}"#.to_string(),
+                    );
+                }
+                if req.starts_with("PUT /v1/workspaces/w1/files/nodes/") {
+                    let body = req.split("\r\n\r\n").nth(1).unwrap_or_default();
+                    *final_body_w.lock().unwrap() = body.to_string();
+                    return (
+                        200,
+                        "ETag: \"rev-c-srv\"\r\n".to_string(),
+                        r#"{"revisionId":"rev-c-srv","treeVersion":2}"#.to_string(),
+                    );
+                }
+                (404, String::new(), "{}".to_string())
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        let node_id: String;
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            node_id = OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file("w1", None, None, "chain.md", 1, b"edit-A")
+                .unwrap();
+        }
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let s1 = std::sync::Arc::clone(&state);
+        let drain_task = tokio::spawn(async move {
+            crate::outbox::drain_with_state(&s1, epoch, &client, "w1", "token", &|_| {}).await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), create_reached.notified())
+            .await
+            .expect("create_file A should be in flight");
+
+        // Edit B arrives while A is `sending`.
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file("w1", Some(&node_id), None, "chain.md", 1, b"edit-B-older")
+                .unwrap();
+        }
+
+        // A fails with 503 -> `state='retry'`.
+        release_create.notify_one();
+        let summary1 = tokio::time::timeout(std::time::Duration::from_secs(5), drain_task)
+            .await
+            .expect("first drain timed out")
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary1.retried, 1);
+
+        // Edit C arrives after A is back in `retry` with successor B still queued.
+        // Tail-only coalescing MUST merge C into B, never into A!
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file("w1", Some(&node_id), None, "chain.md", 1, b"edit-C-latest")
+                .unwrap();
+            let rows: Vec<(String, String)> = session
+                .connection
+                .prepare("SELECT op_type, state FROM outbox WHERE node_id=?1 ORDER BY seq")
+                .unwrap()
+                .query_map([&node_id], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            assert_eq!(
+                rows,
+                vec![
+                    ("create_file".to_string(), "retry".to_string()),
+                    ("update_file".to_string(), "pending".to_string())
+                ]
+            );
+        }
+
+        let client2 = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let summary2 =
+            crate::outbox::drain_with_state(&state, epoch, &client2, "w1", "token", &|_| {})
+                .await
+                .unwrap();
+        assert_eq!(summary2.succeeded, 2);
+        assert_eq!(*final_body.lock().unwrap(), "edit-C-latest");
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn delete_node_after_failed_create_with_successor_leaves_no_dangling_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let (state, _epoch) = seed_state_session(&dir, "http://127.0.0.1:9");
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            let node_id = OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file("w1", None, None, "ephemeral.md", 1, b"create-v1")
+                .unwrap();
+            // Simulate A claimed `sending` so edit B queues as a successor, then A falls back to `retry`.
+            session
+                .connection
+                .execute(
+                    "UPDATE outbox SET state='sending', last_error='claim:test' WHERE node_id=?1",
+                    [&node_id],
+                )
+                .unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file("w1", Some(&node_id), None, "ephemeral.md", 1, b"edit-v2")
+                .unwrap();
+            crate::outbox::reset_sending(&session.connection).unwrap();
+
+            // Delete uncreated node after failed create + queued successor.
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .delete_node("w1", &node_id)
+                .unwrap();
+
+            let remaining_ops: i64 = session
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM outbox WHERE node_id=?1",
+                    [&node_id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            let remaining_nodes: i64 = session
+                .connection
+                .query_row("SELECT COUNT(*) FROM nodes WHERE id=?1", [&node_id], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            assert_eq!(remaining_ops, 0, "all unfinished ops must be cancelled");
+            assert_eq!(remaining_nodes, 0, "local-only node must be removed");
+
+            // Now verify deleting while a row is actively `sending` appends at tail safely.
+            let node2 = OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file("w1", None, None, "inflight.md", 1, b"inflight")
+                .unwrap();
+            let op_create: String = session
+                .connection
+                .query_row("SELECT op_id FROM outbox WHERE node_id=?1", [&node2], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            session
+                .connection
+                .execute(
+                    "UPDATE outbox SET state='sending', last_error='claim:active' WHERE op_id=?1",
+                    [&op_create],
+                )
+                .unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .delete_node("w1", &node2)
+                .unwrap();
+            let ops: Vec<(String, String, Option<String>)> = session
+                .connection
+                .prepare(
+                    "SELECT op_type, state, depends_on FROM outbox WHERE node_id=?1 ORDER BY seq",
+                )
+                .unwrap()
+                .query_map([&node2], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap()
+                .collect::<std::result::Result<_, _>>()
+                .unwrap();
+            assert_eq!(ops.len(), 2);
+            assert_eq!(ops[0].0, "create_file");
+            assert_eq!(ops[0].1, "sending");
+            assert_eq!(ops[1].0, "delete_node");
+            assert_eq!(ops[1].1, "pending");
+            assert_eq!(ops[1].2.as_deref(), Some(op_create.as_str()));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn segmented_download_429_persists_retry_delay_and_preserves_saved_segments() {
+        use sha2::{Digest, Sha256};
+
+        let body = "0123456789abcdefghij"; // 20 bytes, 2 segments of 10 bytes
+        let hash = crate::config::to_hex(&Sha256::digest(body.as_bytes()));
+        let req_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&req_count);
+        let hash_clone = hash.clone();
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let count = std::sync::Arc::clone(&count);
+            let hash_clone = hash_clone.clone();
+            async move {
+                if req.contains("/sync/manifest") {
+                    (
+                        200,
+                        "ETag: \"m-429\"\r\n".to_string(),
+                        format!(
+                            r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[{{"id":"n-seg429","parentId":null,"name":"seg.md","kind":1,"treeVersion":1,"sortOrder":0,"currentRevisionId":"rev-seg429","revision":{{"id":"rev-seg429","sha256":"{hash_clone}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}}]}}"#,
+                            body.len()
+                        ),
+                    )
+                } else if req.contains("/revisions/rev-seg429/content") {
+                    let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        (
+                            206,
+                            format!("Content-Range: bytes 0-9/{}\r\n", body.len()),
+                            body[..10].to_string(),
+                        )
+                    } else if n == 1 {
+                        (429, "Retry-After: 45\r\n".to_string(), "{}".to_string())
+                    } else {
+                        (
+                            206,
+                            format!("Content-Range: bytes 10-19/{}\r\n", body.len()),
+                            body[10..].to_string(),
+                        )
+                    }
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let mut policy = state.policy();
+        policy.sync_segment_bytes = 10;
+        let report = engine::sync_workspace_with_state(
+            &state,
+            epoch,
+            &client,
+            "token",
+            "w1",
+            &policy,
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.retry_after_seconds, Some(45));
+
+        // Segment 0 must remain saved and sync_read_delays must record the retry deadline.
+        {
+            let guard = state.session_lock().await;
+            let session = guard.as_ref().unwrap();
+            let segs: i64 = session
+                .connection
+                .query_row(
+                    "SELECT COUNT(*) FROM sync_read_segments WHERE workspace_id='w1' AND revision_id='rev-seg429'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(segs, 1);
+            let delay = crate::sync::retry_delay(&session.connection, "w1").unwrap();
+            assert!(delay.is_some_and(|s| s > 0 && s <= 45));
+            // Expire delay to verify seamless resume without re-downloading segment 0.
+            session
+                .connection
+                .execute("DELETE FROM sync_read_delays WHERE workspace_id='w1'", [])
+                .unwrap();
+        }
+        let report2 = engine::sync_workspace_with_state(
+            &state,
+            epoch,
+            &client,
+            "token",
+            "w1",
+            &policy,
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(report2.downloaded, 1);
+        assert_eq!(report2.upserted, 1);
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn segmented_download_404_skips_missing_blob_and_applies_other_nodes() {
+        use sha2::{Digest, Sha256};
+
+        let ok_body = "good-second-blob";
+        let ok_hash = crate::config::to_hex(&Sha256::digest(ok_body.as_bytes()));
+        let missing_hash = crate::config::to_hex(&Sha256::digest(b"missing-blob-bytes"));
+        let ok_hash_c = ok_hash.clone();
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let ok_hash_c = ok_hash_c.clone();
+            let missing_hash = missing_hash.clone();
+            async move {
+                if req.contains("/sync/manifest") {
+                    (
+                        200,
+                        "ETag: \"m-404\"\r\n".to_string(),
+                        format!(
+                            r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[
+                                {{"id":"n-missing","parentId":null,"name":"missing.md","kind":1,"treeVersion":1,"sortOrder":0,"currentRevisionId":"rev-miss","revision":{{"id":"rev-miss","sha256":"{missing_hash}","length":18,"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}},
+                                {{"id":"n-ok","parentId":null,"name":"ok.md","kind":1,"treeVersion":1,"sortOrder":1,"currentRevisionId":"rev-ok","revision":{{"id":"rev-ok","sha256":"{ok_hash_c}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}}
+                            ]}}"#,
+                            ok_body.len()
+                        ),
+                    )
+                } else if req.contains("/revisions/rev-miss/content") {
+                    (404, String::new(), "{}".to_string())
+                } else if req.contains("/revisions/rev-ok/content") {
+                    (200, String::new(), ok_body.to_string())
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let policy = state.policy();
+        let report = engine::sync_workspace_with_state(
+            &state,
+            epoch,
+            &client,
+            "token",
+            "w1",
+            &policy,
+            &|_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.downloaded, 1);
+        assert_eq!(report.upserted, 2);
+        assert_eq!(report.online_only, 1);
+        let guard = state.session_lock().await;
+        let session = guard.as_ref().unwrap();
+        assert!(session.store.exists(&ok_hash));
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deselect_during_two_blob_pull_removes_orphan_revisions_and_blobs() {
+        use sha2::{Digest, Sha256};
+
+        let body1 = "orphan-first-blob-bytes";
+        let hash1 = crate::config::to_hex(&Sha256::digest(body1.as_bytes()));
+        let body2 = "stalled-second-blob-bytes";
+        let hash2 = crate::config::to_hex(&Sha256::digest(body2.as_bytes()));
+        let blob2_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_blob2 = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reached = std::sync::Arc::clone(&blob2_reached);
+        let release = std::sync::Arc::clone(&release_blob2);
+        let h1 = hash1.clone();
+        let h2 = hash2.clone();
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            let h1 = h1.clone();
+            let h2 = h2.clone();
+            async move {
+                if req.contains("/sync/manifest") {
+                    (
+                        200,
+                        "ETag: \"m-two\"\r\n".to_string(),
+                        format!(
+                            r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[
+                                {{"id":"n-brand-1","parentId":null,"name":"one.md","kind":1,"treeVersion":1,"sortOrder":0,"currentRevisionId":"rev-brand-1","revision":{{"id":"rev-brand-1","sha256":"{h1}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}},
+                                {{"id":"n-brand-2","parentId":null,"name":"two.md","kind":1,"treeVersion":1,"sortOrder":1,"currentRevisionId":"rev-brand-2","revision":{{"id":"rev-brand-2","sha256":"{h2}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}}
+                            ]}}"#,
+                            body1.len(),
+                            body2.len()
+                        ),
+                    )
+                } else if req.contains("/revisions/rev-brand-1/content") {
+                    (200, String::new(), body1.to_string())
+                } else if req.contains("/revisions/rev-brand-2/content") {
+                    reached.notify_one();
+                    release.notified().await;
+                    (200, String::new(), body2.to_string())
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        let client = ApiClient::new(
+            Url::parse(&origin).unwrap(),
+            reqwest::Client::builder().no_proxy().build().unwrap(),
+        );
+        let policy = state.policy();
+        let s1 = std::sync::Arc::clone(&state);
+        let sync_task = tokio::spawn(async move {
+            engine::sync_workspace_with_state(&s1, epoch, &client, "token", "w1", &policy, &|_| {})
+                .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), blob2_reached.notified())
+            .await
+            .expect("blob #1 should be downloaded and blob #2 stalled");
+
+        // Deselect workspace while blob #2 is stalled (before apply_manifest created nodes rows).
+        set_sync_mode_in_state(&state, "w1", "none").await.unwrap();
+        release_blob2.notify_one();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sync_task)
+            .await
+            .expect("sync timed out")
+            .unwrap()
+            .unwrap();
+
+        let guard = state.session_lock().await;
+        let session = guard.as_ref().unwrap();
+        let _ = crate::security::collect_garbage(&session.connection, &session.store);
+        let rev_count: i64 = session
+            .connection
+            .query_row(
+                "SELECT COUNT(*) FROM revisions WHERE workspace_id='w1' AND source='server'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rev_count, 0, "orphan server revisions must be scrubbed");
+        assert!(
+            !session.store.exists(&hash1),
+            "blob #1 must be removed from BlobStore after deselection + GC"
+        );
+        assert!(!session.store.exists(&hash2));
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn foreground_drain_node_with_412_followup_put_bumps_cache_generation_and_prevents_revert(
+    ) {
+        use sha2::{Digest, Sha256};
+
+        let stale_body = "stale-manifest-body";
+        let stale_hash = crate::config::to_hex(&Sha256::digest(stale_body.as_bytes()));
+        let retry_body = "drainRetriedAckBody";
+        let retry_hash = crate::config::to_hex(&Sha256::digest(retry_body.as_bytes()));
+        let manifest_attempts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first_manifest = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_manifest = std::sync::Arc::new(tokio::sync::Notify::new());
+
+        let attempts = std::sync::Arc::clone(&manifest_attempts);
+        let reached = std::sync::Arc::clone(&first_manifest);
+        let release = std::sync::Arc::clone(&release_manifest);
+        let stale_hash_c = stale_hash.clone();
+        let retry_hash_c = retry_hash.clone();
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let attempts = std::sync::Arc::clone(&attempts);
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            let stale_hash_c = stale_hash_c.clone();
+            let retry_hash_c = retry_hash_c.clone();
+            async move {
+                if req.contains("/sync/manifest") {
+                    let n = attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if n == 0 {
+                        reached.notify_one();
+                        release.notified().await;
+                        (
+                            200,
+                            "ETag: \"m-stale\"\r\n".to_string(),
+                            format!(
+                                r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[{{"id":"n-existing","parentId":null,"name":"existing.md","kind":1,"treeVersion":1,"sortOrder":0,"currentRevisionId":"rev-stale","revision":{{"id":"rev-stale","sha256":"{stale_hash_c}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:00Z"}}}}]}}"#,
+                                stale_body.len()
+                            ),
+                        )
+                    } else {
+                        (
+                            200,
+                            "ETag: \"m-fresh\"\r\n".to_string(),
+                            format!(
+                                r#"{{"workspaceId":"w1","name":"个人空间","role":4,"nodes":[{{"id":"n-existing","parentId":null,"name":"existing.md","kind":1,"treeVersion":2,"sortOrder":0,"currentRevisionId":"rev-ack","revision":{{"id":"rev-ack","sha256":"{retry_hash_c}","length":{},"contentType":"text/markdown","createdAt":"2026-12-20T00:00:01Z"}}}}]}}"#,
+                                retry_body.len()
+                            ),
+                        )
+                    }
+                } else if req.starts_with("PUT /v1/workspaces/w1/files/nodes/n-existing/content ") {
+                    (
+                        200,
+                        "ETag: \"rev-ack\"\r\n".to_string(),
+                        r#"{"id":"n-existing","revisionId":"rev-ack","treeVersion":2}"#.to_string(),
+                    )
+                } else if req.starts_with("PUT /v1/workspaces/w1/files/existing.md ") {
+                    (
+                        412,
+                        String::new(),
+                        r#"{"error":"revision_conflict","currentRevisionId":"rev-ack"}"#.to_string(),
+                    )
+                } else if req.contains("/revisions/rev-stale/content") {
+                    (200, String::new(), stale_body.to_string())
+                } else if req.contains("/revisions/rev-ack/content") {
+                    (200, String::new(), retry_body.to_string())
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+
+        let url = Url::parse(&origin).unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let sync_client = ApiClient::new(url.clone(), http.clone());
+        let fg_client = ApiClient::new(url.clone(), http.clone());
+        let creds: std::sync::Arc<dyn CredentialStore> =
+            std::sync::Arc::new(TestCredentials::default());
+        let auth = AuthManager::new(url, http, creds, "u1");
+        auth.store(&crate::auth::StoredToken {
+            access_token: "tok-1".into(),
+            refresh_token: "ref-1".into(),
+            expires_at: future_unix(3600),
+        })
+        .unwrap();
+
+        let policy = state.policy();
+        let s1 = std::sync::Arc::clone(&state);
+        let sync_task = tokio::spawn(async move {
+            engine::sync_workspace_with_state(
+                &s1,
+                epoch,
+                &sync_client,
+                "token",
+                "w1",
+                &policy,
+                &|_| {},
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), first_manifest.notified())
+            .await
+            .expect("stale manifest fetch should be in flight");
+
+        // Now queue an offline edit on n-existing while the stale manifest fetch is in flight,
+        // then drive real `write_online_file` so `drain_node` acknowledges `rev-ack` right before
+        // the follow-up PUT returns 412. `cache_generation` MUST bump and trigger a refetch!
+        let local_rev: String;
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut().unwrap();
+            OutboxEngine::new(&mut session.connection, &session.store)
+                .save_file(
+                    "w1",
+                    Some("n-existing"),
+                    None,
+                    "existing.md",
+                    1,
+                    retry_body.as_bytes(),
+                )
+                .unwrap();
+            local_rev = session
+                .connection
+                .query_row(
+                    "SELECT current_revision_id FROM nodes WHERE id='n-existing'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        }
+        let mut headers = HashMap::from([
+            ("if-match".into(), format!("\"{local_rev}\"")),
+            ("content-type".into(), "text/markdown".into()),
+        ]);
+        let gen_before_fg = state.cache_generation();
+        let fg_payload = {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut();
+            write_online_file(
+                &state,
+                &auth,
+                &fg_client,
+                session,
+                "/v1/workspaces/w1/files/existing.md",
+                "w1",
+                &["existing.md".to_string()],
+                &mut headers,
+                b"followup-412",
+            )
+            .await
+            .unwrap()
+        };
+        assert_eq!(fg_payload.status, 412);
+        assert!(
+            state.cache_generation() > gen_before_fg,
+            "write_online_file must bump cache_generation after drain_node even when follow-up PUT returns 412"
+        );
+
+        release_manifest.notify_one();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sync_task)
+            .await
+            .expect("sync timed out")
+            .unwrap()
+            .unwrap();
+
+        assert!(
+            manifest_attempts.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+            "drain_node ack before 412 must bump cache_generation and trigger refetch"
+        );
+        let guard = state.session_lock().await;
+        let session = guard.as_ref().unwrap();
+        let current_rev: String = session
+            .connection
+            .query_row(
+                "SELECT current_revision_id FROM nodes WHERE id='n-existing'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(current_rev, "rev-ack");
+        server_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn not_modified_repair_reindexes_repaired_node_despite_unrelated_foreground_save() {
+        use sha2::{Digest, Sha256};
+
+        let repaired_body = "repairedBodySearchToken";
+        let repaired_hash = crate::config::to_hex(&Sha256::digest(repaired_body.as_bytes()));
+        let repair_reached = std::sync::Arc::new(tokio::sync::Notify::new());
+        let release_repair = std::sync::Arc::new(tokio::sync::Notify::new());
+        let reached = std::sync::Arc::clone(&repair_reached);
+        let release = std::sync::Arc::clone(&release_repair);
+
+        let (origin, server_task) = spawn_gated_http_mock(move |req| {
+            let reached = std::sync::Arc::clone(&reached);
+            let release = std::sync::Arc::clone(&release);
+            async move {
+                if req.contains("/sync/manifest") {
+                    (304, String::new(), String::new())
+                } else if req.contains("/revisions/r-old/content") {
+                    reached.notify_one();
+                    release.notified().await;
+                    (200, String::new(), repaired_body.to_string())
+                } else if req.starts_with("PUT /v1/workspaces/w1/files/other.md ") {
+                    (
+                        200,
+                        "ETag: \"r-other-2\"\r\n".to_string(),
+                        r#"{"id":"n-other","revisionId":"r-other-2","treeVersion":2,"contentType":"text/markdown"}"#.to_string(),
+                    )
+                } else {
+                    (404, String::new(), "{}".to_string())
+                }
+            }
+        })
+        .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let (state, epoch) = seed_state_session(&dir, &origin);
+        {
+            let guard = state.session_lock().await;
+            let session = guard.as_ref().unwrap();
+            session
+                .connection
+                .execute(
+                    "UPDATE workspaces SET manifest_etag='\"m1\"' WHERE id='w1'",
+                    [],
+                )
+                .unwrap();
+            // Seed missing revision row for n-existing (blob not in store) + unrelated n-other.
+            session
+                .connection
+                .execute(
+                    "INSERT INTO revisions (id, node_id, workspace_id, sha256, length, content_type, created_at, source)
+                     VALUES ('r-old', 'n-existing', 'w1', ?1, ?2, 'text/markdown', '1', 'server')",
+                    rusqlite::params![repaired_hash, repaired_body.len() as i64],
+                )
+                .unwrap();
+            session
+                .connection
+                .execute(
+                    "INSERT INTO nodes (id, server_id, workspace_id, parent_id, name, normalized_name,
+                         kind, tree_version, sort_order, current_revision_id, server_revision_id, local_state)
+                     VALUES ('n-other', 'n-other', 'w1', NULL, 'other.md', 'OTHER.MD', 1, 1, 1, 'r-other-1', 'r-other-1', 'synced')",
+                    [],
+                )
+                .unwrap();
+        }
+
+        let url = Url::parse(&origin).unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let sync_client = ApiClient::new(url.clone(), http.clone());
+        let fg_client = ApiClient::new(url.clone(), http.clone());
+        let creds: std::sync::Arc<dyn CredentialStore> =
+            std::sync::Arc::new(TestCredentials::default());
+        let auth = AuthManager::new(url, http, creds, "u1");
+        auth.store(&crate::auth::StoredToken {
+            access_token: "tok-1".into(),
+            refresh_token: "ref-1".into(),
+            expires_at: future_unix(3600),
+        })
+        .unwrap();
+
+        let policy = state.policy();
+        let s1 = std::sync::Arc::clone(&state);
+        let sync_task = tokio::spawn(async move {
+            engine::sync_workspace_with_state(
+                &s1,
+                epoch,
+                &sync_client,
+                "token",
+                "w1",
+                &policy,
+                &|_| {},
+            )
+            .await
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), repair_reached.notified())
+            .await
+            .expect("304 repair should be downloading missing blob");
+
+        // Unrelated foreground save bumps global cache_generation while 304 repair is in flight.
+        let mut headers = HashMap::from([
+            ("if-match".into(), "\"r-other-1\"".into()),
+            ("content-type".into(), "text/markdown".into()),
+        ]);
+        {
+            let mut guard = state.session_lock().await;
+            let session = guard.as_mut();
+            let payload = write_online_file(
+                &state,
+                &auth,
+                &fg_client,
+                session,
+                "/v1/workspaces/w1/files/other.md",
+                "w1",
+                &["other.md".to_string()],
+                &mut headers,
+                b"unrelated-save",
+            )
+            .await
+            .unwrap();
+            assert_eq!(payload.status, 200);
+        }
+
+        release_repair.notify_one();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), sync_task)
+            .await
+            .expect("304 repair sync timed out")
+            .unwrap()
+            .unwrap();
+
+        let hits = local_search_in_state(&state, "repairedBodySearchToken", 10)
+            .await
+            .unwrap();
+        assert!(
+            hits.iter().any(|h| h.node_id == "n-existing"),
+            "repaired blob must still be reindexed in FTS even when an unrelated node bumped cache_generation"
+        );
         server_task.abort();
     }
 }

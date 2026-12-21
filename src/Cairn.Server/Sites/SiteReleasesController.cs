@@ -18,8 +18,10 @@ namespace Cairn.Server.Sites;
 public sealed class SiteReleasesController(CairnDbContext db, SiteAccessService access,
     IImmutableBlobStore blobs, IConfiguration configuration, TimeProvider clock,
     IOptions<SiteUploadOptions> uploadOptions, SiteUploadBudget stagingBudget,
-    IStagingDiskSpaceProbe diskSpaceProbe) : ControllerBase
+    IStagingDiskSpaceProbe diskSpaceProbe, LocalIndexWakeupBus? wakeupBus = null,
+    SearchDocumentWriter? searchDocs = null) : ControllerBase
 {
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
     private Guid UserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
     [HttpGet]
@@ -86,13 +88,19 @@ public sealed class SiteReleasesController(CairnDbContext db, SiteAccessService 
             }
 
             var stagingDirectory = Path.Combine(blobRoot, ".upload-staging", Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(stagingDirectory);
+            Cairn.Server.Hosting.DataDirectory.CreatePrivate(Path.Combine(blobRoot, ".upload-staging"));
+            Cairn.Server.Hosting.DataDirectory.CreatePrivate(stagingDirectory);
             try
             {
                 var uploadPath = Path.Combine(stagingDirectory, "upload");
                 long totalInputBytes = 0;
-                await using (var upload = new FileStream(uploadPath, FileMode.CreateNew, FileAccess.Write,
-                    FileShare.None, 81920, FileOptions.Asynchronous))
+                var uploadOptions = new FileStreamOptions
+                {
+                    Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                    BufferSize = 81920, Options = FileOptions.Asynchronous
+                };
+                if (!OperatingSystem.IsWindows()) uploadOptions.UnixCreateMode = Cairn.Server.Hosting.DataDirectory.FileMode;
+                await using (var upload = new FileStream(uploadPath, uploadOptions))
                 {
                     var buffer = new byte[81920];
                     while (true)
@@ -142,6 +150,7 @@ public sealed class SiteReleasesController(CairnDbContext db, SiteAccessService 
                         stored.Add(record);
                     }
                     await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+                    await SiteLexicalIndexWorker.LockSiteAsync(db, siteId, cancellationToken);
                     var locked = await SitePublicLinkAccess.LockSiteAsync(db, siteId, cancellationToken);
                     if (locked is null)
                         return NotFound();
@@ -155,10 +164,13 @@ public sealed class SiteReleasesController(CairnDbContext db, SiteAccessService 
                         .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CurrentReleaseId, release.Id),
                             cancellationToken);
                     if (changed != 1) return StatusCode(412, new { error = "revision_conflict" });
+                    var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
                     await SiteIndexQueue.EnqueueAsync(db, siteId, release.Id, clock.GetUtcNow(),
-                        IndexChangePolicy.QuietPeriod(configuration), cancellationToken);
+                        quietPeriod, cancellationToken);
+                    await SearchDocs.UpsertSiteAsync(siteId, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                     committed = true;
+                    wakeupBus?.WakeIfImmediate(IndexWakeupLane.SiteFast, quietPeriod);
                     Response.Headers.ETag = Tag(release.Id);
                     return StatusCode(StatusCodes.Status201Created, new { release.Id, fileCount = stored.Count });
                 }
@@ -199,6 +211,7 @@ public sealed class SiteReleasesController(CairnDbContext db, SiteAccessService 
         if (!await db.SiteReleases.AnyAsync(item => item.Id == releaseId && item.SiteId == siteId,
             cancellationToken)) return NotFound();
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await SiteLexicalIndexWorker.LockSiteAsync(db, siteId, cancellationToken);
         var locked = await SitePublicLinkAccess.LockSiteAsync(db, siteId, cancellationToken);
         if (locked is null)
             return NotFound();
@@ -208,9 +221,12 @@ public sealed class SiteReleasesController(CairnDbContext db, SiteAccessService 
             .Where(item => item.Id == siteId && item.CurrentReleaseId == site.CurrentReleaseId)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.CurrentReleaseId, releaseId), cancellationToken);
         if (changed != 1) return StatusCode(412);
+        var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
         await SiteIndexQueue.EnqueueAsync(db, siteId, releaseId, clock.GetUtcNow(),
-            IndexChangePolicy.QuietPeriod(configuration), cancellationToken);
+            quietPeriod, cancellationToken);
+        await SearchDocs.UpsertSiteAsync(siteId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wakeupBus?.WakeIfImmediate(IndexWakeupLane.SiteFast, quietPeriod);
         Response.Headers.ETag = Tag(releaseId);
         return NoContent();
     }

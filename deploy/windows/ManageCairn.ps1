@@ -3,10 +3,31 @@ param(
     [ValidateSet('CheckService', 'InstallService', 'RemoveService', 'ServiceFirewall', 'TrayFirewall', 'RemoveTrayFirewall')]
     [string]$Mode,
     [string]$InstallDir,
-    [string]$DataDir
+    [string]$DataDir,
+    [switch]$Elevate
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Format-WinArg {
+    param([string]$Value)
+    if ($Value -eq '') { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $escaped = $Value -replace '(\\*)"', '$1$1\"'
+    $escaped = $escaped -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
+}
+
+if ($Elevate) {
+    $childArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath, '-Mode', $Mode)
+    if ($InstallDir) { $childArgs += @('-InstallDir', $InstallDir) }
+    if ($DataDir) { $childArgs += @('-DataDir', $DataDir) }
+    $quoted = ($childArgs | ForEach-Object { Format-WinArg $_ }) -join ' '
+    $shellExe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $proc = Start-Process -FilePath $shellExe -ArgumentList $quoted -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+    if ($null -eq $proc) { exit 1 }
+    exit $proc.ExitCode
+}
 $service = 'CairnServer'
 $account = 'NT SERVICE\CairnServer'
 $serviceDir = Join-Path $env:ProgramFiles 'Cairn\Server'

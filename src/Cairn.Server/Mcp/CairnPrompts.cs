@@ -80,8 +80,8 @@ public static class CairnPrompts
                         Text = CairnAccessPolicy.Heading + CairnAccessPolicy.Rules + "\n\n" + $"""
                             Review document `nodeId={nodeId}` in workspace `workspaceId={workspaceId}`:
                             1. Read the document and `revisionId` with `file_get` (and inspect existing threads via `discussion_list` if available).
-                            2. For document-wide feedback, call `discussion_create` with `anchorType="document"`.
-                            3. For passage feedback, count normalized preview characters in Unicode code points (NOT UTF-16 `.length`) matching `kb-nt-v1`, supply `[start, end)` plus `quote`, and provide constructive actionable feedback.
+                            2. For document-wide feedback, call `discussion_create` without `start`, `end`, or `exact`.
+                            3. For passage feedback, count normalized preview characters in Unicode code points (NOT UTF-16 `.length`) matching `kb-nt-v1`, supply `[start, end)` plus `exact`, and provide constructive actionable feedback.
                             """
                     }
                 }
@@ -109,7 +109,7 @@ public static class CairnPrompts
                             Target siteId: {(string.IsNullOrWhiteSpace(siteId) ? "(create a new site via `site_create` first)" : siteId)}
                             1. Read the target site's rules with `resource_agent_instructions_get(resourceKind="site", resourceId=<siteId>)`. Apply them after platform security, explicit user instructions and required destructive-action confirmation.
                             2. Inspect existing site state via `site_get` (`currentReleaseId` or confirm first release). Ensure all CSS/JS is self-contained and compatible with the sandbox CSP.
-                            3. Call `site_publish` using `mode="single_html"`, `createFirstRelease=true` (for new sites) or `ifMatch=<currentReleaseId>`, and verify the published site metadata.
+                            3. Call `site_publish` using `htmlContent` (or `files` / `zipBase64`), `createFirstRelease=true` (for new sites) or `ifMatch=<currentReleaseId>`, and verify the published site metadata.
                             """
                     }
                 }

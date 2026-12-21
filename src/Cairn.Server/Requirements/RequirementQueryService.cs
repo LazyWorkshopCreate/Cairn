@@ -17,7 +17,9 @@ public sealed record RequirementListOptions(
     string? Q = null,
     bool IncludeDescendants = true,
     int? Page = null,
-    int? PageSize = null);
+    int? PageSize = null,
+    string? Cursor = null,
+    int? Limit = null);
 
 public sealed record RequirementRollup(
     int TaskCount,
@@ -34,6 +36,7 @@ public sealed class RequirementQueryService(
     CairnDbContext db,
     ProjectAccessService access,
     TaskQueryService taskQueries,
+    TaskCursor cursors,
     ShanghaiBusinessClock clock,
     TaskReferenceResolver references,
     TaskAttachmentService attachments,
@@ -49,10 +52,21 @@ public sealed class RequirementQueryService(
             throw new TrackingException(400, "invalid_status", "status");
         if (options.Priority is not null && !RequirementValidation.IsValidPriority(options.Priority))
             throw new TrackingException(400, "validation_error", "priority");
+        var useCursor = options.Cursor is not null || options.Limit is not null;
+        if (useCursor && (options.Page is not null || options.PageSize is not null))
+            throw new TrackingException(400, "invalid_layout", options.Cursor is not null ? "cursor" : "limit");
         var page = options.Page ?? 1;
         var pageSize = options.PageSize ?? 20;
-        if (page < 1) throw new TrackingException(400, "validation_error", "page");
-        if (pageSize is < 1 or > 100) throw new TrackingException(400, "validation_error", "pageSize");
+        var limit = options.Limit ?? 20;
+        if (useCursor)
+        {
+            if (limit is < 1 or > 100) throw new TrackingException(400, "validation_error", "limit");
+        }
+        else
+        {
+            if (page < 1) throw new TrackingException(400, "validation_error", "page");
+            if (pageSize is < 1 or > 100) throw new TrackingException(400, "validation_error", "pageSize");
+        }
 
         var today = clock.Today;
         var origin = urls?.Origin ?? "";
@@ -107,13 +121,62 @@ public sealed class RequirementQueryService(
             query = query.Where(r => EF.Functions.ILike(r.Title, pattern, "\\"));
         }
 
-        var totalCount = await query.CountAsync(ct);
-        var rows = await query
+        var totalCount = 0;
+        string? nextCursor = null;
+        var hasMore = false;
+        var ordered = query
             .OrderByDescending(r => r.UpdatedAt)
-            .ThenBy(r => r.Id)
-            .Skip((page - 1) * pageSize)
-            .Take(pageSize)
-            .ToListAsync(ct);
+            .ThenBy(r => r.Id);
+        var rows = new List<(Guid Id, Guid ProjectId, string ProjectName, string Title, string Status,
+            string Priority, DateOnly? TargetDate, string TagsJson, DateTimeOffset CreatedAt,
+            DateTimeOffset UpdatedAt, DateTimeOffset? ClosedAt, long Version)>();
+
+        if (useCursor)
+        {
+            var cursorContext = TrackingWrite.IntentHash("requirements", actor, new
+            {
+                project,
+                options.IncludeDescendants,
+                status,
+                options.Priority,
+                options.OwnerId,
+                keyword
+            });
+            var decoded = cursors.Decode(options.Cursor, cursorContext);
+            var cursorQuery = query;
+            if (decoded is not null)
+            {
+                var at = decoded.RegisteredAt ?? throw new TrackingException(400, "invalid_cursor", "cursor");
+                cursorQuery = cursorQuery.Where(r => r.UpdatedAt < at || (r.UpdatedAt == at && r.Id.CompareTo(decoded.Id) > 0));
+            }
+            var pageRows = await cursorQuery
+                .OrderByDescending(r => r.UpdatedAt)
+                .ThenBy(r => r.Id)
+                .Take(limit + 1)
+                .ToListAsync(ct);
+            if (pageRows.Count > limit)
+            {
+                pageRows.RemoveAt(limit);
+                hasMore = true;
+                var last = pageRows[^1];
+                nextCursor = cursors.Encode(new TaskPagePosition(cursorContext, last.Id, RegisteredAt: last.UpdatedAt));
+            }
+            rows.AddRange(pageRows.Select(r => (r.Id, r.ProjectId, r.ProjectName, r.Title, r.Status,
+                r.Priority, r.TargetDate, r.TagsJson, r.CreatedAt, r.UpdatedAt, r.ClosedAt, r.Version)));
+        }
+        else
+        {
+            totalCount = await query.CountAsync(ct);
+            if (totalCount > 0)
+            {
+                var pageRows = await ordered
+                    .Skip((page - 1) * pageSize)
+                    .Take(pageSize)
+                    .ToListAsync(ct);
+                rows.AddRange(pageRows.Select(r => (r.Id, r.ProjectId, r.ProjectName, r.Title, r.Status,
+                    r.Priority, r.TargetDate, r.TagsJson, r.CreatedAt, r.UpdatedAt, r.ClosedAt, r.Version)));
+            }
+        }
 
         var reqIds = rows.Select(r => r.Id).ToArray();
         var ownersByRequirement = await LoadOwnersAsync(reqIds, ct);
@@ -163,6 +226,19 @@ public sealed class RequirementQueryService(
             };
         }).ToArray();
 
+        if (useCursor)
+        {
+            return new
+            {
+                items,
+                nextCursor,
+                hasMore,
+                limit,
+                ungroupedTaskCount,
+                canCreateRequirement
+            };
+        }
+
         return new
         {
             items,
@@ -209,10 +285,9 @@ public sealed class RequirementQueryService(
 
         var docRefs = await ProjectDocRefsAsync(refRows, actor, origin, ct);
         var attachmentViews = await attachments.ListRequirementAttachmentsAsync(projectId, requirementId, actor, ct);
+        // Reuse TaskQueryService inside the same RepeatableRead transaction so rollup and child tasks share one snapshot.
+        var childTasks = await taskQueries.ListForAuthorizedRequirementInTransactionAsync(projectId, requirementId, today, ct);
         await read.CommitAsync(ct);
-
-        // Reuse TaskQueryService to return enriched child tasks (status labels, tags, story points, attachment counts).
-        var childTasks = await taskQueries.ListForRequirementAsync(projectId, requirementId, actor, ct);
 
         return new
         {

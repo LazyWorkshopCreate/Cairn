@@ -20,27 +20,27 @@ public sealed class AnalyticsController(ProjectAnalyticsQueryService query, Anal
     [HttpGet("templates"), EnableRateLimiting("task-read")]
     public async Task<IActionResult> Templates(string scope, CancellationToken ct) => Ok(await query.TemplatesAsync(scope, Actor.ActorId, ct));
 
-    [HttpGet("templates/reports/{templateKey}/run")]
+    [HttpGet("templates/reports/{templateKey}/run"), EnableRateLimiting("analytics")]
     public async Task<IActionResult> RunReportTemplate(string scope, string templateKey, CancellationToken ct)
         => Ok(await query.RunReportTemplateAsync(scope, Actor.ActorId, templateKey, ct));
 
-    [HttpGet("templates/dashboards/{templateKey}/run")]
+    [HttpGet("templates/dashboards/{templateKey}/run"), EnableRateLimiting("analytics")]
     public async Task<IActionResult> RunDashboardTemplate(string scope, string templateKey, CancellationToken ct)
         => Ok(await query.RunDashboardTemplateAsync(scope, Actor.ActorId, templateKey, ct));
 
-    [HttpPost("reports/preview"), Consumes("application/json"), ReadOnlyAnalyticsEndpointMetadata]
+    [HttpPost("reports/preview"), Consumes("application/json"), ReadOnlyAnalyticsEndpointMetadata, EnableRateLimiting("analytics")]
     public async Task<IActionResult> Preview(string scope, PreviewRequest input, CancellationToken ct)
         => Ok(await query.PreviewAsync(scope, Actor.ActorId, input.Spec, ct));
 
-    [HttpPost("reports/drilldown"), Consumes("application/json"), ReadOnlyAnalyticsEndpointMetadata]
+    [HttpPost("reports/drilldown"), Consumes("application/json"), ReadOnlyAnalyticsEndpointMetadata, EnableRateLimiting("analytics")]
     public async Task<IActionResult> Drilldown(string scope, AnalyticsDrillRequest input, CancellationToken ct)
         => Ok(await query.DrillAsync(scope, Actor.ActorId, input, ct));
 
-    [HttpGet("reports/{id:guid}/run")]
+    [HttpGet("reports/{id:guid}/run"), EnableRateLimiting("analytics")]
     public async Task<IActionResult> RunReport(string scope, Guid id, CancellationToken ct)
         => Ok(await query.RunReportAsync(scope, Actor.ActorId, id, ct));
 
-    [HttpGet("dashboards/{id:guid}/run")]
+    [HttpGet("dashboards/{id:guid}/run"), EnableRateLimiting("analytics")]
     public async Task<IActionResult> RunDashboard(string scope, Guid id, CancellationToken ct)
         => Ok(await query.RunDashboardAsync(scope, Actor.ActorId, id, ct));
 

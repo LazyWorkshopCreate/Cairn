@@ -427,7 +427,7 @@ function kindBadge(kind: 'document' | 'git' | 'release'): string {
   padding: 1px 7px;
   border-radius: 5px;
   background: #f3f4f6;
-  color: var(--muted);
+  color: var(--ink-2);
   font-size: 11px;
   font-weight: 550;
   white-space: nowrap;

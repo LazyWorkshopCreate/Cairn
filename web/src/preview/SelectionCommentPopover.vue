@@ -157,8 +157,8 @@ function onComposeKeydown(event: KeyboardEvent): void {
   background: rgba(255, 255, 255, 0.1);
 }
 .selection-pill-btn:focus-visible {
-  outline: 2px solid #55ada5;
-  outline-offset: 1px;
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
 }
 .selection-pill-btn svg {
   width: 14px;
@@ -211,8 +211,8 @@ function onComposeKeydown(event: KeyboardEvent): void {
   color: #8b96a4;
 }
 .selection-bubble-input:focus {
-  outline: 2px solid #4987f5;
-  outline-offset: 1px;
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
 }
 .selection-bubble-error {
   margin: 0;
@@ -242,14 +242,14 @@ function onComposeKeydown(event: KeyboardEvent): void {
   border: 0;
   border-radius: 999px;
   padding: 6px 14px;
-  background: #2563eb;
+  background: var(--accent, #0b6b5f);
   color: #ffffff;
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
 }
 .selection-bubble-submit:hover:not(:disabled) {
-  background: #1d4ed8;
+  background: var(--accent-hover, #07554b);
 }
 .selection-bubble-submit:disabled,
 .selection-bubble-cancel:disabled {

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+  <title>Cairn 工作台 · 交互设计稿</title>
+  <link rel="icon" href="../assets/favicon.svg">
+  <link rel="stylesheet" href="../tokens.css">
+  <link rel="stylesheet" href="shell.css">
+  <link rel="stylesheet" href="reader.css">
+  <link rel="stylesheet" href="tasks.css">
+  <link rel="stylesheet" href="management.css">
+  <link rel="stylesheet" href="review.css">
+</head>
+<body class="cairn-spec">
+  <div id="studio" hidden></div>
+  <div id="viewport">
+    <div id="workspace"></div>
+    <noscript>请启用浏览器的 JavaScript 以查看交互设计稿。所有数据仅供示例。</noscript>
+  </div>
+  <dialog id="layer" aria-labelledby="layerTitle"></dialog>
+  <dialog id="popover" aria-label="操作菜单"></dialog>
+  <div id="feedback" role="status" aria-live="polite" aria-atomic="true"></div>
+  <script src="icons.js"></script>
+  <script src="samples.js"></script>
+  <script src="shell.js"></script>
+  <script src="reader.js"></script>
+  <script src="tasks.js"></script>
+  <script src="management.js"></script>
+  <script src="review.js"></script>
+  <script src="start.js"></script>
+</body>
+</html>

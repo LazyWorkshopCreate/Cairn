@@ -80,6 +80,8 @@ public sealed partial class CairnDbContext
         req.HasOne<LocalOwner>().WithMany().HasForeignKey(x => x.ClosedBy).OnDelete(DeleteBehavior.Restrict);
         req.HasIndex(x => new { x.ProjectId, x.Status, x.UpdatedAt, x.Id }, "ix_requirements_project_status_updated")
             .IsDescending(false, false, true, false);
+        req.HasIndex(x => new { x.UpdatedAt, x.Id }, "ix_requirements_updated_id")
+            .IsDescending(true, false);
 
         var owner = model.Entity<RequirementOwner>();
         owner.ToTable("requirement_owners");
@@ -172,6 +174,10 @@ public sealed partial class CairnDbContext
         task.Property(x => x.CancelReasonFormat).HasMaxLength(16);
         task.Property(x => x.EstimatedPoints).HasColumnType("numeric(8,1)");
         task.Property(x => x.SpentPoints).HasColumnType("numeric(10,1)").HasDefaultValue(0m);
+        task.Property(x => x.ScheduleStart)
+            .HasComputedColumnSql("""COALESCE("PlannedStartDate", "DueDate")""", stored: true);
+        task.Property(x => x.ScheduleEnd)
+            .HasComputedColumnSql("""COALESCE("DueDate", "PlannedStartDate")""", stored: true);
         task.Property(x => x.Version).IsConcurrencyToken();
         task.HasOne<Project>().WithMany().HasForeignKey(x => x.ProjectId).OnDelete(DeleteBehavior.Restrict);
         task.HasOne<LocalOwner>().WithMany().HasForeignKey(x => x.AssigneeId).OnDelete(DeleteBehavior.Restrict);
@@ -195,6 +201,15 @@ public sealed partial class CairnDbContext
             .HasFilter("\"RequirementId\" IS NOT NULL");
         task.HasIndex(x => x.RequirementId, "ix_tasks_requirement")
             .HasFilter("\"RequirementId\" IS NOT NULL");
+        task.HasIndex(x => new { x.ProjectId, x.UpdatedAt, x.Id }, "ix_tasks_project_updated")
+            .IsDescending(false, true, false);
+        task.HasIndex(x => new { x.UpdatedAt, x.Id }, "ix_tasks_updated_id")
+            .IsDescending(true, false);
+        task.HasIndex(x => new { x.ProjectId, x.StatusCategory, x.DueDate, x.Id }, "ix_tasks_project_status_cat_due");
+        task.HasIndex(x => new { x.ProjectId, x.StatusCategory, x.DueDate, x.Id }, "ix_tasks_project_ungrouped")
+            .HasFilter("\"RequirementId\" IS NULL");
+        task.HasIndex(x => new { x.ProjectId, x.ScheduleEnd, x.ScheduleStart, x.Id }, "ix_tasks_schedule_span")
+            .HasFilter(open);
 
         var history = model.Entity<ProjectTaskEvent>();
         history.ToTable("project_task_events", table =>
@@ -348,6 +363,7 @@ public sealed partial class CairnDbContext
             .IsDescending(false, false, true, true);
         entry.HasIndex(x => new { x.ReleaseId, x.EnvironmentKey, x.Seq }).IsDescending(false, false, true);
         entry.HasIndex(x => new { x.ProjectId, x.OccurredAt }).HasFilter("\"Kind\" = 'result'");
+        entry.HasIndex(x => new { x.ReleaseId, x.RootSeq, x.Kind }, "ix_release_entries_root_seq");
 
         var receipt = model.Entity<SoftwareReleaseCommandReceipt>();
         receipt.ToTable("software_release_command_receipts");

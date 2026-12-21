@@ -5,7 +5,7 @@ using Microsoft.Net.Http.Headers;
 
 namespace Cairn.Server.Audit;
 
-public sealed class SameOriginReadOnlyJsonFilter(CanonicalUrlBuilder canonicalUrls) : IAuthorizationFilter
+public sealed class SameOriginReadOnlyJsonFilter(CanonicalUrlBuilder canonicalUrls, CanonicalOriginResolver origins) : IAuthorizationFilter
 {
     public void OnAuthorization(AuthorizationFilterContext context)
     {
@@ -20,7 +20,7 @@ public sealed class SameOriginReadOnlyJsonFilter(CanonicalUrlBuilder canonicalUr
             return;
 
         var headers = http.Request.Headers;
-        var origin = canonicalUrls.Origin;
+        var origin = origins.ForRequest(http.Request) ?? canonicalUrls.Origin;
         if (headers.Origin.Count != 1 || !string.Equals(headers.Origin[0], origin, StringComparison.Ordinal)
             || (headers.TryGetValue("Sec-Fetch-Site", out var site)
                 && (site.Count != 1 || !string.Equals(site[0], "same-origin", StringComparison.Ordinal))))

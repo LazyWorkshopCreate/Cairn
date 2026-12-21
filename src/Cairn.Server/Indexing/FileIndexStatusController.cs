@@ -30,12 +30,16 @@ public sealed class FileIndexStatusController(CairnDbContext db, WorkspaceAccess
             || node.CurrentRevisionId is null) return NotFound();
         var projection = await db.FileSearchProjections.AsNoTracking().SingleOrDefaultAsync(x =>
             x.FileNodeId == node.Id && x.TargetRevisionId == node.CurrentRevisionId, cancellationToken);
-        var indexed = projection?.IndexedRevisionId == node.CurrentRevisionId;
+        var lexicalIndexed = projection?.LexicalState == LexicalIndexState.Complete
+            && projection.LexicalRevisionId == node.CurrentRevisionId;
+        var indexed = lexicalIndexed;
         var currentPolicy = projection?.PolicyVersion == DeepSeekSummaryClient.PolicyVersion;
-        var scanned = currentPolicy && projection?.SecurityScannedAt is not null;
+        var currentLexicalPolicy = lexicalIndexed
+            && projection!.LexicalPolicyVersion == DeepSeekSummaryClient.PolicyVersion;
+        var scanned = currentLexicalPolicy && projection!.SecurityScannedAt is not null;
         var highRisk = projection?.SecurityRiskLevel == ContentSecurityScanner.RiskHigh;
         var generated = projection.HasSafeMetadata(node.CurrentRevisionId.Value);
-        var currentError = currentPolicy ? projection?.LastErrorCode : null;
+        var currentError = currentPolicy ? projection?.LastErrorCode : projection?.EnrichmentErrorCode ?? projection?.LexicalErrorCode;
         Response.Headers.CacheControl = "no-store";
         return Ok(new
         {

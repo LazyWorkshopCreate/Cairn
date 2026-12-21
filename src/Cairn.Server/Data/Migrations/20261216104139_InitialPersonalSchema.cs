@@ -3127,12 +3127,41 @@ namespace Cairn.Server.Data.Migrations
                 ALTER TABLE analytics_dashboard_cards ADD CONSTRAINT ux_analytics_dashboard_cards_position
                 UNIQUE ("DashboardId", "Position") DEFERRABLE INITIALLY DEFERRED;
                 """);
+            migrationBuilder.Sql(EnsureTaskConstraints);
         }
+
+        // RC1 recorded this migration before the three project-scoped constraints were added.
+        // Reuse the same transactional SQL on upgrade, without rewriting user data.
+        internal const string EnsureTaskConstraints = """
+            DO $upgrade$
+            BEGIN
+                PERFORM pg_advisory_xact_lock(hashtextextended('cairn:rc1:task-constraints', 0));
+                IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'project_tasks'::regclass
+                               AND conname = 'fk_project_tasks_requirement' AND contype = 'f' AND convalidated) THEN
+                    ALTER TABLE project_tasks ADD CONSTRAINT fk_project_tasks_requirement
+                        FOREIGN KEY ("ProjectId", "RequirementId") REFERENCES project_requirements ("ProjectId", "Id") MATCH SIMPLE ON DELETE RESTRICT;
+                END IF;
+                IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'task_attachments'::regclass
+                               AND conname = 'fk_task_attachments_task' AND contype = 'f' AND convalidated) THEN
+                    ALTER TABLE task_attachments ADD CONSTRAINT fk_task_attachments_task
+                        FOREIGN KEY ("ProjectId", "TaskId") REFERENCES project_tasks ("ProjectId", "Id") MATCH SIMPLE ON DELETE RESTRICT;
+                END IF;
+                IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'task_attachments'::regclass
+                               AND conname = 'fk_task_attachments_requirement' AND contype = 'f' AND convalidated) THEN
+                    ALTER TABLE task_attachments ADD CONSTRAINT fk_task_attachments_requirement
+                        FOREIGN KEY ("ProjectId", "RequirementId") REFERENCES project_requirements ("ProjectId", "Id") MATCH SIMPLE ON DELETE RESTRICT;
+                END IF;
+            END
+            $upgrade$;
+            """;
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.Sql("""
+                ALTER TABLE task_attachments DROP CONSTRAINT IF EXISTS fk_task_attachments_requirement;
+                ALTER TABLE task_attachments DROP CONSTRAINT IF EXISTS fk_task_attachments_task;
+                ALTER TABLE project_tasks DROP CONSTRAINT IF EXISTS fk_project_tasks_requirement;
                 DROP FUNCTION public.task_date_trunc_shanghai(text, timestamptz);
                 DROP FUNCTION public.task_date_trunc_date(text, date);
                 """);

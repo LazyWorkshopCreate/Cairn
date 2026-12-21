@@ -139,7 +139,7 @@ public sealed record SiteCspPolicy(
                $"object-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors {frameSrc}";
     }
 
-    public static string BuildLegacyApexHeader(string siteRoot) => BuildLegacyApexHeader(siteRoot, "none");
+    public static string BuildLegacyApexHeader(string siteRoot) => BuildLegacyApexHeader(siteRoot, "'none'");
 
     internal static string BuildLegacyApexHeader(string siteRoot, string frameAncestor) =>
         "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; " +

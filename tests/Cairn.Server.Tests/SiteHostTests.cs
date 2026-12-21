@@ -33,7 +33,16 @@ public sealed class SiteHostTests(SharedPostgresFixture postgres)
             using var redeemed = await visitor.GetAsync(visit.GetProperty("url").GetString(), ct);
             Assert.Equal(HttpStatusCode.SeeOther, redeemed.StatusCode);
             Assert.Equal($"/s/{site}/", redeemed.Headers.Location!.OriginalString);
-            Assert.Contains("Fallback content", await visitor.GetStringAsync(redeemed.Headers.Location, ct));
+            var siteCookieHeader = redeemed.Headers.GetValues("Set-Cookie").Single();
+            Assert.Contains("samesite=none", siteCookieHeader, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("secure", siteCookieHeader, StringComparison.OrdinalIgnoreCase);
+            using (var siteReq = new HttpRequestMessage(HttpMethod.Get, redeemed.Headers.Location))
+            {
+                siteReq.Headers.Add("Cookie", siteCookieHeader.Split(';', 2)[0]);
+                using var siteResp = await visitor.SendAsync(siteReq, ct);
+                Assert.Equal(HttpStatusCode.OK, siteResp.StatusCode);
+                Assert.Contains("Fallback content", await siteResp.Content.ReadAsStringAsync(ct));
+            }
 
             await live.JsonAsync(HttpMethod.Put, $"{route}/visibility", HttpStatusCode.NoContent, new { isPublic = true });
             using var direct = await live.Client.GetAsync($"/s/{site}/", ct);
@@ -45,7 +54,16 @@ public sealed class SiteHostTests(SharedPostgresFixture postgres)
             using var shortLink = await live.Client.GetAsync(link.GetProperty("url").GetString(), ct);
             Assert.Equal(HttpStatusCode.SeeOther, shortLink.StatusCode);
             Assert.Equal($"/s/{site}/", shortLink.Headers.Location!.OriginalString);
-            Assert.Contains("Fallback content", await live.Client.GetStringAsync(shortLink.Headers.Location, ct));
+            var publicCookieHeader = shortLink.Headers.GetValues("Set-Cookie").Single();
+            Assert.Contains("samesite=none", publicCookieHeader, StringComparison.OrdinalIgnoreCase);
+            Assert.Contains("secure", publicCookieHeader, StringComparison.OrdinalIgnoreCase);
+            using (var shortReq = new HttpRequestMessage(HttpMethod.Get, shortLink.Headers.Location))
+            {
+                shortReq.Headers.Add("Cookie", publicCookieHeader.Split(';', 2)[0]);
+                using var shortResp = await live.Client.SendAsync(shortReq, ct);
+                Assert.Equal(HttpStatusCode.OK, shortResp.StatusCode);
+                Assert.Contains("Fallback content", await shortResp.Content.ReadAsStringAsync(ct));
+            }
         }
         finally { directory.Delete(recursive: true); }
     }
@@ -201,10 +219,17 @@ public sealed class SiteHostTests(SharedPostgresFixture postgres)
             Assert.Equal(HttpStatusCode.OK, page.StatusCode);
             Assert.Contains("Journal release", await page.Content.ReadAsStringAsync(ct));
             Assert.Contains("'wasm-unsafe-eval'", page.Headers.GetValues("Content-Security-Policy").Single());
-            foreach (var path in new[] { "/v1/workspaces", "/mcp", "/pair-web", "/connect/token" })
+            foreach (var path in new[] { "/v1/workspaces", "/mcp", "/pair-web", "/welcome", "/login", "/connect/token" })
             {
                 using var request = IsolatedRequest(path);
                 request.Headers.Authorization = new("Bearer", token);
+                using var response = await live.Client.SendAsync(request, ct);
+                Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            }
+            foreach (var path in new[] { "/welcome", "/login" })
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, path);
+                request.Headers.Host = "sites.example.test";
                 using var response = await live.Client.SendAsync(request, ct);
                 Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
             }

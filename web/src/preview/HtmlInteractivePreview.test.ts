@@ -29,7 +29,8 @@ describe('HTML interactive preview Scheme 1 (S02)', () => {
 
   function mountComponent(renderFn: () => ReturnType<typeof h>): HTMLElement {
     const host = document.createElement('div')
-    document.body.append(host)
+    // Keep the host detached so happy-dom cannot navigate or synthesize iframe errors.
+    // The delivery tests dispatch load/error explicitly.
     const app = createApp({ render: renderFn })
     app.mount(host)
     cleanups.push(() => {

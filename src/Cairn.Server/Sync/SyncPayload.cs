@@ -13,6 +13,8 @@ internal static class SyncPayload
 {
     private static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web);
 
+    public static string SerializeJson(object payload) => JsonSerializer.Serialize(payload, Options);
+
     public static (string Json, string ETag) Serialize(object payload)
     {
         var json = JsonSerializer.Serialize(payload, Options);

@@ -13,6 +13,16 @@ home=$(/usr/bin/dscl . -read "/Users/$user" NFSHomeDirectory | /usr/bin/sed 's/^
 agent="$home/Library/LaunchAgents/io.cairn.server.plist"
 template="/Library/Application Support/Cairn/Server/io.cairn.server.plist.template"
 /bin/launchctl bootout "gui/$uid/io.cairn.server" 2>/dev/null || true
+for _ in $(seq 1 95); do
+    if ! /bin/launchctl print "gui/$uid/io.cairn.server" >/dev/null 2>&1; then
+        break
+    fi
+    sleep 1
+done
+if /bin/launchctl print "gui/$uid/io.cairn.server" >/dev/null 2>&1; then
+    echo "Timed out waiting for previous io.cairn.server job to unload." >&2
+    exit 1
+fi
 /usr/bin/sudo -u "#$uid" /bin/mkdir -p "$home/Library/LaunchAgents"
 /usr/bin/sudo -u "#$uid" /bin/cp "$template" "$agent"
 /bin/launchctl bootstrap "gui/$uid" "$agent"

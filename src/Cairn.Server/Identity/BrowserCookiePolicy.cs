@@ -13,6 +13,12 @@ internal sealed class BrowserCookiePolicy(IConfiguration configuration, Canonica
     internal static bool Secure(HttpRequest request) =>
         request.HttpContext.RequestServices.GetRequiredService<BrowserCookiePolicy>().IsSecure(request);
 
+    internal static bool CanUseOpaqueSubresourceCookie(HttpRequest request)
+    {
+        var transport = request.HttpContext.Features.Get<RequestTransport>();
+        return request.IsHttps || transport is { IsDirectLoopback: true } || Secure(request);
+    }
+
     internal bool IsSecure(HttpRequest request)
     {
         var transport = request.HttpContext.Features.Get<RequestTransport>();

@@ -93,10 +93,12 @@ public sealed class SiteVisitController(CairnDbContext db, SiteAccessService acc
         });
         await db.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        var opaque = !subdomain && BrowserCookiePolicy.CanUseOpaqueSubresourceCookie(Request);
         Response.Cookies.Append(SiteBrowserAccess.CookieName(siteId), sessionToken, new CookieOptions
         {
-            HttpOnly = true, Secure = BrowserCookiePolicy.Secure(Request),
-            SameSite = SameSiteMode.Lax,
+            HttpOnly = true,
+            Secure = subdomain ? BrowserCookiePolicy.Secure(Request) : opaque,
+            SameSite = opaque ? SameSiteMode.None : SameSiteMode.Lax,
             Path = subdomain ? "/" : $"/s/{siteId:D}/",
             Expires = now.AddHours(8)
         });

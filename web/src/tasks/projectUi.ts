@@ -1,7 +1,9 @@
 import { FormFieldError } from '../shared/formValidation'
-import { ref } from 'vue'
+import { ref, type InjectionKey, type Ref } from 'vue'
 import { api, ApiError } from '../api'
 import { commandKeys, taskError, type Choice } from './tasksApi'
+export const projectActionTarget: InjectionKey<Ref<HTMLElement | undefined>> = Symbol('projectActionTarget')
+
 export interface ProjectResource {id:string|null;name:string|null;accessible:boolean;webUrl?:string}
 export interface ProjectNode extends Choice {
   parentId: string | null

@@ -18,7 +18,7 @@ namespace Cairn.Server.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "pg_trgm");
@@ -862,7 +862,7 @@ namespace Cairn.Server.Data.Migrations
 
                     b.ToTable("log_archive_run_states", null, t =>
                         {
-                            t.HasCheckConstraint("ck_log_archive_run_state_state", "\"State\" IN ('running', 'completed', 'failed')");
+                            t.HasCheckConstraint("ck_log_archive_run_state_state", "\"State\" IN ('running', 'completed', 'partial', 'failed')");
 
                             t.HasCheckConstraint("ck_log_archive_run_state_stream", "\"Stream\" IN ('audit_events', 'index_runs', 'diagnostic_logs', 'model_call_attempts')");
                         });
@@ -1301,6 +1301,10 @@ namespace Cairn.Server.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("FileNodeId", "AnchorCheckedRevisionId")
+                        .HasDatabaseName("ix_discussion_threads_anchor_check")
+                        .HasFilter("\"DeletedAt\" IS NULL");
 
                     b.HasIndex("FileNodeId", "ClientThreadId")
                         .IsUnique()
@@ -1839,6 +1843,9 @@ namespace Cairn.Server.Data.Migrations
                         .HasColumnType("tsvector")
                         .HasComputedColumnSql("to_tsvector('simple', coalesce(\"HeadingPath\", '') || ' ' || coalesce(\"ContentText\", ''))", true);
 
+                    b.Property<NpgsqlTsVector>("TokenizedVector")
+                        .HasColumnType("tsvector");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1863,6 +1870,11 @@ namespace Cairn.Server.Data.Migrations
 
                     NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("SearchVector"), "gin");
 
+                    b.HasIndex("TokenizedVector")
+                        .HasDatabaseName("ix_file_search_chunks_tokenized_gin");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("TokenizedVector"), "gin");
+
                     b.HasIndex("FileNodeId", "RevisionId", "ChunkIndex")
                         .IsUnique();
 
@@ -1882,9 +1894,36 @@ namespace Cairn.Server.Data.Migrations
                     b.Property<int>("Attempts")
                         .HasColumnType("integer");
 
+                    b.Property<int>("EnrichmentAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<string>("EnrichmentErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid?>("EnrichmentLeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("EnrichmentLeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("EnrichmentNextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<short>("EnrichmentState")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)0);
+
                     b.Property<string>("ExtractedText")
                         .HasMaxLength(20000)
                         .HasColumnType("character varying(20000)");
+
+                    b.Property<string>("FullContentHash")
+                        .HasColumnType("char(64)")
+                        .IsFixedLength();
 
                     b.Property<Guid?>("GeneratedRevisionId")
                         .HasColumnType("uuid");
@@ -1902,9 +1941,44 @@ namespace Cairn.Server.Data.Migrations
                     b.Property<DateTimeOffset?>("LeaseUntil")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("LexicalAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<string>("LexicalErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid?>("LexicalLeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("LexicalLeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LexicalNextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LexicalPolicyVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("LexicalRevisionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<short>("LexicalState")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)0);
+
                     b.Property<string>("Model")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<bool>("NeedsBackfill")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.Property<DateTimeOffset>("NextAttemptAt")
                         .HasColumnType("timestamp with time zone");
@@ -1966,6 +2040,30 @@ namespace Cairn.Server.Data.Migrations
 
                     NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("Summary"), "gin");
                     NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex("Summary"), new[] { "gin_trgm_ops" });
+
+                    b.HasIndex("UpdatedAt")
+                        .HasDatabaseName("ix_file_proj_backfill_queue")
+                        .HasFilter("\"NeedsBackfill\" = true");
+
+                    b.HasIndex("EnrichmentNextAttemptAt", "UpdatedAt")
+                        .HasDatabaseName("ix_file_proj_enrichment_pending")
+                        .HasFilter("\"EnrichmentState\" IN (0, 1)");
+
+                    b.HasIndex("LexicalNextAttemptAt", "UpdatedAt")
+                        .HasDatabaseName("ix_file_proj_lexical_pending")
+                        .HasFilter("\"LexicalState\" IN (0, 1)");
+
+                    b.HasIndex("LexicalPolicyVersion", "NextAttemptAt")
+                        .HasDatabaseName("ix_file_proj_lexical_policy_outdated")
+                        .HasFilter("\"LexicalState\" = 2 AND \"LexicalErrorCode\" IS NULL");
+
+                    b.HasIndex("NextAttemptAt", "UpdatedAt")
+                        .HasDatabaseName("ix_file_proj_pending_lease")
+                        .HasFilter("\"State\" IN (0, 1)");
+
+                    b.HasIndex("PolicyVersion", "NextAttemptAt")
+                        .HasDatabaseName("ix_file_proj_policy_outdated")
+                        .HasFilter("\"State\" = 2");
 
                     b.HasIndex("State", "NextAttemptAt");
 
@@ -2047,6 +2145,10 @@ namespace Cairn.Server.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ResourceType", "StartedAt")
+                        .HasDatabaseName("ix_index_runs_running_started")
+                        .HasFilter("\"Outcome\" = 0");
+
                     b.HasIndex("SecurityRiskLevel", "StartedAt");
 
                     b.HasIndex("StartedAt", "Id");
@@ -2054,6 +2156,162 @@ namespace Cairn.Server.Data.Migrations
                     b.HasIndex("ResourceType", "ResourceId", "Outcome");
 
                     b.ToTable("index_runs", (string)null);
+                });
+
+            modelBuilder.Entity("Cairn.Server.Indexing.SearchDocument", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CanonicalPath")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<Guid>("ContainerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("LexicalRevisionId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ResourceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ResourceType")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<NpgsqlTsVector>("SearchVector")
+                        .IsRequired()
+                        .HasColumnType("tsvector");
+
+                    b.Property<string>("SecurityRiskLevel")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("none");
+
+                    b.Property<string>("SnippetSource")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)")
+                        .HasDefaultValue("");
+
+                    b.Property<string>("Status")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.PrimitiveCollection<string[]>("Tags")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text[]")
+                        .HasDefaultValueSql("'{}'::text[]");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SearchVector")
+                        .HasDatabaseName("ix_search_docs_vector_gin");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("SearchVector"), "gin");
+
+                    b.HasIndex("Tags")
+                        .HasDatabaseName("ix_search_docs_tags_gin");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("Tags"), "gin");
+
+                    b.HasIndex("ResourceType", "ResourceId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_search_docs_resource");
+
+                    b.HasIndex("ResourceType", "ContainerId", "UpdatedAt")
+                        .IsDescending(false, false, true)
+                        .HasDatabaseName("ix_search_docs_container_type_updated");
+
+                    b.ToTable("search_documents", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_search_docs_resource_type", " \"ResourceType\" IN ('workspace', 'project', 'requirement', 'task', 'document', 'asset', 'site') ");
+
+                            t.HasCheckConstraint("ck_search_docs_security_risk", " \"SecurityRiskLevel\" IN ('none', 'high') ");
+                        });
+                });
+
+            modelBuilder.Entity("Cairn.Server.Indexing.SiteSearchChunk", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ByteLength")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ChunkIndex")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ContentSha256")
+                        .IsRequired()
+                        .HasColumnType("char(64)")
+                        .IsFixedLength();
+
+                    b.Property<string>("ContentText")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("HeadingPath")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasDefaultValue("");
+
+                    b.Property<string>("PagePath")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("ReleaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<NpgsqlTsVector>("SearchVector")
+                        .IsRequired()
+                        .HasColumnType("tsvector");
+
+                    b.Property<Guid>("SiteId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReleaseId");
+
+                    b.HasIndex("SearchVector")
+                        .HasDatabaseName("ix_site_search_chunks_vector_gin");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("SearchVector"), "gin");
+
+                    b.HasIndex("SiteId", "ReleaseId")
+                        .HasDatabaseName("ix_site_search_chunks_site_release");
+
+                    b.HasIndex("SiteId", "ReleaseId", "PagePath", "ChunkIndex")
+                        .IsUnique()
+                        .HasDatabaseName("ux_site_search_chunks_page_idx");
+
+                    b.ToTable("site_search_chunks", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_site_search_chunks_chunk_index", " \"ChunkIndex\" >= 0 AND \"ByteLength\" >= 0 ");
+                        });
                 });
 
             modelBuilder.Entity("Cairn.Server.Indexing.SiteSearchProjection", b =>
@@ -2064,9 +2322,36 @@ namespace Cairn.Server.Data.Migrations
                     b.Property<int>("Attempts")
                         .HasColumnType("integer");
 
+                    b.Property<int>("EnrichmentAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<string>("EnrichmentErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid?>("EnrichmentLeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("EnrichmentLeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("EnrichmentNextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<short>("EnrichmentState")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)0);
+
                     b.Property<string>("ExtractedText")
                         .HasMaxLength(20000)
                         .HasColumnType("character varying(20000)");
+
+                    b.Property<string>("FullContentHash")
+                        .HasColumnType("char(64)")
+                        .IsFixedLength();
 
                     b.Property<Guid?>("GeneratedReleaseId")
                         .HasColumnType("uuid");
@@ -2084,9 +2369,44 @@ namespace Cairn.Server.Data.Migrations
                     b.Property<DateTimeOffset?>("LeaseUntil")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("LexicalAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0);
+
+                    b.Property<string>("LexicalErrorCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<Guid?>("LexicalLeaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("LexicalLeaseUntil")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("LexicalNextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LexicalPolicyVersion")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("LexicalReleaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<short>("LexicalState")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)0);
+
                     b.Property<string>("Model")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)");
+
+                    b.Property<bool>("NeedsBackfill")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false);
 
                     b.Property<DateTimeOffset>("NextAttemptAt")
                         .HasColumnType("timestamp with time zone");
@@ -2148,6 +2468,30 @@ namespace Cairn.Server.Data.Migrations
 
                     NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("Summary"), "gin");
                     NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex("Summary"), new[] { "gin_trgm_ops" });
+
+                    b.HasIndex("UpdatedAt")
+                        .HasDatabaseName("ix_site_proj_backfill_queue")
+                        .HasFilter("\"NeedsBackfill\" = true");
+
+                    b.HasIndex("EnrichmentNextAttemptAt", "UpdatedAt")
+                        .HasDatabaseName("ix_site_proj_enrichment_pending")
+                        .HasFilter("\"EnrichmentState\" IN (0, 1)");
+
+                    b.HasIndex("LexicalNextAttemptAt", "UpdatedAt")
+                        .HasDatabaseName("ix_site_proj_lexical_pending")
+                        .HasFilter("\"LexicalState\" IN (0, 1)");
+
+                    b.HasIndex("LexicalPolicyVersion", "NextAttemptAt")
+                        .HasDatabaseName("ix_site_proj_lexical_policy_outdated")
+                        .HasFilter("\"LexicalState\" = 2 AND \"LexicalErrorCode\" IS NULL");
+
+                    b.HasIndex("NextAttemptAt", "UpdatedAt")
+                        .HasDatabaseName("ix_site_proj_pending_lease")
+                        .HasFilter("\"State\" IN (0, 1)");
+
+                    b.HasIndex("PolicyVersion", "NextAttemptAt")
+                        .HasDatabaseName("ix_site_proj_policy_outdated")
+                        .HasFilter("\"State\" = 2");
 
                     b.HasIndex("State", "NextAttemptAt");
 
@@ -2518,6 +2862,8 @@ namespace Cairn.Server.Data.Migrations
 
                     b.HasIndex("ReleaseId", "EnvironmentKey", "OccurredAt", "RootSeq")
                         .IsDescending(false, false, true, true);
+
+                    b.HasIndex(new[] { "ReleaseId", "RootSeq", "Kind" }, "ix_release_entries_root_seq");
 
                     b.ToTable("software_release_entries", (string)null);
                 });
@@ -3011,6 +3357,9 @@ namespace Cairn.Server.Data.Migrations
                     b.HasIndex(new[] { "ProjectId", "Status", "UpdatedAt", "Id" }, "ix_requirements_project_status_updated")
                         .IsDescending(false, false, true, false);
 
+                    b.HasIndex(new[] { "UpdatedAt", "Id" }, "ix_requirements_updated_id")
+                        .IsDescending(true, false);
+
                     b.ToTable("project_requirements", null, t =>
                         {
                             t.HasCheckConstraint("ck_project_requirements_description_format", "\"DescriptionFormat\" IN ('markdown', 'html')");
@@ -3080,6 +3429,16 @@ namespace Cairn.Server.Data.Migrations
 
                     b.Property<Guid?>("RequirementId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("ScheduleEnd")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("date")
+                        .HasComputedColumnSql("COALESCE(\"DueDate\", \"PlannedStartDate\")", true);
+
+                    b.Property<DateOnly?>("ScheduleStart")
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("date")
+                        .HasComputedColumnSql("COALESCE(\"PlannedStartDate\", \"DueDate\")", true);
 
                     b.Property<decimal>("SpentPoints")
                         .ValueGeneratedOnAdd()
@@ -3155,8 +3514,22 @@ namespace Cairn.Server.Data.Migrations
                     b.HasIndex(new[] { "ProjectId", "RequirementId", "StatusCategory", "DueDate", "Id" }, "ix_tasks_project_requirement")
                         .HasFilter("\"RequirementId\" IS NOT NULL");
 
+                    b.HasIndex(new[] { "ProjectId", "StatusCategory", "DueDate", "Id" }, "ix_tasks_project_status_cat_due");
+
+                    b.HasIndex(new[] { "ProjectId", "StatusCategory", "DueDate", "Id" }, "ix_tasks_project_ungrouped")
+                        .HasFilter("\"RequirementId\" IS NULL");
+
+                    b.HasIndex(new[] { "ProjectId", "UpdatedAt", "Id" }, "ix_tasks_project_updated")
+                        .IsDescending(false, true, false);
+
                     b.HasIndex(new[] { "RequirementId" }, "ix_tasks_requirement")
                         .HasFilter("\"RequirementId\" IS NOT NULL");
+
+                    b.HasIndex(new[] { "ProjectId", "ScheduleEnd", "ScheduleStart", "Id" }, "ix_tasks_schedule_span")
+                        .HasFilter("\"StatusCategory\" IN ('todo', 'in_progress')");
+
+                    b.HasIndex(new[] { "UpdatedAt", "Id" }, "ix_tasks_updated_id")
+                        .IsDescending(true, false);
 
                     b.ToTable("project_tasks", null, t =>
                         {
@@ -4135,6 +4508,21 @@ namespace Cairn.Server.Data.Migrations
                     b.HasOne("Cairn.Server.Files.FileNode", null)
                         .WithOne()
                         .HasForeignKey("Cairn.Server.Indexing.FileSearchProjection", "FileNodeId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("Cairn.Server.Indexing.SiteSearchChunk", b =>
+                {
+                    b.HasOne("Cairn.Server.Sites.SiteRelease", null)
+                        .WithMany()
+                        .HasForeignKey("ReleaseId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Cairn.Server.Sites.Site", null)
+                        .WithMany()
+                        .HasForeignKey("SiteId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
                 });

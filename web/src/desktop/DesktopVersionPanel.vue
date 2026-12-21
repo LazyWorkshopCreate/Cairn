@@ -22,6 +22,7 @@ const hasUpdate = computed(() =>
 )
 
 const feedbackText = computed(() => {
+  if (desktopUpdateState.downloadFeedback) return desktopUpdateState.downloadFeedback
   if (checking.value) return '正在检查更新…'
   if (hasUpdate.value) {
     const prefix = desktopUpdateState.status === 'required'
@@ -60,8 +61,8 @@ onMounted(() => {
         v-if="feedbackText"
         class="desktop-version-feedback"
         :class="{
-          highlight: hasUpdate,
-          error: desktopUpdateState.status === 'error',
+          highlight: hasUpdate && !desktopUpdateState.downloadError,
+          error: desktopUpdateState.status === 'error' || desktopUpdateState.downloadError,
         }"
         role="status"
       >
@@ -73,9 +74,10 @@ onMounted(() => {
         v-if="hasUpdate"
         type="button"
         class="primary-button"
+        :disabled="desktopUpdateState.downloading"
         @click="handleDownload"
       >
-        下载新版
+        {{ desktopUpdateState.downloading ? '下载中…' : '下载新版' }}
       </button>
       <button
         type="button"

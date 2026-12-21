@@ -9,14 +9,15 @@
 .console-list { display: grid; gap: 0; list-style: none; padding: 0; margin: 0; border-top: 1px solid var(--line); }
 .console-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 8px 18px; border-bottom: 1px solid var(--line); padding-block: 12px; min-width: 0; }
 .console-row[aria-current='true'] { background: var(--accent-soft); }
+.console-row[aria-current='true'] p { color: var(--ink-2); }
 .console-row p { margin: 4px 0 0; color: var(--muted); overflow-wrap: anywhere; }
 .console-row strong, .console-row code { overflow-wrap: anywhere; }
 .console-controls { display: grid; gap: 12px; min-width: 0; }
 .console-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .console-controls label:not(.console-check) { display: grid; align-content: start; gap: 6px; min-width: 0; }
-.console-controls input:not([type='checkbox'], [type='radio'], .el-select__input), .console-controls select, .console-controls textarea { width: 100%; min-width: 0; min-height: var(--control-height); border: 1px solid var(--control-border); border-radius: var(--control-radius); padding: 4px 8px; font: inherit; }
+.console-controls input:not([type='checkbox'], [type='radio'], .el-select__input), .console-controls select, .console-controls textarea { width: 100%; min-width: 0; min-height: var(--control-height); border: 1px solid var(--control-edge); border-radius: var(--control-radius); padding: 4px 8px; font: inherit; }
 .console-controls textarea { resize: vertical; }
-.console-controls :focus-visible, .console-tabs :focus-visible { outline: none; box-shadow: var(--refined-ring); }
+.console-controls :focus-visible, .console-tabs :focus-visible { outline: 2px solid var(--control-focus); outline-offset: 2px; }
 .console-check { display: flex; align-items: center; gap: 8px; min-height: var(--control-height-compact); min-width: 0; }
 .console-check input { flex: none; }
 .console-group { border: 1px solid var(--line); border-radius: var(--control-radius); min-width: 0; padding: 8px 12px 12px; margin: 0; }

@@ -82,7 +82,7 @@ install -d "$deb/DEBIAN" "$deb/opt/cairn" "$deb/usr/bin" "$deb/usr/lib/systemd/s
 mv "$bundle" "$deb/opt/cairn/server"
 ln -s /opt/cairn/server/cairn-server "$deb/usr/bin/cairn-server"
 install -m 0644 "$repo/deploy/systemd/cairn-server.service" "$deb/usr/lib/systemd/system/"
-install -m 0755 "$repo/deploy/linux/postinst" "$repo/deploy/linux/prerm" "$deb/DEBIAN/"
+install -m 0755 "$repo/deploy/linux/postinst" "$repo/deploy/linux/prerm" "$repo/deploy/linux/postrm" "$deb/DEBIAN/"
 printf 'Package: cairn-server\nVersion: %s\nArchitecture: %s\nMaintainer: Cairn contributors\nDepends: %s\nDescription: Self-hosted personal knowledge and task workspace\n' \
     "$version" "$arch" "$depends" > "$deb/DEBIAN/control"
-dpkg-deb --root-owner-group --build "$deb" "$output/cairn-server_${version}_${arch}.deb"
+"$repo/scripts/package_linux_deb.sh" "$version" "$deb" "$output/cairn-server_${version}_${arch}.deb"

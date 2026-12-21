@@ -44,6 +44,25 @@ public static class TaskContentPlainText
         return TruncateByTextElements(collapsed, maxElements, maxRunes);
     }
 
+    public static string ExtractPlainText(string? source, string? format = "markdown", int maxChars = 16_000)
+    {
+        if (string.IsNullOrWhiteSpace(source) || maxChars <= 0)
+            return string.Empty;
+
+        var raw = string.Equals(format, "html", StringComparison.OrdinalIgnoreCase)
+            ? ExtractHtmlText(source)
+            : Markdown.ToPlainText(source, PlainTextPipeline);
+
+        var collapsed = CollapseWhitespace(raw);
+        if (collapsed.Length <= maxChars)
+            return collapsed;
+
+        var cut = maxChars;
+        if (cut > 0 && char.IsHighSurrogate(collapsed[cut - 1]))
+            cut--;
+        return cut <= 0 ? string.Empty : collapsed[..cut].TrimEnd();
+    }
+
     private static string ExtractHtmlText(string html)
     {
         var parser = new HtmlParser();

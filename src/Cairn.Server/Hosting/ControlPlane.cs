@@ -30,7 +30,7 @@ internal sealed class ControlPlane(
     [UnsupportedOSPlatform("windows")]
     private async Task ListenSocketAsync(CancellationToken ct)
     {
-        var path = SocketPath(storage.DataPath);
+        var (path, pointerPath, tempDir) = AllocateSocketPath(storage.DataPath);
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         File.Delete(path);
         listener.Bind(new UnixDomainSocketEndPoint(path));
@@ -38,6 +38,20 @@ internal sealed class ControlPlane(
         {
             File.SetUnixFileMode(path, DataDirectory.FileMode);
             listener.Listen(8);
+            if (pointerPath is not null)
+            {
+                var tmpPointer = pointerPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                try
+                {
+                    await using (var file = DataDirectory.CreateFile(tmpPointer))
+                        await file.WriteAsync(System.Text.Encoding.UTF8.GetBytes(path), ct);
+                    File.Move(tmpPointer, pointerPath, overwrite: true);
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpPointer)) File.Delete(tmpPointer); } catch { }
+                }
+            }
             while (!ct.IsCancellationRequested)
             {
                 using var peer = await listener.AcceptAsync(ct);
@@ -47,7 +61,12 @@ internal sealed class ControlPlane(
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        finally { File.Delete(path); }
+        finally
+        {
+            try { File.Delete(path); } catch { }
+            if (pointerPath is not null) { try { File.Delete(pointerPath); } catch { } }
+            if (tempDir is not null) { try { Directory.Delete(tempDir, recursive: true); } catch { } }
+        }
     }
 
     [SupportedOSPlatform("windows")]
@@ -163,7 +182,8 @@ internal sealed class ControlPlane(
             }
 
             using var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
-            await socket.ConnectAsync(new UnixDomainSocketEndPoint(SocketPath(directory)), connectTimeout.Token);
+            var targetSocket = ResolveClientSocketPath(directory);
+            await socket.ConnectAsync(new UnixDomainSocketEndPoint(targetSocket), connectTimeout.Token);
             if (!IsSameUser(socket)) throw new InvalidOperationException("The local IPC peer is not the current OS user.");
             using var stream = new NetworkStream(socket);
             return await ExchangeAsync(stream, request, ct);
@@ -203,12 +223,35 @@ internal sealed class ControlPlane(
             ?? throw new InvalidDataException("Invalid local control message.");
     }
 
-    private static string SocketPath(string directory)
+    private static (string SocketPath, string? PointerPath, string? TempDir) AllocateSocketPath(string directory)
     {
-        var path = Path.Combine(directory, "cairn-server.sock");
-        if (System.Text.Encoding.UTF8.GetByteCount(path) < 100) return path;
-        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(directory));
-        return Path.Combine("/tmp", "cairn-server-" + Convert.ToHexStringLower(hash.AsSpan(0, 16)) + ".sock");
+        var direct = Path.Combine(directory, "cairn-server.sock");
+        if (System.Text.Encoding.UTF8.GetByteCount(direct) < 100) return (direct, null, null);
+        var pointer = Path.Combine(directory, "cairn-server.sock.path");
+        var xdg = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        string parent = xdg is not null && Path.IsPathFullyQualified(xdg) && Directory.Exists(xdg)
+            && System.Text.Encoding.UTF8.GetByteCount(Path.Combine(xdg, "cairn-ipc-0000000000000000", "s.sock")) < 100
+            ? xdg
+            : Path.GetTempPath();
+        if (System.Text.Encoding.UTF8.GetByteCount(Path.Combine(parent, "cairn-ipc-0000000000000000", "s.sock")) >= 100)
+            parent = "/tmp";
+        var dir = Path.Combine(parent, "cairn-ipc-" + Convert.ToHexStringLower(
+            System.Security.Cryptography.RandomNumberGenerator.GetBytes(8)));
+        DataDirectory.CreatePrivate(dir);
+        return (Path.Combine(dir, "s.sock"), pointer, dir);
+    }
+
+    private static string ResolveClientSocketPath(string directory)
+    {
+        var direct = Path.Combine(directory, "cairn-server.sock");
+        if (System.Text.Encoding.UTF8.GetByteCount(direct) < 100) return direct;
+        var pointer = Path.Combine(directory, "cairn-server.sock.path");
+        if (!File.Exists(pointer))
+            throw new InvalidOperationException("The Cairn daemon is unavailable. Start it with the same data directory.");
+        var target = File.ReadAllText(pointer).Trim();
+        if (target.Length == 0 || !Path.IsPathFullyQualified(target))
+            throw new InvalidOperationException("Invalid local control socket pointer.");
+        return target;
     }
     private static string PipeName(Guid instanceId) => "cairn-server-" + instanceId.ToString("D");
 

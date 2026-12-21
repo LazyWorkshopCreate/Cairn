@@ -11,6 +11,9 @@ if [ "$1" = configure ]; then
     if [ ! -d /var/lib/cairn ]; then
         install -d -m 0700 -o cairn -g cairn /var/lib/cairn
     fi
+    if [ ! -d /var/backups/cairn ]; then
+        install -d -m 0700 -o cairn -g cairn /var/backups/cairn
+    fi
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload
         if [ -n "${2:-}" ] && systemctl is-active --quiet cairn-server.service; then

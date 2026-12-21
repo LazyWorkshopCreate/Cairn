@@ -32,14 +32,14 @@ internal sealed class SurfaceIsolation(RequestDelegate next)
             var prefix = Guid.TryParseExact(siteSegment, "D", out var siteId)
                 ? SitePreviewController.PreviewCookieName(siteId) + "=" : null;
             context.Request.Headers.Cookie = prefix is null ? string.Empty : string.Join("; ",
-                context.Request.Headers.Cookie.ToString().Split(';', StringSplitOptions.TrimEntries)
+                SplitCookies(context.Request.Headers.Cookie)
                     .Where(cookie => cookie.StartsWith(prefix, StringComparison.Ordinal)));
         }
         if (siteHost || path.StartsWithSegments("/share") || path.StartsWithSegments("/s")
             || path.StartsWithSegments("/p") || path.StartsWithSegments("/_site-host"))
         {
             context.Request.Headers.Remove("Authorization");
-            var cookies = context.Request.Headers.Cookie.ToString().Split(';', StringSplitOptions.TrimEntries);
+            var cookies = SplitCookies(context.Request.Headers.Cookie);
             context.Request.Headers.Cookie = string.Join("; ", cookies.Where(cookie =>
                 !BrowserCookieNames.IsOwnerCookie(cookie)
                 && (cookie.StartsWith("cairn_share=", StringComparison.Ordinal)
@@ -57,6 +57,9 @@ internal sealed class SurfaceIsolation(RequestDelegate next)
             context.Request.Path = "/_site-host" + path;
         await next(context);
     }
+
+    private static IEnumerable<string> SplitCookies(Microsoft.Extensions.Primitives.StringValues headers) =>
+        headers.SelectMany(header => (header ?? string.Empty).Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
 
     private static bool IsReserved(PathString path) => path.StartsWithSegments("/v1") || path.StartsWithSegments("/mcp")
         || path.StartsWithSegments("/share") || path.StartsWithSegments("/pair-web") || path.StartsWithSegments("/connect")

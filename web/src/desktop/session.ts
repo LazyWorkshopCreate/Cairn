@@ -8,6 +8,7 @@ export interface PairingPreview {
 }
 
 export interface DesktopSession {
+  accessEpoch: number
   signedIn: boolean
   instanceId: string
   userId: string | null

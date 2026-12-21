@@ -11,6 +11,13 @@ use url::Url;
 /// 本地壳只允许导航到自身 Origin（§9.6）。服务器地址也不行：一旦内置页面被导航到
 /// 远端页面，该页面就继承了 IPC 能力。
 pub fn is_local_navigation(target: &Url, allowed_origins: &[String]) -> bool {
+    // WebKitGTK also runs the navigation callback for an iframe's inline document.
+    // This exact internal URL carries no external content. The frame still enforces
+    // the preview's sandbox and CSP. Do not allow other about: URLs or blob: URLs.
+    #[cfg(target_os = "linux")]
+    if target.as_str() == "about:srcdoc" {
+        return true;
+    }
     if target.scheme() == "tauri" {
         // 仅放行精确的 tauri://localhost 本地壳；任意 tauri://* 宿主或端口一律拒绝。
         return target
@@ -28,10 +35,9 @@ pub fn is_local_navigation(target: &Url, allowed_origins: &[String]) -> bool {
 }
 
 fn local_origins(app: &AppHandle) -> Vec<String> {
-    let mut origins = vec![
-        "tauri://localhost".to_string(),
-        "http://tauri.localhost".to_string(),
-    ];
+    let mut origins = vec!["tauri://localhost".to_string()];
+    #[cfg(target_os = "windows")]
+    origins.push("http://tauri.localhost".to_string());
     if cfg!(debug_assertions) && tauri::is_dev() {
         if let Some(dev) = &app.config().build.dev_url {
             origins.push(dev.origin().ascii_serialization());
@@ -41,7 +47,10 @@ fn local_origins(app: &AppHandle) -> Vec<String> {
 }
 
 fn open_in_browser(app: &AppHandle, url: &Url) {
-    if matches!(url.scheme(), "http" | "https") {
+    if matches!(url.scheme(), "http" | "https")
+        && url.username().is_empty()
+        && url.password().is_none()
+    {
         let _ = app.opener().open_url(url.as_str(), None::<&str>);
     }
 }
@@ -170,6 +179,7 @@ fn main() {
             commands::resolve_conflict,
             commands::resolve_save_conflict,
             commands::local_search,
+            commands::download_desktop_update,
             commands::open_external,
             commands::save_export,
             commands::export_drafts,
@@ -208,6 +218,29 @@ mod tests {
             "http://tauri.localhost".to_string(),
             "http://127.0.0.1:5173".to_string(),
         ]
+    }
+
+    #[test]
+    fn inline_preview_only_accepts_the_webkit_srcdoc_marker() {
+        let allowed = origins();
+        assert_eq!(
+            is_local_navigation(&Url::parse("about:srcdoc").unwrap(), &allowed),
+            cfg!(target_os = "linux")
+        );
+        for blocked in [
+            "about:blank",
+            "about:srcdoc?path=/",
+            "about:srcdoc#section",
+            "about:srcdoc/extra",
+            "data:text/html,example",
+            "blob:https://example.net/document",
+            "cairn-asset://localhost/ws/example",
+        ] {
+            assert!(
+                !is_local_navigation(&Url::parse(blocked).unwrap(), &allowed),
+                "{blocked}"
+            );
+        }
     }
 
     #[test]

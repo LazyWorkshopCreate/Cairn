@@ -124,7 +124,7 @@ function handleReset() {
     <button
       v-if="!inline"
       type="button"
-      class="columns-trigger"
+      class="columns-trigger" title="列设置" aria-label="列设置"
       :class="{ active: open }"
       :aria-expanded="open"
       aria-haspopup="dialog"
@@ -135,7 +135,7 @@ function handleReset() {
         <rect x="2" y="2.5" width="12" height="11" rx="1.5" stroke="currentColor" stroke-width="1.4" />
         <path d="M6 2.5V13.5M10 2.5V13.5" stroke="currentColor" stroke-width="1.3" />
       </svg>
-      <span>列设置</span>
+      <span class="sr-only">列设置</span>
     </button>
 
     <div
@@ -221,13 +221,13 @@ function handleReset() {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: var(--ctrl-h, 30px);
+  min-height: 34px;
   padding: 0 10px;
   border: 1px solid var(--control-border);
   border-radius: var(--control-radius);
   background: var(--surface);
   color: var(--ink-2);
-  font-size: var(--ctrl-font, 12px);
+  font-size: 13px;
   font-weight: 550;
   white-space: nowrap;
   transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
@@ -388,7 +388,7 @@ function handleReset() {
 }
 
 .drag-grip {
-  color: #b4bcc4;
+  color: var(--control-edge, #758781);
   font-size: 11px;
   letter-spacing: -1px;
   padding: 0 2px;

@@ -18,20 +18,22 @@ vi.mock('../preview/mermaidRenderer', () => ({
   })
 }))
 
-function attachFrame(kind: 'markdown' | 'html', innerHtml: string) {
+async function attachFrame(kind: 'markdown' | 'html', innerHtml: string) {
   const frame = document.createElement('iframe')
   frame.id = 'knowledge-share-frame'
   frame.dataset.nodeKind = kind
   frame.srcdoc = `<!doctype html><html><head></head><body><article class="knowledge-preview markdown-body">${innerHtml}</article></body></html>`
   document.body.append(frame)
   const doc = frame.contentDocument!
+  // happy-dom may fire the iframe load event while the srcdoc is still interactive.
+  await vi.waitFor(() => expect(doc.readyState).toBe('complete'))
   return { frame, doc }
 }
 
 describe('mountShareFrame', () => {
   it('renders Mermaid diagrams, KaTeX math and zoom triggers for markdown shares', async () => {
     document.body.innerHTML = ''
-    const { frame, doc } = attachFrame(
+    const { frame, doc } = await attachFrame(
       'markdown',
       '<p>公式：<span class="math">\\(x^2 + y^2\\)</span></p>' +
         '<div class="math">\\[S_{mem}(a \\mid x)\\]</div>' +
@@ -67,7 +69,7 @@ describe('mountShareFrame', () => {
 
   it('enhances HTML shares without rewriting Mermaid or KaTeX blocks', async () => {
     document.body.innerHTML = ''
-    const { frame, doc } = attachFrame(
+    const { frame, doc } = await attachFrame(
       'html',
       '<p><span class="math">\\(x\\)</span></p>' +
         '<table><thead><tr><th>列</th></tr></thead><tbody><tr><td>值</td></tr></tbody></table>'

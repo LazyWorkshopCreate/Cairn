@@ -250,15 +250,21 @@ public sealed class PublicFileShareController(CairnDbContext db, FileTreeService
             if (parent is null) break;
             current = parent;
         }
+        string Current(FileNode item) => item.Id == node.Id ? " aria-current=\"page\"" : "";
         var trail = ancestors.Count == 0 || ancestors[^1].ParentId != root.Id ? string.Empty
             : string.Concat(ancestors.AsEnumerable().Reverse().Select(ancestor =>
-                $" <span aria-hidden=\"true\">/</span> <a href=\"{home}/nodes/{ancestor.Id:D}\">{WebUtility.HtmlEncode(ancestor.Name)}</a>"));
+                $" <span aria-hidden=\"true\">/</span> <a href=\"{home}/nodes/{ancestor.Id:D}\"{Current(ancestor)}>{WebUtility.HtmlEncode(ancestor.Name)}</a>"));
         var links = link.IncludeSubpages && node.Id == root.Id && root.ParentId is null
             ? await WorkspaceTreeAsync()
             : string.Concat(children.Select(child => Link(child, "")));
-        return $"<nav class=\"share-navigation\" style=\"width:100%;box-sizing:border-box;max-width:900px;margin:0 auto;flex:0 0 auto;padding:18px 36px 0;font:14px system-ui,sans-serif\">" +
-            $"<a href=\"{home}\">{title}</a>{trail}" +
-            (links.Length == 0 ? "" : $"<p>子页面</p><ul>{links}</ul>") + "</nav>";
+        var scope = root.ParentId is null ? "整个知识空间" : link.IncludeSubpages ? "当前页面和子页面" : "仅当前页面";
+        var contents = links.Length > 0 ? $"<p>子页面</p><ul>{links}</ul>"
+            : node.Kind == FileNodeKind.Folder ? "<p>此处没有可查看的子页面。</p>" : "";
+        return $"""
+            <header class="share-head">{ShareBrand}<strong>只读</strong><span>{scope}</span></header>
+            <nav class="share-navigation{(contents.Length == 0 ? " share-path" : "")}" aria-label="分享内容">
+            <a href="{home}"{Current(root)}>{title}</a>{trail}{contents}</nav>
+            """;
 
         string Link(FileNode child, string branch) =>
             $"<li><a href=\"{home}/nodes/{child.Id:D}\">{WebUtility.HtmlEncode(child.Name)}</a>{branch}</li>";
@@ -291,13 +297,63 @@ public sealed class PublicFileShareController(CairnDbContext db, FileTreeService
             Uri.EscapeDataString(ImageProtector.Protect(payload, TimeSpan.FromMinutes(30)));
     }
 
+    // The password gate and simple pages also work without the document viewer bundle.
+    private const string ShareBrand = """
+        <span class="share-brand"><svg xmlns="http://www.w3.org/2000/svg" width="82" height="24" role="img" aria-label="Cairn" viewBox="0 0 328 96"><path fill="#D8760A" d="M32 19 47 6Q50 3.4 54 4L70 6.5Q73 7 75 9L83 17Q87.5 22 81 24L61 29Q58.5 29.6 55 29L34 26Q26 25 32 19Z"/><path fill="#0B6B5F" d="M7 52 9 46Q10 43 12 41.5L23 33Q25.5 31 29 31.5L54 35Q61 36 58 42L54.5 48Q53 50.5 50 51.25L14 60.25Q4 62.75 7 52Z"/><path fill="#0B6B5F" d="M4 77 11 69Q13 66.5 16 65.75L49 57.5Q54 56.25 58 57.5L79 64.5Q82 65.5 84 68.5L92 80Q98 89 86 89.6L45 92Q41 92.2 38 92L10 90Q-6 89 4 77Z"/><g fill="#102E2A" fill-rule="evenodd"><path transform="translate(2 0)" d="M165 34 155 38C152 30.5 147 26.5 138 26.5 126 26.5 119 35.5 119 48S126 69.5 138 69.5C146.5 69.5 152.5 65.5 155.5 57.5L165.5 61C161.5 73.5 151.5 80 138 80 119.5 80 107.5 66 107.5 48S120 16 138 16C151 16 161 22.5 165 34Z"/><path transform="translate(6 0)" d="M170 47C172 37.5 180.5 32.5 191.5 32.5 204.5 32.5 212 39 212 51V79H201.5V73.5C198 78 193 80 186.5 80 176.5 80 169.5 74.5 169.5 66 169.5 56 177.5 52.5 188 51.5L201 50V49.5C201 44 197.5 41.5 191.5 41.5 186 41.5 182.5 44 181 49ZM201 58 190 59.5Q180.5 60.5 180.5 65.5C180.5 69.5 183.5 71.5 188.5 71.5 196 71.5 201 67 201 60.5Z"/><path transform="translate(6 0)" d="M221 21.5 224.5 17Q225.8 15.5 228 15.5L230.5 16Q232.3 16.4 232.9 18L234 21.5Q235 25 231.5 25.8L224.5 27Q217 28 221 21.5Z M221.5 33.5H232.5V79H221.5Z"/><path transform="translate(6 0)" d="M242.5 33.5H253V41C256 35 261 32.5 267.5 32.5H270V43.5H266.5C258.5 43.5 253.5 48 253.5 57V79H242.5Z"/><path transform="translate(8 0)" d="M276 33.5H286.5V39.5C289.5 35 294.5 32.5 301 32.5 312 32.5 318 39.5 318 51V79H307V53C307 45.5 304 42.5 298 42.5 291.5 42.5 287 47 287 54.5V79H276Z"/></g></svg></span>
+        """;
+    private const string ShareBaseStyles = """
+        body{margin:0;background:#fff;color:#16181d;font:14px/1.5 Inter,"Noto Sans SC","Microsoft YaHei",system-ui,sans-serif}
+        .share-brand{display:inline-flex;align-items:center;line-height:0}
+        .share-shell a:focus-visible,.share-gate :focus-visible{outline:2px solid #0b6b5f;outline-offset:2px}
+        """;
+    private const string ShareStyles = ShareBaseStyles + """
+        .share-head{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:12px;padding:14px 24px;border-bottom:1px solid #e7e9ec;color:#353b44}
+        .share-head strong{color:#0b6b5f;background:#edf4f1;padding:2px 8px;border-radius:5px;font-size:12px}
+        .share-shell{display:grid;grid-template-columns:clamp(220px,19vw,292px) minmax(0,1fr);align-content:start;min-height:100vh}
+        .share-shell a{color:#0b6b5f;text-underline-offset:3px}
+        .share-navigation{position:sticky;top:0;box-sizing:border-box;max-height:100dvh;overflow:auto;padding:20px;border-right:1px solid #e7e9ec;background:#f7f8f8;overflow-wrap:anywhere}
+        .share-navigation [aria-current]{font-weight:600;color:#353b44;text-decoration:none}
+        .share-navigation:not(.share-path) [aria-current="page"]{display:flex;align-items:center;box-sizing:border-box;min-height:34px;padding:6px 10px;border-radius:6px;background:#edf4f1;color:#0b6b5f;font-weight:650;box-shadow:inset 2px 0 #0b6b5f;text-decoration:none}
+        .share-path,.share-path+*{grid-column:1/-1}
+        .share-path{position:static;border:0;border-bottom:1px solid #e7e9ec;padding:10px 24px}
+        .share-navigation p{margin:24px 0 8px;color:#515b65;font-size:13px}
+        .share-navigation ul{margin:0;padding:0;list-style:none}
+        .share-navigation ul ul{padding-left:min(4%,14px);border-left:1px solid #d4d8dd}
+        .share-navigation li>a{display:flex;align-items:center;box-sizing:border-box;min-height:34px;padding:6px 10px;color:#353b44;text-decoration:none;border-radius:6px}
+        .share-navigation li>a:hover,.share-navigation li>a:focus-visible{background:#edf4f1;color:#07554b;text-decoration:underline}
+        .share-directory{grid-template-columns:minmax(0,1fr)}
+        .share-directory .share-navigation{width:min(100%,840px);margin:12px auto;position:static;max-height:none;background:#fff;border:0;font-size:16px}
+        .share-directory .share-navigation>a{font-size:20px}
+        .share-frame{display:block;width:100%;min-height:max(420px,calc(100dvh - 60px));border:0;background:transparent}
+        @media (max-width:760px),(max-width:1023px) and (max-height:519px) and (pointer:coarse){
+          .share-head{padding:12px 16px;gap:8px}
+          .share-shell{display:block}
+          .share-navigation{position:static;max-height:35dvh;padding:8px 16px;border-right:0;border-bottom:1px solid #e7e9ec}
+          .share-navigation>a,.share-navigation li>a{display:inline-flex;align-items:center;min-width:44px;max-width:100%;min-height:44px;font-size:16px}
+          .share-navigation li>a{display:flex}
+          .share-navigation p{margin:4px 0}
+          .share-frame{min-height:320px}
+        }
+        """;
+
     private static ContentResult CodeForm(string slug, bool invalid)
     {
         var alert = invalid ? "<p role=\"alert\">密码错误，请重试。</p>" : "";
         return new ContentResult { ContentType = "text/html; charset=utf-8", Content = $$"""
             <!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-            <title>页面分享</title><style>body{font:16px system-ui,sans-serif;max-width:420px;margin:12vh auto;padding:24px;color:#18332d}form{display:grid;gap:14px}input,button{font:inherit;padding:10px;border:1px solid #abc4be;border-radius:8px}button{background:#08766d;color:white;cursor:pointer}p{color:#b42332}</style>
-            <h1>输入分享密码</h1>{{alert}}<form method="post" action="/share/{{slug}}"><label for="code">访问密码</label><input id="code" name="code" type="password" autocomplete="off" required maxlength="64" autofocus><button type="submit">打开页面</button></form>
+            <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+            <title>页面分享</title><style>
+            {{ShareBaseStyles}}
+            .share-gate{max-width:432px;margin:clamp(16px,12vh,96px) auto;padding:24px}
+            h1{font-size:26px;margin:32px 0 12px}
+            form{display:grid;gap:10px;margin-top:24px}
+            input,button{min-width:0;min-height:44px;box-sizing:border-box;font:inherit;font-size:16px;padding:8px 12px;border:1px solid #758781;border-radius:6px}
+            button{background:#0b6b5f;border-color:#0b6b5f;color:white;cursor:pointer;font-weight:600;min-height:48px;margin-top:8px}
+            button:hover{background:#07554b}
+            [role=alert]{padding:8px 12px;border-radius:6px;color:#8c2424;background:#fbeceb}
+            </style>
+            <main class="share-gate">{{ShareBrand}}<h1>输入分享密码</h1><p>请使用分享者提供的密码查看这份只读内容。</p>
+            {{alert}}<form method="post" action="/share/{{slug}}"><label for="code">访问密码</label><input id="code" name="code" type="password" autocomplete="off" required maxlength="64" autofocus><button type="submit">打开页面</button></form></main>
             </html>
             """ };
     }
@@ -313,21 +369,20 @@ public sealed class PublicFileShareController(CairnDbContext db, FileTreeService
             ? $"<script type=\"module\" src=\"{WebUtility.HtmlEncode(scriptPath)}\"></script>"
             : string.Empty;
         return $$"""
-            <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{encodedTitle}}</title>
-            {{styleTags}}<style>
-            html,body{margin:0;min-height:100%;background:#ffffff;color:#111c2d}
-            .share-shell{display:flex;flex-direction:column;min-height:100vh}
-            .share-frame{display:block;width:100%;flex:1 0 auto;min-height:420px;border:0;background:transparent}
-            @media (max-width:900px){.share-navigation{padding:14px 20px 0 !important} }
-            </style></head>
+            <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>{{encodedTitle}}</title>
+            {{styleTags}}<style>{{ShareStyles}}</style></head>
             <body><main class="share-shell">{{navigation}}<iframe id="knowledge-share-frame" class="share-frame" title="{{encodedTitle}}" data-node-kind="{{nodeKind}}" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-downloads" srcdoc="{{WebUtility.HtmlEncode(previewHtml)}}"></iframe></main><div id="knowledge-share-viewer-host"></div>{{scriptTag}}</body></html>
             """;
     }
 
     private static string SimplePage(string title, string navigation, string body) => $$"""
-        <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{WebUtility.HtmlEncode(title)}}</title>
-        <link rel="stylesheet" href="/markdown-theme-light.css"><style>body{margin:0}.knowledge-preview{box-sizing:border-box;max-width:900px;margin:auto;padding:28px 36px 72px;min-height:100vh}.knowledge-preview img{max-width:100%}</style></head>
-        <body>{{navigation}}<article class="knowledge-preview markdown-body"><h1>{{WebUtility.HtmlEncode(title)}}</h1>{{body}}</article></body></html>
+        <!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/svg+xml" href="/favicon.svg"><title>{{WebUtility.HtmlEncode(title)}}</title>
+        <link rel="stylesheet" href="/markdown-theme-light.css"><style>{{ShareStyles}}
+        .knowledge-preview{box-sizing:border-box;min-width:0;max-width:900px;width:100%;margin:0 auto;padding:28px clamp(16px,3vw,36px) 72px;overflow-wrap:anywhere}
+        .knowledge-preview img{max-width:100%}</style></head>
+        <body><main class="share-shell{{(body.Length == 0 ? " share-directory" : "")}}">{{navigation}}
+        {{(body.Length == 0 ? "" : $"<article class=\"knowledge-preview markdown-body\"><h1>{WebUtility.HtmlEncode(title)}</h1>{body}</article>")}}
+        </main></body></html>
         """;
 
     private IActionResult SeeRoot(string slug)

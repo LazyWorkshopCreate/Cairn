@@ -16,9 +16,14 @@ KillMode=mixed
 UMask=0077
 StateDirectory=cairn
 StateDirectoryMode=0700
+RuntimeDirectory=cairn
+RuntimeDirectoryMode=0700
+Environment=TMPDIR=/run/cairn
+# Add a drop-in ReadWritePaths= entry when overriding CAIRN_DATA_DIR.
+ReadWritePaths=-/var/backups/cairn
 ProtectSystem=strict
 ProtectHome=true
-PrivateTmp=true
+PrivateTmp=false
 NoNewPrivileges=true
 
 [Install]

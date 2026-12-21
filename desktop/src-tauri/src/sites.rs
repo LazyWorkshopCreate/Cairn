@@ -252,29 +252,79 @@ pub async fn verify_cached_sites(
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect::<std::result::Result<_, _>>()?;
     for (site, release, cached_role) in cached {
-        match fetch_site_manifest(client, token, &site, &release).await {
-            Err(AppError::SiteCacheRevoked) => purge_site(connection, store, &site)?,
-            Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
-            Ok(manifest) => {
-                if let Some(authoritative_role) = manifest.role {
-                    if authoritative_role <= 0 {
-                        purge_site(connection, store, &site)?;
-                    } else {
-                        connection.execute(
-                            "UPDATE sites SET role=?2, last_verified_at=?3 WHERE id=?1",
-                            params![site, authoritative_role, crate::sync::now_seconds_public()],
-                        )?;
-                    }
-                } else if cached_role > 0 {
-                    // Preserve legacy manifests that omit role only when local role was already non-ambiguous.
+        let fetched = fetch_site_manifest(client, token, &site, &release).await;
+        apply_verified_site(connection, store, &site, cached_role, fetched)?;
+    }
+    Ok(())
+}
+
+/// 锁分离版本：仅在读写 SQLite 元数据瞬间持 `state.session` 锁，网络 I/O 期间释放锁。
+pub async fn verify_cached_sites_with_state(
+    state: &crate::state::DesktopState,
+    epoch: u64,
+    client: &ApiClient,
+    token: &str,
+) -> Result<()> {
+    let cached: Vec<(String, String, i64)> = {
+        state.require_access_epoch(epoch)?;
+        let mut guard = state.session_lock().await;
+        state.require_access_epoch(epoch)?;
+        let session = crate::state::require_session(&mut guard)?;
+        let mut stmt = session.connection.prepare(
+            "SELECT id,current_release_id,role FROM sites WHERE current_release_id IS NOT NULL",
+        )?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        rows
+    };
+    for (site, release, cached_role) in cached {
+        let fetched = fetch_site_manifest(client, token, &site, &release).await;
+        state.require_access_epoch(epoch)?;
+        let mut guard = state.session_lock().await;
+        state.require_access_epoch(epoch)?;
+        let session = crate::state::require_session(&mut guard)?;
+        apply_verified_site(
+            &session.connection,
+            &session.store,
+            &site,
+            cached_role,
+            fetched,
+        )?;
+    }
+    Ok(())
+}
+
+fn apply_verified_site(
+    connection: &Connection,
+    store: &BlobStore,
+    site: &str,
+    cached_role: i64,
+    fetched: Result<SiteManifest>,
+) -> Result<()> {
+    match fetched {
+        Err(AppError::SiteCacheRevoked) => purge_site(connection, store, site)?,
+        Err(AppError::AuthRequired) => return Err(AppError::AuthRequired),
+        Err(AppError::DesktopAccessUnavailable) => return Err(AppError::DesktopAccessUnavailable),
+        Ok(manifest) => {
+            if let Some(authoritative_role) = manifest.role {
+                if authoritative_role <= 0 {
+                    purge_site(connection, store, site)?;
+                } else {
                     connection.execute(
-                        "UPDATE sites SET last_verified_at=?2 WHERE id=?1",
-                        params![site, crate::sync::now_seconds_public()],
+                        "UPDATE sites SET role=?2, last_verified_at=?3 WHERE id=?1",
+                        params![site, authoritative_role, crate::sync::now_seconds_public()],
                     )?;
                 }
+            } else if cached_role > 0 {
+                // Preserve legacy manifests that omit role only when local role was already non-ambiguous.
+                connection.execute(
+                    "UPDATE sites SET last_verified_at=?2 WHERE id=?1",
+                    params![site, crate::sync::now_seconds_public()],
+                )?;
             }
-            Err(_) => {}
         }
+        Err(_) => {}
     }
     Ok(())
 }

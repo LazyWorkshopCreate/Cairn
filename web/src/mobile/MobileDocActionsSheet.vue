@@ -16,6 +16,7 @@ defineProps<{
   selected: FileNode | null
   fileIsText: boolean
   canWrite: boolean
+  offline?: boolean
   canShare: boolean
   canCreateTask?: boolean
   canEditMetadata: boolean
@@ -65,6 +66,7 @@ function stateLabel(index: DocIndexInfo | null): string {
     :description="selected?.path"
     @close="emit('close')"
   >
+    <slot name="browse" />
     <div v-if="selected" class="mobile-doc-sheet">
       <section v-if="fileIsText || selected.description || selected.tags.length" class="mobile-doc-info-card" aria-label="文档信息与 AI 摘要">
         <p class="mobile-doc-info-status">{{ stateLabel(fileIndex) }}</p>
@@ -87,7 +89,7 @@ function stateLabel(index: DocIndexInfo | null): string {
         </div>
         <p v-if="indexError" class="form-error" role="alert">{{ indexError }}</p>
         <button
-          v-if="canWrite && (fileIsText || canEditMetadata)"
+          v-if="canWrite && !offline && (fileIsText || canEditMetadata)"
           type="button"
           class="secondary-button mobile-doc-edit-btn"
           @click="emit('edit-metadata')"
@@ -96,7 +98,7 @@ function stateLabel(index: DocIndexInfo | null): string {
         </button>
       </section>
 
-      <div class="mobile-doc-group" role="group" aria-label="阅读与协作">
+      <div v-if="fileIsText || selected.kind !== 0" class="mobile-doc-group" role="group" aria-label="阅读与协作">
         <span class="mobile-doc-group-title">阅读与协作</span>
         <div class="mobile-actions">
           <button v-if="fileIsText" type="button" class="mobile-action" @click="emit('toggle-theme')">
@@ -109,7 +111,7 @@ function stateLabel(index: DocIndexInfo | null): string {
           <button v-if="selected.kind !== 0" type="button" class="mobile-action" @click="emit('history')">
             历史版本<template v-if="currentRevisionNumber !== null"> (v{{ currentRevisionNumber }})</template>
           </button>
-          <button v-if="canWrite && fileIsText && !isHistorical" type="button" class="mobile-action" @click="emit('reload')">
+          <button v-if="canWrite && !offline && fileIsText && !isHistorical" type="button" class="mobile-action" @click="emit('reload')">
             重新载入服务器版本
           </button>
         </div>
@@ -118,13 +120,13 @@ function stateLabel(index: DocIndexInfo | null): string {
       <div class="mobile-doc-group" role="group" aria-label="文件与维护">
         <span class="mobile-doc-group-title">文件与维护</span>
         <div class="mobile-actions">
-          <button v-if="selected.kind !== 0" type="button" class="mobile-action" @click="emit('download')">下载文件</button>
+          <button v-if="selected.kind !== 0 && !selected.previewOnly" type="button" class="mobile-action" @click="emit('download')">下载文件</button>
           <button v-if="canCreateTask" type="button" class="mobile-action" @click="emit('create-task')">从文档建任务</button>
           <button v-if="canShare" type="button" class="mobile-action" @click="emit('share')">分享…</button>
           <button v-if="canWrite && selected.kind === 3" type="button" class="mobile-action" @click="emit('replace-image')">替换图片</button>
           <button v-if="selected.kind === 3" type="button" class="mobile-action" @click="emit('copy-image-path')">复制图片路径</button>
-          <button v-if="canWrite" type="button" class="mobile-action" @click="emit('rename')">重命名</button>
-          <button v-if="canWrite" type="button" class="mobile-action danger" @click="emit('remove')">删除</button>
+          <button v-if="canWrite && !offline" type="button" class="mobile-action" @click="emit('rename')">重命名</button>
+          <button v-if="canWrite && !offline" type="button" class="mobile-action danger" @click="emit('remove')">删除</button>
         </div>
       </div>
     </div>

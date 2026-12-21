@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
+import UiIcon from '../shared/UiIcon.vue'
+import TaskCreateButton from './TaskCreateButton.vue'
 import { api, ApiError } from '../api'
 import { layoutState } from '../mobile/layout'
 import ReleaseDetailDialog from './ReleaseDetailDialog.vue'
@@ -182,18 +185,9 @@ onUnmounted(() => {
 <template>
   <section class="ledger" :class="{ 'is-compact': compact }" aria-label="软件发布台账">
     <div v-if="!overlayOnly" class="ledger-content">
-
-      <div key="releases" class="ledger-releases-pane">
       <form class="ledger-toolbar" @submit.prevent="query">
         <div class="toolbar-left">
-          <button
-            v-if="createAllowed"
-            type="button"
-            class="primary-button create-btn"
-            @click="form = { mode: 'create' }"
-          >
-            登记版本
-          </button>
+          <TaskCreateButton v-if="createAllowed" label="登记版本" @click="form = { mode: 'create' }" />
 
           <input
             v-model="component"
@@ -236,81 +230,48 @@ onUnmounted(() => {
       <p v-else-if="busy && !rows.length" class="empty" role="status">正在读取台账…</p>
       <p v-else-if="!rows.length" class="empty">当前范围内没有软件版本。</p>
 
-      <div v-if="rows.length" class="table-wrap">
-        <table class="ledger-table">
-          <thead>
-            <tr>
-              <th>组件 / 版本</th>
-              <th>所属项目</th>
-              <th>关联站点</th>
-              <th>最近环境结果</th>
-              <th>登记人</th>
-              <th>登记时间</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in rows" :key="r.releaseId" class="ledger-row">
-              <td class="cell-primary">
-                <div class="release-title-row">
-                  <button type="button" class="release-link" @click="open(r)">
-                    {{ r.component }} · {{ r.version }}
-                  </button>
-                  <span v-if="r.voidedAt" class="void-pill">已作废</span>
-                </div>
-                <small class="release-sub">{{ channelName(r.channel) }}</small>
-              </td>
-
-              <td data-label="所属项目">
-                <span class="project-pill">{{ r.projectName }}</span>
-              </td>
-
-              <td data-label="关联站点">
-                <span v-if="r.siteRestricted" class="muted-text">受限站点</span>
-                <span v-else-if="r.siteTitle" class="site-text">{{ r.siteTitle }}</span>
-                <span v-else class="muted-text">—</span>
-              </td>
-
-              <td data-label="最近环境结果">
-                <div v-if="r.latestEnvironments?.length" class="env-list">
-                  <span
-                    v-for="env in r.latestEnvironments"
-                    :key="env.environment"
-                    class="env-pill"
-                    :class="'env-' + envTone(env.action, env.outcome)"
-                    :title="formatDateTime(env.occurredAt)"
-                  >
-                    <span class="env-dot" aria-hidden="true" />
-                    {{ envSummaryText(env) }}
-                  </span>
-                </div>
-                <span v-else class="muted-text">—</span>
-              </td>
-
-              <td data-label="登记人">
-                <div class="person-cell">
-                  <span
-                    class="avatar-dot"
-                    :class="avatarTone(r.registeredBy || r.registeredByDisplayName)"
-                    aria-hidden="true"
-                  >
-                    {{ avatarChar(r.registeredByDisplayName || '未') }}
-                  </span>
-                  <span>{{ r.registeredByDisplayName || '未知用户' }}</span>
-                </div>
-              </td>
-
-              <td data-label="登记时间">
-                <span class="time-text">{{ formatDateTime(r.registeredAt) }}</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div v-if="rows.length" class="ledger-list">
+        <article v-for="r in rows" :key="r.releaseId" class="ledger-row">
+          <div class="release-title-row">
+            <button type="button" class="release-link" @click="open(r)">
+              {{ r.component }} · {{ r.version }}
+            </button>
+            <span v-if="r.voidedAt" class="void-pill">已作废</span>
+            <small class="release-sub">{{ channelName(r.channel) }}</small>
+          </div>
+          <dl class="release-info">
+            <dt>所属项目</dt>
+            <dd>{{ r.projectName }}</dd>
+            <dt>登记信息</dt>
+            <dd class="person-cell">
+              <span class="avatar-dot" :class="avatarTone(r.registeredBy || r.registeredByDisplayName)" aria-hidden="true">
+                {{ avatarChar(r.registeredByDisplayName || '未') }}
+              </span>
+              <span>{{ r.registeredByDisplayName || '未知用户' }}</span>
+              <time :datetime="r.registeredAt" class="time-text">{{ formatDateTime(r.registeredAt) }}</time>
+            </dd>
+            <template v-if="r.latestEnvironments?.length">
+              <dt>最近环境结果</dt>
+              <dd class="env-list">
+                <span v-for="env in r.latestEnvironments" :key="env.environment" class="env-pill"
+                  :class="'env-' + envTone(env.action, env.outcome)" :title="formatDateTime(env.occurredAt)">
+                  <span class="env-dot" aria-hidden="true" />
+                  {{ envSummaryText(env) }}
+                </span>
+              </dd>
+            </template>
+          </dl>
+          <span v-if="r.siteRestricted" class="muted-text">受限站点</span>
+          <RouterLink v-else-if="r.siteId" class="site-link" :to="'/sites/' + encodeURIComponent(r.siteId)">
+            <UiIcon name="sites" :size="16" /> 查看站点 · {{ r.siteTitle }}
+          </RouterLink>
+          <span v-else-if="r.siteTitle" class="muted-text">{{ r.siteTitle }}</span>
+        </article>
       </div>
 
       <button v-if="next" type="button" class="secondary-button more" :disabled="busy" @click="load(true)">
         加载更多版本
       </button>
-      </div>
     </div>
 
     <ReleaseDetailDialog
@@ -339,44 +300,12 @@ onUnmounted(() => {
 
 <style scoped>
 .ledger,
-.ledger-content,
-.ledger-releases-pane {
+.ledger-content {
+  grid-template-columns: minmax(0, 1fr);
   display: grid;
   align-content: start;
   min-width: 0;
   gap: 12px;
-}
-
-.ledger-sub-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  border-bottom: 1px solid var(--line);
-}
-
-.ledger-sub-tabs button {
-  flex: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  padding: 7px 11px;
-  color: var(--muted);
-  font-size: 12.5px;
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.ledger-sub-tabs button.active {
-  border-bottom-color: var(--accent);
-  color: var(--accent);
-  font-weight: 700;
-}
-
-.ledger-sub-tabs button:focus-visible {
-  outline: 2px solid var(--focus-ring, #55ada5);
-  outline-offset: -2px;
-  border-radius: 4px;
 }
 
 .ledger-toolbar {
@@ -394,7 +323,6 @@ onUnmounted(() => {
   gap: 6px;
 }
 
-.create-btn,
 .query-btn {
   min-height: var(--ctrl-h, 30px);
   height: var(--ctrl-h, 30px);
@@ -436,44 +364,35 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-.table-wrap {
-  width: 100%;
-  overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
+.ledger-list {
+  max-width: 920px;
+  overflow-wrap: anywhere;
 }
-
-.ledger-table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-  font-size: 13px;
-}
-
-.ledger-table thead th {
-  padding: 9px 12px;
+.ledger-row {
+  padding: 14px 0;
   border-bottom: 1px solid var(--line);
-  background: var(--sidebar);
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 600;
-  white-space: nowrap;
 }
-
-.ledger-table tbody td {
-  padding: 11px 12px;
-  border-bottom: 1px solid var(--line-soft);
-  vertical-align: middle;
+.release-info {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  margin: 10px 0;
 }
-
-.ledger-table tbody tr:last-child td {
-  border-bottom: 0;
+.release-info dt { color: var(--muted); }
+.release-info dd { text-align: right; margin: 0; }
+.site-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--accent);
+  min-height: 34px;
+  text-decoration: none;
 }
-
-.ledger-row:hover {
-  background: #fafcfb;
-}
+.site-link:hover { text-decoration: underline; }
+.site-link svg { flex: none; }
 
 .release-title-row {
   display: flex;
@@ -487,10 +406,11 @@ onUnmounted(() => {
   padding: 0;
   background: transparent;
   color: var(--ink);
-  font-size: 13.5px;
+  font-size: 16px;
   font-weight: 650;
   text-align: left;
-  min-height: 24px;
+  min-height: 34px;
+  overflow-wrap: anywhere;
 }
 
 .release-link:hover {
@@ -513,24 +433,6 @@ onUnmounted(() => {
   font-size: 11.5px;
 }
 
-.project-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: #f3f4f6;
-  color: var(--ink-2);
-  font-size: 11.5px;
-  font-weight: 550;
-  white-space: nowrap;
-}
-
-.site-text {
-  color: var(--accent);
-  font-size: 12.5px;
-  font-weight: 550;
-}
-
 .muted-text {
   color: var(--muted);
   font-size: 12.5px;
@@ -538,6 +440,7 @@ onUnmounted(() => {
 
 .env-list {
   display: flex;
+  justify-content: end;
   flex-wrap: wrap;
   gap: 5px;
 }
@@ -550,7 +453,6 @@ onUnmounted(() => {
   border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
-  white-space: nowrap;
 }
 
 .env-dot {
@@ -579,10 +481,11 @@ onUnmounted(() => {
 .env-fail .env-dot { background: var(--danger); }
 
 .person-cell {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
   align-items: center;
   gap: 6px;
-  white-space: nowrap;
   font-size: 12.5px;
   color: var(--ink);
 }
@@ -637,7 +540,7 @@ onUnmounted(() => {
   font-size: var(--mobile-font-body, 16px);
 }
 
-.ledger.is-compact .create-btn,
+.ledger.is-compact .site-link,
 .ledger.is-compact .query-btn,
 .ledger.is-compact .toggle-pill,
 .ledger.is-compact .release-link {
@@ -645,71 +548,4 @@ onUnmounted(() => {
   font-size: 14px;
 }
 
-.ledger.is-compact .table-wrap {
-  border: 0;
-  background: transparent;
-  overflow: visible;
-}
-
-.ledger.is-compact .ledger-table thead {
-  display: none;
-}
-
-.ledger.is-compact .ledger-table,
-.ledger.is-compact .ledger-table tbody {
-  display: grid;
-  gap: 10px;
-}
-
-.ledger.is-compact .ledger-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 10px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-}
-
-.ledger.is-compact .ledger-table tbody td {
-  padding: 0;
-  border: 0;
-}
-
-.ledger.is-compact .cell-primary {
-  grid-column: 1 / -1;
-}
-
-.ledger.is-compact td[data-label] {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.ledger.is-compact td[data-label]::before {
-  content: attr(data-label);
-  color: var(--muted);
-  font-size: 11px;
-}
-
-@media (max-width: 760px) {
-  .table-wrap {
-    border: 0;
-    background: transparent;
-    overflow: visible;
-  }
-  .ledger-table thead { display: none; }
-  .ledger-table, .ledger-table tbody { display: grid; gap: 10px; }
-  .ledger-row {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px 10px;
-    padding: 12px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface);
-  }
-  .ledger-table tbody td { padding: 0; border: 0; }
-  .cell-primary { grid-column: 1 / -1; }
-}
 </style>

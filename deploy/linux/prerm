@@ -2,5 +2,5 @@
 set -eu
 
 if [ -d /run/systemd/system ] && [ "$1" = remove ]; then
-    systemctl stop cairn-server.service
+    systemctl disable --now cairn-server.service || true
 fi

@@ -26,8 +26,11 @@ public sealed class SiteTools(
     SiteUploadBudget stagingBudget,
     IStagingDiskSpaceProbe diskSpaceProbe,
     ResourceAgentInstructionService instructions,
-    McpRequestContext ctx)
+    McpRequestContext ctx,
+    LocalIndexWakeupBus? wakeupBus = null,
+    SearchDocumentWriter? searchDocs = null)
 {
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
     private const long MaxInlineZipUploadBytes = 10L * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -153,8 +156,13 @@ public sealed class SiteTools(
             Tags = validated.Tags,
             CreatedAt = clock.GetUtcNow()
         };
-        db.Sites.Add(site);
-        await db.SaveChangesAsync(cancellationToken);
+        await SearchDocumentWriter.ExecuteAtomicAsync(db, async ct =>
+        {
+            await SiteLexicalIndexWorker.LockSiteAsync(db, site.Id, ct);
+            db.Sites.Add(site);
+            await db.SaveChangesAsync(ct);
+            await SearchDocs.UpsertSiteAsync(site.Id, ct);
+        }, cancellationToken);
         return ToSummary(site, WorkspaceRole.Owner);
     }
 
@@ -192,13 +200,20 @@ public sealed class SiteTools(
             }
 
             var expectedVersion = McpRequestContext.ParseVersionMatch(ifMatch, 'm', site.MetadataVersion, "site metadata");
-            var changed = await SiteAccessService.OwnedBy(db, ctx.RequireAuthorizationSubject())
-                .Where(item => item.Id == siteId && item.MetadataVersion == expectedVersion)
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(item => item.Title, nextTitle)
-                    .SetProperty(item => item.Description, validated.Value.Description)
-                    .SetProperty(item => item.Tags, validated.Value.Tags)
-                    .SetProperty(item => item.MetadataVersion, item => item.MetadataVersion + 1), cancellationToken);
+            var changed = await SearchDocumentWriter.ExecuteAtomicAsync(db, async ct =>
+            {
+                await SiteLexicalIndexWorker.LockSiteAsync(db, siteId, ct);
+                var updated = await SiteAccessService.OwnedBy(db, ctx.RequireAuthorizationSubject())
+                    .Where(item => item.Id == siteId && item.MetadataVersion == expectedVersion)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(item => item.Title, nextTitle)
+                        .SetProperty(item => item.Description, validated.Value.Description)
+                        .SetProperty(item => item.Tags, validated.Value.Tags)
+                        .SetProperty(item => item.MetadataVersion, item => item.MetadataVersion + 1), ct);
+                if (updated == 1)
+                    await SearchDocs.UpsertSiteAsync(siteId, ct);
+                return updated;
+            }, cancellationToken);
             if (changed != 1)
             {
                 var latest = await db.Sites.AsNoTracking()
@@ -353,6 +368,7 @@ public sealed class SiteTools(
             .ToListAsync(cancellationToken);
 
         await using var deleteTx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await SiteLexicalIndexWorker.LockSiteAsync(db, siteId, cancellationToken);
         var deleted = await SiteAccessService.OwnedBy(db, ctx.RequireAuthorizationSubject())
             .Where(item => item.Id == siteId && item.MetadataVersion == expectedVersion)
             .ExecuteDeleteAsync(cancellationToken);
@@ -370,6 +386,7 @@ public sealed class SiteTools(
         }
         await SiteDomainGovernance.UpsertReservationAsync(
             db, site.CustomSubdomain, siteId: null, ctx.RequireAuthorizationSubject(), clock.GetUtcNow(), cancellationToken);
+        await SearchDocs.DeleteSiteAsync(siteId, cancellationToken);
         await deleteTx.CommitAsync(cancellationToken);
 
         foreach (var key in blobKeys)
@@ -530,6 +547,7 @@ public sealed class SiteTools(
                     }
 
                     await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+                    await SiteLexicalIndexWorker.LockSiteAsync(db, siteId, cancellationToken);
                     var locked = await SitePublicLinkAccess.LockSiteAsync(db, siteId, cancellationToken);
                     if (locked is null)
                     {
@@ -556,10 +574,13 @@ public sealed class SiteTools(
                         throw McpToolException.RevisionConflict("Site release changed concurrently during publish.", currentRevisionId: latest);
                     }
 
+                    var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
                     await SiteIndexQueue.EnqueueAsync(
-                        db, siteId, release.Id, clock.GetUtcNow(), IndexChangePolicy.QuietPeriod(configuration), cancellationToken);
+                        db, siteId, release.Id, clock.GetUtcNow(), quietPeriod, cancellationToken);
+                    await SearchDocs.UpsertSiteAsync(siteId, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                     committed = true;
+                    wakeupBus?.WakeIfImmediate(IndexWakeupLane.SiteFast, quietPeriod);
 
                     return new SitePublishResultDto(
                         siteId,
@@ -623,6 +644,7 @@ public sealed class SiteTools(
         }
 
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await SiteLexicalIndexWorker.LockSiteAsync(db, siteId, cancellationToken);
         var locked = await SitePublicLinkAccess.LockSiteAsync(db, siteId, cancellationToken);
         if (locked is null)
         {
@@ -645,9 +667,12 @@ public sealed class SiteTools(
             throw McpToolException.RevisionConflict("Site release changed concurrently during rollback.", currentRevisionId: latest);
         }
 
+        var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
         await SiteIndexQueue.EnqueueAsync(
-            db, siteId, releaseId, clock.GetUtcNow(), IndexChangePolicy.QuietPeriod(configuration), cancellationToken);
+            db, siteId, releaseId, clock.GetUtcNow(), quietPeriod, cancellationToken);
+        await SearchDocs.UpsertSiteAsync(siteId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        wakeupBus?.WakeIfImmediate(IndexWakeupLane.SiteFast, quietPeriod);
 
         return new SiteReleaseRestoredDto(siteId, releaseId, BuildSiteUrl(site), "restored");
     }

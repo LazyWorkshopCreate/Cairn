@@ -42,6 +42,19 @@ internal static class IndexMetadata
     internal static bool HasSafeMetadata(this FileSearchProjection? row, Guid currentRevision) =>
         row is not null && row.TargetRevisionId == currentRevision && EvaluateFile(row).IsSafe;
 
+    internal static bool IsSafeFileMetadata(
+        Guid targetRevisionId, Guid currentRevision, Guid? indexedRevisionId, Guid? generatedRevisionId,
+        string? policyVersion, FileIndexState state, DateTimeOffset? securityScannedAt,
+        string securityRiskLevel, string? lastErrorCode) =>
+        targetRevisionId == currentRevision
+        && indexedRevisionId == targetRevisionId
+        && generatedRevisionId != null
+        && policyVersion == DeepSeekSummaryClient.PolicyVersion
+        && state == FileIndexState.Complete
+        && securityScannedAt != null
+        && securityRiskLevel == ContentSecurityScanner.RiskNone
+        && (lastErrorCode == null || lastErrorCode == FileSearchChunkMaintenance.NoChunksErrorCode);
+
     internal static bool HasSafeMetadata(this SiteSearchProjection? row, Guid currentRelease) =>
         row is not null && row.TargetReleaseId == currentRelease && EvaluateSite(row).IsSafe;
 

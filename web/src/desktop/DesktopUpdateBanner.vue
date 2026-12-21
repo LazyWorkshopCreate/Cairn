@@ -45,10 +45,11 @@ function remindLater() {
   >
     <div class="desktop-update-copy">
       <strong>{{ headline }}</strong>
-      <span v-if="desktopUpdateState.notes" class="desktop-update-notes">{{ desktopUpdateState.notes }}</span>
+      <span v-if="desktopUpdateState.downloadFeedback" class="desktop-update-notes">{{ desktopUpdateState.downloadFeedback }}</span>
+      <span v-else-if="desktopUpdateState.notes" class="desktop-update-notes">{{ desktopUpdateState.notes }}</span>
     </div>
     <div class="desktop-update-actions">
-      <button type="button" class="primary-button desktop-update-download" @click="downloadLatest">下载新版</button>
+      <button type="button" class="primary-button desktop-update-download" :disabled="desktopUpdateState.downloading" @click="downloadLatest">{{ desktopUpdateState.downloading ? '下载中…' : '下载新版' }}</button>
       <button v-if="!isRequired" type="button" class="secondary-button desktop-update-dismiss" @click="remindLater">稍后提醒</button>
     </div>
   </div>

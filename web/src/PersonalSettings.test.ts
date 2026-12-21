@@ -1,7 +1,9 @@
-import { createApp, h, nextTick, type App } from 'vue'
+import { createApp, h, nextTick, ref, type App } from 'vue'
 import { afterEach, expect, it, vi } from 'vitest'
 import { api } from './api'
 import { confirmAction } from './dialog'
+import { updateDesktopConnectivity } from './desktop/bridge'
+import { layoutState } from './mobile/layout'
 import PersonalSettings from './PersonalSettings.vue'
 
 vi.mock('./api', async original => ({ ...await original<typeof import('./api')>(), api: vi.fn() }))
@@ -9,28 +11,120 @@ vi.mock('./dialog', () => ({ confirmAction: vi.fn() }))
 const request = vi.mocked(api)
 const confirm = vi.mocked(confirmAction)
 const apps: App[] = []
+const initialLayout = layoutState.level
 
 afterEach(() => {
   apps.splice(0).forEach(app => app.unmount())
   document.body.replaceChildren()
+  vi.unstubAllGlobals()
+  layoutState.level = initialLayout
+  updateDesktopConnectivity('online')
   vi.resetAllMocks()
 })
 
-function mount(hostManaged = false, sessions: unknown[] = []) {
+function mount(hostManaged = false, sessions: unknown[] = [], collapsed = ref(false)) {
   const initial = { enabled: false, effectiveLanListening: hostManaged, effectiveLanHttpEnabled: false,
     restartRequired: false, hostManaged }
   request.mockImplementation(async (path, options) => {
     if (path.endsWith('/config')) return { canonicalOrigin: 'http://127.0.0.1:18760' }
     if (path.endsWith('/web-sessions')) return sessions
+    if (path === '/v1/shares' || path.endsWith('/devices')) return []
+    if (path.startsWith('/v1/agent-rule-templates?')) return { items: [], canManage: true, pageSize: 20, total: 0 }
     return options?.method === 'PUT' ? { ...initial, enabled: true, restartRequired: true } : initial
   })
   const root = document.createElement('div')
   document.body.append(root)
-  const app = createApp({ render: () => h(PersonalSettings) })
+  const app = createApp({ render: () => h(PersonalSettings, { railCollapsed: collapsed.value }) })
   app.mount(root)
   apps.push(app)
   return root
 }
+
+it('moves a single tablist in and out of the rail without resetting the pairing draft', async () => {
+  const rail = document.createElement('div')
+  rail.id = 'module-navigation'
+  document.body.append(rail)
+  const collapsed = ref(false)
+  layoutState.level = 'wide'
+  const root = mount(false, [], collapsed)
+  await vi.waitFor(() => expect(root.querySelector('#pairing-name')).not.toBeNull())
+  const name = root.querySelector<HTMLInputElement>('#pairing-name')!
+  name.value = '平板'
+  name.dispatchEvent(new Event('input'))
+  const tabs = rail.querySelectorAll<HTMLButtonElement>('[role=tab]')
+  expect(Array.from(tabs, button => button.textContent)).toEqual([
+    '连接与配对', '已配对设备', '浏览器会话', 'MCP 令牌', '分享链接', 'Agent 规则模板',
+  ])
+  tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
+  expect(document.activeElement).toBe(tabs[1])
+  expect(tabs[0]!.getAttribute('aria-selected')).toBe('true')
+  collapsed.value = true
+  await nextTick()
+  expect(root.querySelector('[role=tab]')).toBe(tabs[0])
+  expect(rail.querySelector('[role=tab]')).toBeNull()
+  collapsed.value = false
+  layoutState.level = 'compact'
+  await nextTick()
+  expect(root.querySelector('[role=tablist]')?.getAttribute('aria-orientation')).toBe('horizontal')
+  tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))
+  expect(document.activeElement).toBe(tabs[5])
+  layoutState.level = 'wide'
+  await nextTick()
+  expect(rail.querySelector('[role=tab]')).toBe(tabs[0])
+  expect(name.value).toBe('平板')
+  expect(root.querySelector('#pairing-name')).toBe(name)
+  expect(request).toHaveBeenCalledTimes(2)
+})
+
+it('only requests desktop settings when connected, without fetching browser credentials', async () => {
+  vi.stubGlobal('__CAIRN_DESKTOP__', true)
+  updateDesktopConnectivity('network_offline')
+  const root = mount()
+  const tabs = root.querySelectorAll<HTMLButtonElement>('[role=tab]')
+  expect(Array.from(tabs, tab => tab.textContent)).toEqual(['分享链接', 'Agent 规则模板'])
+  expect(root.textContent).toContain('当前离线')
+  expect(root.querySelector('#pairing-target, [role=switch], .mcp-token-form')).toBeNull()
+  tabs[1]!.click()
+  await nextTick()
+  expect(request).not.toHaveBeenCalled()
+  updateDesktopConnectivity('online')
+  await vi.waitFor(() => expect(root.textContent).toContain('还没有规则模板'))
+  tabs[0]!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('暂无分享链接'))
+  const paths = request.mock.calls.map(([path]) => path)
+  expect(paths).toContain('/v1/shares')
+  expect(paths.some(path => path.startsWith('/v1/agent-rule-templates?'))).toBe(true)
+  expect(paths.some(path => path.startsWith('/v1/auth/'))).toBe(false)
+})
+
+it('keeps a failed list distinct from an empty one and lets the owner retry', async () => {
+  const root = mount()
+  await vi.waitFor(() => expect(root.querySelector('#pairing-name')).not.toBeNull())
+  request.mockRejectedValueOnce(new Error('暂时无法连接'))
+  root.querySelector<HTMLButtonElement>('#settings-tab-devices')!.click()
+  await vi.waitFor(() => expect(root.querySelector('[role=alert]')?.textContent).toBe('暂时无法连接'))
+  expect(root.textContent).not.toContain('暂无配对设备')
+  root.querySelector<HTMLButtonElement>('.settings-message button')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('暂无配对设备'))
+  expect(root.querySelector('[role=alert]')).toBeNull()
+})
+
+it('cancels a pending list request and ignores its failure after switching tabs', async () => {
+  const root = mount()
+  await vi.waitFor(() => expect(root.querySelector('#pairing-name')).not.toBeNull())
+  let fail!: (reason: Error) => void
+  request.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+  root.querySelector<HTMLButtonElement>('#settings-tab-devices')!.click()
+  await nextTick()
+  const options = request.mock.calls.at(-1)?.[1]
+  expect(options?.signal?.aborted).toBe(false)
+  root.querySelector<HTMLButtonElement>('#settings-tab-web-sessions')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('暂无浏览器会话'))
+  expect(options?.signal?.aborted).toBe(true)
+  fail(new Error('过期请求'))
+  await nextTick()
+  expect(root.textContent).not.toContain('过期请求')
+})
 
 it('confirms enabling LAN and distinguishes persisted preference from effective access', async () => {
   const root = mount()
@@ -78,4 +172,19 @@ it('shows both the current browser and OIDC labels when they apply', async () =>
   tab.click()
   await vi.waitFor(() => expect([...root.querySelectorAll('.settings-pane strong')].map(label => label.textContent))
     .toEqual(['当前浏览器 · OIDC 登录', 'OIDC 登录', '当前浏览器']))
+})
+
+it('filters empty userAgent values in browser sessions and shows a copy link button for generated pairing links', async () => {
+  const sessions = [{ id: 's1', current: true, loginMethod: 'loopback', userAgent: '   ', refreshExpiresAt: '2026-06-20T00:00:00Z' }]
+  const root = mount(false, sessions)
+  await vi.waitFor(() => expect(root.querySelector('[role=switch]')).not.toBeNull())
+  request.mockResolvedValueOnce({ code: 'abc', link: 'https://cairn.example.test/pair-web#k=xyz', expiresAt: '2026-06-20T00:00:00Z' })
+  root.querySelector<HTMLButtonElement>('.pairing-form button[type=submit]')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('复制配对链接'))
+  root.querySelector<HTMLButtonElement>('#settings-tab-web-sessions')!.click()
+  await vi.waitFor(() => {
+    const meta = root.querySelector('.settings-copy p')?.textContent ?? ''
+    expect(meta.startsWith(' · ')).toBe(false)
+    expect(meta.length).toBeGreaterThan(0)
+  })
 })

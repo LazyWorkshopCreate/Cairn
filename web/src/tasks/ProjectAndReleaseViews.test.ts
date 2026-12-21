@@ -216,4 +216,23 @@ describe('Project editor hydration and command replay', () => {
     submit(root)
     expect(mock.mock.calls.filter(([, init]) => init?.method === 'PATCH')).toHaveLength(1)
   })
+
+  it('keeps ReleaseFormDialog submit enabled on create with writable projects and jumps back to projectId from site tab', async () => {
+    const root = mount(() => h(ReleaseFormDialog, {
+      mode: 'create',
+      scope: 'all',
+      projects: [{ id: 'p1', name: '项目一' }, { id: 'p2', name: '项目二' }],
+    }))
+    await flush()
+    const tabs = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+    expect(tabs[0].classList.contains('active')).toBe(true)
+    tabs[1].click()
+    await flush()
+    expect(tabs[1].classList.contains('active')).toBe(true)
+    expect(button(root, '登记版本').disabled).toBe(false)
+    submit(root)
+    await flush()
+    expect(tabs[0].classList.contains('active')).toBe(true)
+    expect(root.querySelector('[data-field="projectId"]')?.closest('[data-form-tab="basic"]')).not.toBeNull()
+  })
 })

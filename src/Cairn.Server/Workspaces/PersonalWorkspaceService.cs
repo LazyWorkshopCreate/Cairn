@@ -1,12 +1,18 @@
 using Cairn.Server.Data;
 using Cairn.Server.Files;
 using Cairn.Server.Identity;
+using Cairn.Server.Indexing;
 using Microsoft.EntityFrameworkCore;
 
 namespace Cairn.Server.Workspaces;
 
-public sealed class PersonalWorkspaceService(CairnDbContext db, FileTreeService tree, TimeProvider clock)
+public sealed class PersonalWorkspaceService(
+    CairnDbContext db,
+    FileTreeService tree,
+    TimeProvider clock,
+    SearchDocumentWriter? searchDocs = null)
 {
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
     internal async Task SeedAsync(CancellationToken ct)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
@@ -38,15 +44,21 @@ public sealed class PersonalWorkspaceService(CairnDbContext db, FileTreeService 
             ? new(cleanName, valid.Description, valid.Tags) : null;
     }
 
-    internal async Task<bool> UpdateMetadataAsync(Guid ownerId, Guid workspaceId, long expectedVersion,
+    internal Task<bool> UpdateMetadataAsync(Guid ownerId, Guid workspaceId, long expectedVersion,
         WorkspaceMetadata metadata, CancellationToken ct) =>
-        await WorkspaceAccessService.ReadableBy(db, ownerId)
-            .Where(item => item.Id == workspaceId && item.MetadataVersion == expectedVersion)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(item => item.Name, metadata.Name)
-                .SetProperty(item => item.Description, metadata.Description)
-                .SetProperty(item => item.Tags, metadata.Tags)
-                .SetProperty(item => item.MetadataVersion, item => item.MetadataVersion + 1), ct) == 1;
+        SearchDocumentWriter.ExecuteAtomicAsync(db, async token =>
+        {
+            var updated = await WorkspaceAccessService.ReadableBy(db, ownerId)
+                .Where(item => item.Id == workspaceId && item.MetadataVersion == expectedVersion)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.Name, metadata.Name)
+                    .SetProperty(item => item.Description, metadata.Description)
+                    .SetProperty(item => item.Tags, metadata.Tags)
+                    .SetProperty(item => item.MetadataVersion, item => item.MetadataVersion + 1), token) == 1;
+            if (updated)
+                await SearchDocs.UpsertWorkspaceAsync(workspaceId, token);
+            return updated;
+        }, ct);
 
     internal sealed record WorkspaceMetadata(string Name, string Description, string[] Tags);
 
@@ -69,6 +81,8 @@ public sealed class PersonalWorkspaceService(CairnDbContext db, FileTreeService 
         var changed = await WorkspaceAccessService.OwnedBy(db, ownerId)
             .Where(w => w.Id == workspaceId && w.ArchivedAt == null)
             .ExecuteUpdateAsync(setters => setters.SetProperty(w => w.ArchivedAt, clock.GetUtcNow()), ct);
+        if (changed == 1)
+            await SearchDocs.DeleteWorkspaceAsync(workspaceId, ct);
         await transaction.CommitAsync(ct);
         return changed == 1;
     }
@@ -89,6 +103,7 @@ public sealed class PersonalWorkspaceService(CairnDbContext db, FileTreeService 
         db.Workspaces.Add(workspace);
         await db.SaveChangesAsync(ct);
         await tree.EnsureRootAsync(workspace.Id, ct);
+        await SearchDocs.UpsertWorkspaceAsync(workspace, ct);
         return workspace;
     }
 }

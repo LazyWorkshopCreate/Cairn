@@ -1,0 +1,70 @@
+/* 设计样张的变量表。用 .cairn-spec 限定范围，避免改变宿主页面。 */
+.cairn-spec {
+  /* 标志和展示材料 */
+  --brand-pine: #0b6b5f;
+  --brand-ochre: #d8760a;
+  --brand-gold: #ffc169;
+  --brand-ink: #102e2a;
+  --brand-paper: #fbf8f1;
+
+  /* 沿用工作台的语义色 */
+  --accent: var(--brand-pine);
+  --accent-hover: #07554b;
+  --accent-soft: #edf4f1;
+  --ink: #16181d;
+  --ink-2: #353b44;
+  --muted: #6b7280;
+  --canvas: #f7f8f8;
+  --surface: #ffffff;
+  --line: #e7e9ec;
+  --control-border: #d4d8dd;
+  --control-focus: var(--accent);
+  --danger: #b42318;
+
+  /* 建议补充的关键边界与状态色 */
+  --control-edge: #758781;
+  --warning-ink: #5a420d;
+  --warning-surface: #fff9e8;
+  --error-ink: #8c2424;
+  --error-surface: #fbeceb;
+
+  /* 字体优先使用本机资源 */
+  --font-ui: Inter, "Noto Sans SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-code: "Cascadia Code", Consolas, ui-monospace, monospace;
+  --font-title: 15px;
+  --font-body: 13px;
+  --font-meta: 12px;
+  --mobile-font-body: 16px;
+  --mobile-font-support: 14px;
+  --mobile-font-meta: 12px;
+
+  /* 布局和交互 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --control-radius: 6px;
+  --dialog-radius: 10px;
+  --control-height: 34px;
+  --control-height-compact: 28px;
+  --control-height-icon: 26px;
+  --tap-min: 44px;
+  --tap-primary: 48px;
+  --ease-control: 160ms ease;
+}
+
+.cairn-spec[data-layout="compact"],
+.cairn-spec [data-layout="compact"] {
+  --control-height: var(--tap-min);
+  --control-height-compact: var(--tap-min);
+  --control-height-icon: var(--tap-min);
+  --font-title: var(--mobile-font-body);
+  --font-body: var(--mobile-font-body);
+  --font-meta: var(--mobile-font-meta);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cairn-spec { --ease-control: 0s; }
+}

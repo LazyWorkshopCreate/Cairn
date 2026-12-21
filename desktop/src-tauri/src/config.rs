@@ -148,14 +148,15 @@ impl reqwest::dns::Resolve for PrivateDns {
     }
 }
 
-pub fn http_client(server: Option<&Url>) -> Result<reqwest::Client> {
-    use std::{sync::Arc, time::Duration};
-    let mut builder = reqwest::Client::builder()
+fn build_http_client(
+    server: Option<&Url>,
+    builder: reqwest::ClientBuilder,
+) -> Result<reqwest::Client> {
+    use std::sync::Arc;
+    let mut builder = builder
         .user_agent(concat!("cairn-desktop/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .connect_timeout(Duration::from_secs(3))
-        .timeout(Duration::from_secs(30));
+        .no_proxy();
     if let Some(url) = server.filter(|url| url.scheme() == "http") {
         match url.host_str() {
             Some("localhost") => {
@@ -171,6 +172,26 @@ pub fn http_client(server: Option<&Url>) -> Result<reqwest::Client> {
         }
     }
     builder.build().map_err(Into::into)
+}
+
+pub fn http_client(server: Option<&Url>) -> Result<reqwest::Client> {
+    use std::time::Duration;
+    build_http_client(
+        server,
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(30)),
+    )
+}
+
+pub fn download_http_client(server: Option<&Url>) -> Result<reqwest::Client> {
+    use std::time::Duration;
+    build_http_client(
+        server,
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(60)),
+    )
 }
 
 pub fn instance_origin(server: &Url, instance_id: &str) -> String {

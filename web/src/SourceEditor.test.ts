@@ -40,6 +40,7 @@ describe('SourceEditor MS1 compact wrapping & formatting helpers', () => {
     await vi.waitFor(() => expect(mount.querySelector('.cm-lineWrapping')).not.toBeNull())
 
     const host = mount.querySelector<HTMLElement>('.source-editor')
+    expect(host?.querySelector('.cm-content')?.getAttribute('aria-label')).toBe('文档源码')
     expect(host?.dataset.lineWrapping).toBe('true')
     expect(host?.dataset.compact).toBe('true')
 

@@ -739,7 +739,7 @@ function describe(r: ReleaseEntry) {
 .status-in_progress .status-dot { background: var(--accent); }
 .status-done { background: #ecfdf3; color: #15803d; }
 .status-done .status-dot { background: #16a34a; }
-.status-canceled { background: #f4f4f5; color: #71717a; }
+.status-canceled { background: #f4f4f5; color: #52525b; }
 .status-canceled .status-dot { background: #a1a1aa; }
 
 .alert-box {

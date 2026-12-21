@@ -44,9 +44,9 @@ describe('WorkbenchView async race guards (SOL-R1-22)', () => {
 
   it('wires guards into WorkbenchView tree fetches, deep-link re-resolve and preview image aborts', () => {
     const source = readFileSync(resolve(__dirname, '../WorkbenchView.vue'), 'utf8')
-    // 树懒加载在 await 之后必须校验代次，旧空间响应不得写回 rootId / loadedNodePaths。
-    expect(source).toMatch(/const token = treeGuard\.token\(\)[\s\S]{0,1200}?await api<\{ parentId: string; nodes:/)
-    expect(source).toMatch(/if \(!treeGuard\.isCurrent\(token\)\) \{ resolve\(\[\]\); return \}/)
+    // 代次与写回行为由 knowledgeBrowser.test.ts 用真实的并发读取覆盖。
+    expect(source).toContain('await fileLevels.read(parent)')
+    expect(source).toContain('fileLevels.reset(workspaceId.value)')
     // 深链打开失败时必须绕过缓存做一次权威解析。
     expect(source).toContain('resolveNodePath(workspaceId.value, fileId, { authoritative: true })')
     expect(source).toMatch(/async function resolveNodePath\([\s\S]{0,400}?authoritative\?: boolean/)

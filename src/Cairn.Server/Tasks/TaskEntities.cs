@@ -11,6 +11,8 @@ public sealed class ProjectTask
     public Guid? AssigneeId { get; set; }
     public DateOnly? PlannedStartDate { get; set; }
     public DateOnly? DueDate { get; set; }
+    public DateOnly? ScheduleStart { get; private set; }
+    public DateOnly? ScheduleEnd { get; private set; }
     public string Status { get; set; } = "todo";
     public string StatusCategory { get; set; } = "todo";
     public Guid CreatedBy { get; set; }

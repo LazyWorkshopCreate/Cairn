@@ -16,8 +16,10 @@ public sealed class TreeTools(
     CairnDbContext db,
     FileTreeService tree,
     TimeProvider clock,
-    McpRequestContext ctx)
+    McpRequestContext ctx,
+    SearchDocumentWriter? searchDocs = null)
 {
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
     [McpServerTool(Name = "tree_get", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Browse a workspace folder up to specified depth (1-5). Returns node IDs, paths, treeVersion tags ('vN'), and currentRevisionId values." + CairnAccessPolicy.ReadHint)]
     public async Task<TreeGetDto> GetTree(
@@ -44,9 +46,9 @@ public sealed class TreeTools(
                 ?? throw McpToolException.Validation("Invalid folder path.");
             startNode = await tree.ResolveAsync(workspaceId, segments, cancellationToken)
                 ?? throw McpToolException.NotFound("Folder path not found in workspace.");
-            if (startNode.Kind != FileNodeKind.Folder)
+            if (startNode.Kind is not (FileNodeKind.Folder or FileNodeKind.Markdown or FileNodeKind.Html))
             {
-                throw McpToolException.Validation("Target path refers to a file, not a folder.", "Pass a folder path or use 'file_get'.");
+                throw McpToolException.Validation("Target path refers to a media or binary asset, not a folder or document.", "Pass a folder or document path or use 'file_get'.");
             }
         }
 
@@ -155,9 +157,9 @@ public sealed class TreeTools(
 
                 if (existing is not null)
                 {
-                    if (existing.Kind != FileNodeKind.Folder)
+                    if (existing.Kind is not (FileNodeKind.Folder or FileNodeKind.Markdown or FileNodeKind.Html))
                     {
-                        throw McpToolException.Conflict("path_conflict", $"A non-folder node already occupies '{segment}'.");
+                        throw McpToolException.Conflict("path_conflict", $"A media or binary asset already occupies '{segment}'.");
                     }
                     current = existing;
                     continue;
@@ -218,13 +220,20 @@ public sealed class TreeTools(
             ?? throw McpToolException.Validation("Invalid description or tags.");
         var expectedVersion = McpRequestContext.ParseVersionMatch(ifMatch, 'v', node.TreeVersion, "node");
 
-        var changed = await db.FileNodes
-            .Where(item => item.Id == nodeId && item.WorkspaceId == workspaceId
-                && item.TreeVersion == expectedVersion && item.DeletedAt == null)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(item => item.Description, metadata.Description)
-                .SetProperty(item => item.Tags, metadata.Tags)
-                .SetProperty(item => item.TreeVersion, item => item.TreeVersion + 1), cancellationToken);
+        var changed = await SearchDocumentWriter.ExecuteAtomicAsync(db, async ct =>
+        {
+            await FileSearchChunkMaintenance.LockWorkspaceAsync(db, workspaceId, ct);
+            var updated = await db.FileNodes
+                .Where(item => item.Id == nodeId && item.WorkspaceId == workspaceId
+                    && item.TreeVersion == expectedVersion && item.DeletedAt == null)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.Description, metadata.Description)
+                    .SetProperty(item => item.Tags, metadata.Tags)
+                    .SetProperty(item => item.TreeVersion, item => item.TreeVersion + 1), ct);
+            if (updated == 1 && node.Kind != FileNodeKind.Folder)
+                await SearchDocs.UpsertFileNodeAsync(nodeId, ct);
+            return updated;
+        }, cancellationToken);
         if (changed != 1)
         {
             var latest = await db.FileNodes.AsNoTracking()
@@ -363,6 +372,8 @@ public sealed class TreeTools(
                     }
 
                     var newPath = await ctx.ResolveActivePathAsync(workspaceId, node, ct);
+                    if (movedOrRenamed)
+                        await SearchDocs.RefreshFileSubtreePathsAsync(node.Id, ct);
                     var result = new NodeMovedDto(
                         node.Id,
                         targetParentId,
@@ -453,6 +464,7 @@ public sealed class TreeTools(
                 FormattableString cmd = $"WITH RECURSIVE descendants AS (SELECT \"Id\" FROM file_nodes WHERE \"ParentId\" = {nodeId} UNION ALL SELECT child.\"Id\" FROM file_nodes child JOIN descendants parent ON child.\"ParentId\" = parent.\"Id\") UPDATE file_nodes SET \"DeletedAt\" = {now}, \"TreeVersion\" = \"TreeVersion\" + 1 WHERE \"Id\" IN (SELECT \"Id\" FROM descendants) AND \"DeletedAt\" IS NULL";
                 var deletedDescendants = await db.Database.ExecuteSqlInterpolatedAsync(cmd, ct);
                 await FileSearchChunkMaintenance.DeleteSubtreeAsync(db, nodeId, ct);
+                await SearchDocs.DeleteFileSubtreeAsync(nodeId, ct);
                 await transaction.CommitAsync(ct);
 
                 return new NodeDeletedDto(workspaceId, nodeId, true, 1 + deletedDescendants);

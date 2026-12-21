@@ -1,58 +1,31 @@
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { ElDialog } from 'element-plus'
 import AgentInstructionsSection from './AgentInstructionsSection.vue'
 import { api, raw, ApiError, isHighRiskTag, securityCategoryLabel, securitySourceLabel, type SecurityScanInfo } from './api'
 import { confirmAction } from './dialog'
-import { isDesktopShell } from './platform'
-import { openExternal } from './desktop/bridge'
+import { isDesktopShell, resolveServerUrl } from './platform'
+import { activeServerPublicMode, openSiteInBrowser, previewSiteRelease, releaseTag, restoreSiteRelease,
+  type PublicMode, type Site, type SiteTab as Tab, type Release, type SiteCspPolicy } from './sites/siteReleases'
+import UiIcon from './shared/UiIcon.vue'
+import { sessionStatus } from './desktop/session'
 import { errorText } from './desktop/errors'
-import { fieldName, FormFieldError } from './shared/formValidation'
+import { fieldName, FormFieldError, moveTabFocus } from './shared/formValidation'
 import { layoutState } from './mobile/layout'
 
 withDefaults(defineProps<{ trigger?: boolean }>(), { trigger: true })
 const isCompact = computed(() => layoutState.level === 'compact')
 const emit = defineEmits<{ closed: [] }>()
-type Role = 1 | 2 | 3 | 4
-type Tab = 'basic' | 'csp' | 'agent' | 'releases' | 'index' | 'public'
-type PublicMode = 'private' | 'links' | 'direct'
-interface SiteCspPolicy { allowWasm: boolean; allowWorkers: boolean; allowSelfFrames: boolean;
-  scriptOrigins: string[]; connectOrigins: string[] }
-interface Site {
-  id: string
-  title: string
-  description: string
-  tags: string[]
-  metadataVersion: number
-  isPublic: boolean
-  publicLinksOnly: boolean
-  currentReleaseId: string | null
-  role: Role
-
-  customSubdomain?: string | null
-  customSubdomainActive?: boolean
-  siteUrl?: string | null
-  defaultSiteUrl?: string | null
-  wildcardDomainSuffix?: string | null
-  wildcardEnabled?: boolean
-  cspPolicy?: SiteCspPolicy
-  ownerUserId?: string
-  ownerDisplayName?: string
-  canManage?: boolean
-  isOwner?: boolean
-
-  canDelete?: boolean
-
-  canManageVisibility?: boolean
-  canManageDomainAndCsp?: boolean
-}
-interface Release { id: string; createdAt: string; fileCount: number }
 interface SiteIndex { generationState: string; textIndexed: boolean; summary: string | null; tags: string[]; securityScan?: SecurityScanInfo }
 interface PublicLink { id: string; url: string; requiresCode: boolean; createdAt: string;
   expiresAt: string | null; revokedAt: string | null; pausedAt: string | null }
 
 const open = ref(false)
 const tab = ref<Tab>('basic')
+const tabBar = ref<HTMLElement>()
+watch([tab, tabBar], () => {
+  tabBar.value?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}, { flush: 'post' })
 const agentRules = ref<InstanceType<typeof AgentInstructionsSection>>()
 const creating = ref(false)
 const selected = ref<Site | null>(null)
@@ -276,18 +249,20 @@ async function show() {
   if (agentRules.value && !(await agentRules.value.confirmLeave())) return
   siteSeq++
   syncBusy()
+  accessCode.value = ''
   creating.value = true; selected.value = null; releases.value = []; publicLinks.value = []; index.value = null
   createTitle.value = ''; tab.value = 'basic'; error.value = ''; message.value = ''
   open.value = true
 }
 
-async function openFor(siteId: string) {
+async function openFor(siteId: string, initialTab: Tab = 'basic') {
   if (agentRules.value && !(await agentRules.value.confirmLeave())) return
   const expectedSeq = ++siteSeq
   syncBusy()
 
+  accessCode.value = ''
   creating.value = false; selected.value = null; releases.value = []; publicLinks.value = []; index.value = null
-  tab.value = 'basic'; open.value = true
+  tab.value = initialTab; open.value = true
   await execute(
     () => loadSite(siteId, expectedSeq),
     true,
@@ -335,6 +310,7 @@ async function loadSite(siteId: string, seq: number, { localVersionBumpFrom }: {
     draftPublicMode.value = activeServerPublicMode(site)
   }
   selected.value = site
+  if (!visibleTabs.value.some(([name]) => name === tab.value)) tab.value = 'basic'
   index.value = null; releases.value = []; publicLinks.value = []
   const isCurrentSite = () =>
     seq === siteSeq && !creating.value && open.value && selected.value?.id === siteId
@@ -349,6 +325,11 @@ async function loadSite(siteId: string, seq: number, { localVersionBumpFrom }: {
 }
 
 async function create() {
+  if (!createTitle.value.trim()) {
+    error.value = '请输入站点标题。'
+    document.getElementById('site-create-title')?.focus()
+    return
+  }
   const expectedSeq = siteSeq
   const isCurrentCreate = () => expectedSeq === siteSeq && open.value
   await execute(async () => {
@@ -384,6 +365,12 @@ async function saveBasicSettings() {
     if (metadata.tags.length > 20 || metadata.tags.some(tag => tag.length > 40)) {
       throw new FormFieldError('tags', '最多可填写 20 个标签，每个标签须为 1–40 个字符。')
     }
+    if (agentRules.value && !agentRules.value.validateDraft()) {
+      tab.value = 'agent'
+      await nextTick()
+      agentRules.value.focusEditor()
+      return
+    }
     try {
       if (shouldSaveMetadata) {
         const updated = await api<MetadataBaseline>(`/v1/sites/${siteId}/metadata`, {
@@ -416,12 +403,18 @@ async function saveBasicSettings() {
     }
     if (!isCurrent()) return
     if (agentRules.value && !await agentRules.value.saveDraft()) {
-      if (isCurrent()) tab.value = 'agent'
+      if (isCurrent()) {
+        tab.value = 'agent'
+        await nextTick()
+        agentRules.value.focusEditor()
+      }
       return
     }
     await loadSite(siteId, expectedSeq)
     if (!isCurrent()) return
-    message.value = '站点设置已保存。'
+    message.value = subdomainChanged.value
+      ? '站点设置已保存。（自定义子域草稿尚未单独保存）'
+      : '站点设置已保存。'
   }, false, isCurrent, expectedSeq)
 }
 
@@ -444,7 +437,6 @@ async function removeSite() {
   }, false, isCurrent, expectedSeq)
 }
 
-function releaseTag(id: string) { return `"${id.replaceAll('-', '')}"` }
 async function publish(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -472,19 +464,16 @@ async function publish(event: Event) {
 }
 async function restore(release: Release) {
   const site = selected.value
-  if (!site?.currentReleaseId || !canPublish.value) return
+  if (!site?.currentReleaseId || !canPublish.value || release.id === site.currentReleaseId) return
   const siteId = site.id
   const expectedSeq = siteSeq
   const releaseId = site.currentReleaseId
   const isCurrent = () => expectedSeq === siteSeq && !creating.value && open.value && selected.value?.id === siteId
-  if (!await confirmAction(`确定回退到 ${new Date(release.createdAt).toLocaleString()} 的版本吗？`, '回退站点版本')) return
+  if (!await confirmAction(`确定回滚到 ${new Date(release.createdAt).toLocaleString()} 的版本吗？当前版本将保留在发布记录中，访问范围不变。`, '回滚站点版本')) return
   if (!isCurrent()) return
   await execute(async () => {
-    const response = await raw(`/v1/sites/${siteId}/releases/${release.id}/restore`, {
-      method: 'POST', headers: { 'If-Match': releaseTag(releaseId) }
-    })
+    await restoreSiteRelease(siteId, releaseId, release.id)
     if (!isCurrent()) return
-    if (!response.ok) throw new Error(`回退失败（${response.status}）。`)
     await loadSite(siteId, expectedSeq)
     if (!isCurrent()) return
     message.value = '已回退到所选版本。'
@@ -539,14 +528,17 @@ async function disablePublic() {
 async function toggleLink(link: PublicLink) {
   const siteId = selected.value?.id
   if (!siteId) return
+  const expectedSeq = siteSeq
+  const isCurrent = () => expectedSeq === siteSeq && !creating.value && open.value && selected.value?.id === siteId
   await execute(async () => {
     await api('/v1/sites/' + siteId + '/public-links/' + link.id + '/state', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ state: link.pausedAt ? 'active' : 'paused' })
     })
+    if (!isCurrent()) return
     const next = await api<PublicLink[]>('/v1/sites/' + siteId + '/public-links')
-    if (selected.value?.id === siteId) publicLinks.value = next
-  })
+    if (isCurrent()) publicLinks.value = next
+  }, false, isCurrent, expectedSeq)
 }
 
 async function revokeLink(link: PublicLink) {
@@ -564,10 +556,6 @@ async function revokeLink(link: PublicLink) {
     if (!isCurrent()) return
     message.value = '短链接已撤销。'
   }, false, isCurrent, expectedSeq)
-}
-function activeServerPublicMode(site: Site): PublicMode {
-  if (!site.isPublic) return 'private'
-  return site.publicLinksOnly ? 'links' : 'direct'
 }
 async function switchPublicMode(next: PublicMode) {
   const site = selected.value
@@ -657,45 +645,45 @@ async function saveCustomSubdomain(subdomain: string | null = customSubdomainInp
 function parseOriginLines(rawText: string): string[] {
   return rawText.split(/[\r\n,，]+/).map(item => item.trim()).filter(Boolean)
 }
-function absoluteUrl(url: string) { return new URL(url, window.location.origin).href }
+const desktopShell = isDesktopShell()
+const desktopServerOrigin = ref('')
+async function ensureDesktopOrigin() {
+  if (!desktopShell || desktopServerOrigin.value) return desktopServerOrigin.value
+  try {
+    desktopServerOrigin.value = (await sessionStatus()).server || ''
+  } catch { /* ignore when session status is unavailable */ }
+  return desktopServerOrigin.value
+}
+onMounted(() => { void ensureDesktopOrigin() })
+function absoluteUrl(url: string) { return resolveServerUrl(url, desktopShell ? desktopServerOrigin.value : null) }
 
 async function copyLink(url: string, successText = '短链接已复制。') {
+  if (desktopShell) await ensureDesktopOrigin()
   try { await navigator.clipboard.writeText(absoluteUrl(url)); message.value = successText }
   catch { error.value = '无法复制，请手动选择链接。' }
 }
 const historicalPreview = ref('')
 async function previewRelease(release: Release) {
-  const siteId = selected.value?.id
-  if (!siteId) return
+  const site = selected.value
+  const seq = siteSeq
+  if (!site || desktopShell) return
+  historicalPreview.value = ''
   await execute(async () => {
-    const result = await api<{ url: string }>('/v1/sites/' + siteId + '/releases/' + release.id + '/preview', { method: 'POST' })
-    if (selected.value?.id === siteId) historicalPreview.value = result.url
+    const url = await previewSiteRelease(site.id, release.id, true)
+    if (seq === siteSeq && open.value) historicalPreview.value = url
   })
 }
 async function visit() {
   const site = selected.value
+  const seq = siteSeq
   if (!site?.currentReleaseId) return
-  const siteId = site.id
-  const expectedSeq = siteSeq
-  const isCurrent = () => expectedSeq === siteSeq && !creating.value && open.value && selected.value?.id === siteId
-  const desktopShell = isDesktopShell()
-  const popup = desktopShell ? null : window.open('', '_blank')
-  if (popup) popup.opener = null
-  await execute(async () => {
-    try {
-      const result = await api<{ url: string }>(`/v1/sites/${siteId}/visit`, { method: 'POST' })
-      if (!isCurrent()) { popup?.close(); return }
-      if (desktopShell) await openExternal(result.url)
-      else if (popup) popup.location.href = result.url
-      else location.assign(result.url)
-    } catch (cause) { popup?.close(); throw cause }
-  }, false, isCurrent, expectedSeq)
+  await execute(() => openSiteInBrowser(site.id, () => seq === siteSeq && open.value))
 }
 </script>
 
 <template>
   <button v-if="trigger" class="secondary-button" @click="show">站点</button>
-  <ElDialog v-model="open" :title="creating ? '新建站点' : selected ? `管理站点 · ${selected.title}` : '管理站点'"
+  <ElDialog v-model="open" class="site-manager-dialog" :title="creating ? '新建站点' : selected ? `管理站点 · ${selected.title}` : '管理站点'"
     :width="creating ? 'min(92vw, 460px)' : 'min(calc(100vw - 32px), 900px)'"
     append-to-body
     :align-center="!isCompact"
@@ -703,18 +691,20 @@ async function visit() {
     :class="{ 'mobile-fullscreen-dialog': isCompact, 'app-fixed-dialog': !isCompact && !creating }"
     :before-close="closeManager" destroy-on-close @closed="emit('closed')">
     <div v-if="creating" class="workspace-settings site-settings-create">
-      <form class="inline-form" @submit.prevent="create">
-        <input v-model="createTitle" aria-label="新站点标题" placeholder="新站点标题" maxlength="200" required />
-        <button type="button" class="secondary-button" @click="open = false">取消</button>
-        <button class="primary-button" :disabled="busy">保存</button>
+      <form id="site-create" @submit.prevent="create">
+        <label for="site-create-title">站点名称</label>
+        <input id="site-create-title" v-model="createTitle" aria-label="新站点标题" placeholder="输入站点名称" maxlength="200" required />
+        <p class="form-hint">新站点默认为私有。创建后可上传 HTML 或 ZIP 发布。</p>
       </form>
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       <p v-if="message" class="form-hint" role="status">{{ message }}</p>
     </div>
     <div v-else-if="selected" class="workspace-settings site-settings dialog-shell-layout">
-      <div class="site-dialog-tabs" role="tablist" aria-label="站点管理">
-        <button v-for="item in visibleTabs" :key="item[0]"
-          role="tab" :aria-selected="tab === item[0]" :class="{ active: tab === item[0] }"
+      <div ref="tabBar" class="site-dialog-tabs" role="tablist" aria-label="站点管理"
+        @keydown="moveTabFocus($event, visibleTabs.map(item => item[0]), tab, next => { void changeTab(next) })">
+        <button v-for="item in visibleTabs" :key="item[0]" type="button"
+          role="tab" :tabindex="tab === item[0] ? 0 : -1"
+          :aria-selected="tab === item[0]" :class="{ active: tab === item[0] }"
           @click="changeTab(item[0])">{{ item[1] }}</button>
       </div>
       <div v-show="tab === 'agent'" class="dialog-tab-fill">
@@ -736,37 +726,40 @@ async function visit() {
             <section class="site-card">
               <h3>浏览器与外联能力（CSP）</h3>
               <div class="site-checkbox-grid">
-                <label><input type="checkbox" v-model="cspAllowWasm" :disabled="busy" /> 允许 WebAssembly (WASM)</label>
-                <label><input type="checkbox" v-model="cspAllowWorkers" :disabled="busy" /> 允许 Web Worker</label>
-                <label><input type="checkbox" v-model="cspAllowSelfFrames" :disabled="busy" /> 允许同源内嵌框</label>
+                <label><input type="checkbox" v-model="cspAllowWasm" :disabled="busy || !canManageDomainAndCsp" /> 允许 WebAssembly (WASM)</label>
+                <label><input type="checkbox" v-model="cspAllowWorkers" :disabled="busy || !canManageDomainAndCsp" /> 允许 Web Worker</label>
+                <label><input type="checkbox" v-model="cspAllowSelfFrames" :disabled="busy || !canManageDomainAndCsp" /> 允许同源内嵌框</label>
               </div>
               <label for="site-csp-scripts">外联脚本源（script-src）</label>
-              <textarea id="site-csp-scripts" v-model="cspScriptOriginsText" rows="2" :disabled="busy" placeholder="每行一个 https:// 源，例如 https://cdn.jsdelivr.net" />
+              <textarea id="site-csp-scripts" v-model="cspScriptOriginsText" rows="2" :disabled="busy || !canManageDomainAndCsp" placeholder="每行一个 https:// 源，例如 https://cdn.jsdelivr.net" />
               <label for="site-csp-connects">外联请求源（connect-src）</label>
-              <textarea id="site-csp-connects" v-model="cspConnectOriginsText" rows="2" :disabled="busy" placeholder="每行一个 https:// 源，例如 https://huggingface.co" />
+              <textarea id="site-csp-connects" v-model="cspConnectOriginsText" rows="2" :disabled="busy || !canManageDomainAndCsp" placeholder="每行一个 https:// 源，例如 https://huggingface.co" />
             </section>
         </div>
         <div v-else-if="tab === 'releases'" class="site-tab-content">
+          <section class="site-card">
+            <div class="site-card-heading"><h3>发布与历史版本</h3><button v-if="selected.currentReleaseId" class="text-button" :disabled="busy" @click="visit">打开站点 ↗</button></div>
+            <div class="site-publish-actions">
+              <button v-if="canPublish" type="button" class="primary-button" :disabled="busy" @click="uploadInput?.click()">
+                <UiIcon name="upload" :size="16" />上传并发布 HTML / ZIP
+              </button>
+              <input ref="uploadInput" type="file" accept=".html,.zip,text/html,application/zip" hidden @change="publish" />
+            </div>
+            <p v-if="!releases.length" class="form-hint">{{ busy ? '正在读取发布记录…' : '尚无发布版本。' }}</p>
+            <div v-for="(release, i) in releases" :key="release.id" class="permission-row">
+              <button v-if="!desktopShell" type="button" class="text-button" :disabled="busy" @click="previewRelease(release)">预览此版本</button>
+              <span>v{{ releases.length - i }}　{{ new Date(release.createdAt).toLocaleString() }} · {{ release.fileCount }} 个文件 <strong v-if="release.id === selected.currentReleaseId">当前版本</strong></span>
+              <button v-if="canPublish && release.id !== selected.currentReleaseId" class="text-button" :disabled="busy" @click="restore(release)">回滚到此版本</button>
+            </div>
+            <p v-if="desktopShell && releases.length" class="form-hint">桌面端不支持内嵌预览历史站点版本，请在浏览器中打开管理页查看。</p>
+          </section>
+          <iframe v-if="!desktopShell && historicalPreview" :src="historicalPreview" title="历史版本预览"
+            sandbox="allow-scripts" referrerpolicy="no-referrer" style="width: 100%; min-height: 20rem; border: 0" />
           <section v-if="canDelete" class="site-card">
             <h3>删除站点</h3>
             <p class="form-hint">删除会同时移除所有发布版本、静态文件、公开链接、访问会话，且无法恢复。</p>
             <div class="dialog-actions"><button type="button" class="text-button danger" :disabled="busy" @click="removeSite">删除站点</button></div>
           </section>
-          <section class="site-card">
-            <div class="site-card-heading"><h3>发布与历史版本</h3><button v-if="selected.currentReleaseId" class="text-button" :disabled="busy" @click="visit">打开站点 ↗</button></div>
-            <div class="site-publish-actions">
-              <button v-if="canPublish" class="secondary-button" :disabled="busy" @click="uploadInput?.click()">上传并发布 HTML / ZIP</button>
-              <input ref="uploadInput" type="file" accept=".html,.zip,text/html,application/zip" hidden @change="publish" />
-            </div>
-            <p v-if="!releases.length" class="form-hint">尚无发布版本。</p>
-            <div v-for="release in releases" :key="release.id" class="permission-row">
-              <button type="button" class="text-button" :disabled="busy" @click="previewRelease(release)">预览此版本</button>
-              <span>{{ new Date(release.createdAt).toLocaleString() }} · {{ release.fileCount }} 个文件 <strong v-if="release.id === selected.currentReleaseId">当前版本</strong></span>
-              <button v-if="canPublish && release.id !== selected.currentReleaseId" class="text-button" :disabled="busy" @click="restore(release)">回滚到此版本</button>
-            </div>
-          </section>
-          <iframe v-if="historicalPreview" :src="historicalPreview" title="历史版本预览"
-            sandbox="allow-scripts" referrerpolicy="no-referrer" style="width: 100%; min-height: 20rem; border: 0" />
         </div>
         <div v-else-if="tab === 'index'" class="site-tab-content">
           <section class="site-card">
@@ -800,6 +793,7 @@ async function visit() {
                 <h3>公开访问模式</h3>
                 <button v-if="selected.isPublic" type="button" class="text-button danger" :disabled="busy" @click="disablePublic">关闭公开访问</button>
               </div>
+              <p class="form-hint">切换为私有或直接公开后立即生效。已生效的更改不会随弹窗取消。</p>
               <div class="site-mode-group" role="radiogroup" aria-label="公开访问模式">
                 <button type="button" role="radio" :aria-checked="draftPublicMode === 'private'" :class="{ active: draftPublicMode === 'private' }" :disabled="busy" @click="switchPublicMode('private')">私有</button>
                 <button type="button" role="radio" :aria-checked="draftPublicMode === 'links'" :class="{ active: draftPublicMode === 'links' }" :disabled="busy" @click="switchPublicMode('links')">公开短链接</button>
@@ -821,7 +815,7 @@ async function visit() {
               </div>
               <form v-if="selected.wildcardEnabled" class="site-subdomain-form" @submit.prevent="saveCustomSubdomain()">
                 <div class="site-subdomain-field">
-                  <input v-model="customSubdomainInput" aria-label="自定义子域前缀" placeholder="例如 lumii" maxlength="63" :disabled="busy || activeServerPublicMode(selected) !== 'direct'" />
+                  <input v-model="customSubdomainInput" aria-label="自定义子域前缀" placeholder="例如 trails" maxlength="63" :disabled="busy || activeServerPublicMode(selected) !== 'direct'" />
                   <span class="site-subdomain-suffix">{{ selected.wildcardDomainSuffix }}</span>
                 </div>
                 <button type="submit" class="primary-button" :disabled="busy || activeServerPublicMode(selected) !== 'direct'">保存子域</button>
@@ -889,14 +883,42 @@ async function visit() {
       <p v-if="error" class="form-error" role="alert">{{ error }}</p>
       <p v-if="message" class="form-hint" role="status">{{ message }}</p>
     </div>
-    <template v-if="!creating && selected" #footer>
+    <template v-if="creating || selected" #footer>
       <button type="button" class="secondary-button" :disabled="busy" @click="closeManager(() => { open = false })">取消</button>
-      <button type="button" class="primary-button" :disabled="busy || (!basicDirty && !agentRules?.isDirty)" @click="saveBasicSettings">保存</button>
+      <button v-if="creating" type="submit" form="site-create" class="primary-button" :disabled="busy">保存</button>
+      <button v-else type="button" class="primary-button" :disabled="busy || (!basicDirty && !agentRules?.isDirty)" @click="saveBasicSettings">保存</button>
     </template>
   </ElDialog>
 </template>
 
 <style scoped>
+.site-settings-create, .site-settings { --control-border: #758781; }
+.site-settings input:not([type="checkbox"]), .site-settings textarea { width: 100%; }
+.site-dialog-tabs button { font-size: 13px; min-height: 44px; color: #55626b; }
+.site-dialog-tabs button.active { color: var(--accent); }
+.site-dialog-tabs button:focus-visible { outline-offset: -2px; }
+.site-tab-content { padding-top: 0; gap: 20px; }
+.site-card { padding: 0; border: none; }
+.site-card + .site-card { padding-top: 20px; border-top: 1px solid var(--line); }
+.site-card h3 { font-size: 15px; color: var(--ink); }
+.site-card .site-card-heading h3 { margin: 0; }
+.site-card-heading { margin-bottom: 12px; flex-wrap: wrap; }
+.site-basic-form label { margin: 14px 0 6px; }
+.site-publish-actions { margin-bottom: 16px; }
+.site-publish-actions button { display: inline-flex; align-items: center; gap: 6px; }
+.site-settings .permission-row { flex-wrap: wrap; }
+.site-settings .permission-row strong { white-space: nowrap; }
+.site-settings .permission-row > span { flex: 1; overflow-wrap: anywhere; }
+.site-settings .dialog-shell-feedback { overflow-wrap: anywhere; }
+:global(.site-manager-dialog .el-dialog__footer) { display: flex; justify-content: flex-end; gap: 8px; }
+:global(.site-manager-dialog .el-dialog__title) { display: block; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+[data-layout="compact"] .site-settings :is(button, .site-checkbox-grid label) { min-height: 44px; font-size: 14px; }
+[data-layout="compact"] .site-settings button.primary-button { min-height: 48px; }
+[data-layout="compact"] .site-settings .permission-row > span { order: -1; flex: 0 0 100%; }
+[data-layout="compact"] .site-checkbox-grid { gap: 0 12px; }
+[data-layout="compact"] .site-tab-content { padding-top: 16px; }
+[data-layout="compact"] .site-settings .form-hint { font-size: 14px; }
+
 .site-conflict-values {
   max-height: 12rem;
   overflow: auto;

@@ -15,10 +15,12 @@
 }
 .el-input__wrapper {
   border-radius: 6px;
-  box-shadow: 0 0 0 1px var(--control-border) inset;
+  box-shadow: 0 0 0 1px var(--control-edge) inset;
 }
 .el-input__wrapper.is-focus {
-  box-shadow: 0 0 0 1px var(--accent) inset, 0 0 0 3px rgba(11, 107, 95, .12);
+  box-shadow: 0 0 0 1px var(--accent) inset;
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
 }
 .el-select__wrapper {
   border-radius: 6px;

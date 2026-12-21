@@ -81,8 +81,8 @@ public sealed class TaskReferenceResolver(CairnDbContext db, ProjectAccessServic
                 result[referenceId] = file.Name != null && file.CanRead
                     ? new { referenceId, kind, accessible = true, workspaceId = file.WorkspaceId, nodeId = file.NodeId,
                         name = file.Name, webUrl = (urls?.Origin ?? "") + $"/knowledge/{file.WorkspaceId}/file/{file.NodeId}" }
-                    : new { referenceId, kind, accessible = false, reason = file.CanRead ? "unavailable" : "restricted",
-                        label = file.CanRead ? "关联文档不可用" : "无权访问该文档" };
+                    : new { referenceId, kind, accessible = false, reason = file.WorkspaceOwned ? "unavailable" : "restricted",
+                        label = file.WorkspaceOwned ? "关联文档不可用" : "无权访问该文档" };
             }
             else
             {
@@ -115,12 +115,13 @@ public sealed class TaskReferenceResolver(CairnDbContext db, ProjectAccessServic
                 JOIN file_nodes p ON p."Id" = c."ParentId" AND p."WorkspaceId" = c.ws
                 WHERE p."DeletedAt" IS NULL AND c.depth < {FileTreeService.MaximumAncestorNodes}
             )
-            SELECT r.ws AS "WorkspaceId", r.node AS "NodeId", c.node IS NOT NULL AS "CanRead", c."Name"
+            SELECT r.ws AS "WorkspaceId", r.node AS "NodeId", c.node IS NOT NULL AS "CanRead", c."Name",
+                EXISTS (SELECT 1 FROM workspaces ow WHERE ow."Id" = r.ws AND ow."OwnerUserId" = {actor}) AS "WorkspaceOwned"
             FROM requested r LEFT JOIN chain c ON c.ws = r.ws AND c.node = r.node AND c."ParentId" IS NULL
             """).ToListAsync(ct);
         return rows.ToDictionary(row => (row.WorkspaceId, row.NodeId));
     }
 
-    internal sealed record DocumentAccess(Guid WorkspaceId, Guid NodeId, bool CanRead, string? Name);
+    internal sealed record DocumentAccess(Guid WorkspaceId, Guid NodeId, bool CanRead, string? Name, bool WorkspaceOwned = false);
     private static TrackingException NotFound(string field) => new(404, "not_found", field);
 }

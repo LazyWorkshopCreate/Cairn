@@ -44,7 +44,7 @@ public sealed class DiagnosticFileWriter
         await _gate.WaitAsync(ct);
         try
         {
-            Directory.CreateDirectory(LogDirectory);
+            Cairn.Server.Hosting.DataDirectory.CreatePrivate(LogDirectory);
             var limit = CurrentMaxActiveFileBytes;
             if (File.Exists(activePath))
             {
@@ -54,8 +54,14 @@ public sealed class DiagnosticFileWriter
                     RollActiveFileLocked(activePath, dateTag);
                 }
             }
-            await using var stream = new FileStream(activePath, FileMode.Append, FileAccess.Write,
-                FileShare.Read, 16384, FileOptions.Asynchronous);
+            var streamOptions = new FileStreamOptions
+            {
+                Mode = FileMode.Append, Access = FileAccess.Write, Share = FileShare.Read,
+                BufferSize = 16384, Options = FileOptions.Asynchronous
+            };
+            if (!OperatingSystem.IsWindows()) streamOptions.UnixCreateMode = Cairn.Server.Hosting.DataDirectory.FileMode;
+            await using var stream = new FileStream(activePath, streamOptions);
+            if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(activePath, Cairn.Server.Hosting.DataDirectory.FileMode);
             await stream.WriteAsync(bytes, ct);
             await stream.FlushAsync(ct);
         }

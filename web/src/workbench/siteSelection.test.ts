@@ -114,6 +114,7 @@ describe('site area switching without auto-selecting a site', () => {
   beforeEach(() => {
     layoutState.level = 'wide'
     mockedApi.mockReset()
+    vi.mocked(raw).mockReset()
     mockedApi.mockImplementation(async (path: string) => {
       if (path === '/v1/workspaces') {
         return { defaultWorkspaceId: 'ws-1', workspaces: [
@@ -207,11 +208,129 @@ describe('site area switching without auto-selecting a site', () => {
     })
     expect(host.querySelector('.site-list-item.active')?.textContent).toContain('产品原型站')
 
-    const { host: invalidHost, router: invalidRouter } = await mountAt('/sites/non-existent')
+    const { host: invalidHost, router: invalidRouter } = await mountAt('/sites/non-existent?panel=preview&pagePath=guide.html&heading=Heading')
     await vi.waitFor(() => expect(invalidRouter.currentRoute.value.path).toBe('/sites'))
     expect(invalidHost.querySelector('.site-list-item.active')).toBeNull()
     expect(invalidHost.querySelector('.site-pane iframe')).toBeNull()
     expect(mockedApi.mock.calls.some(([p]) => p === '/v1/sites/site-1/preview')).toBe(false)
+  })
+
+  function withReleaseHistory() {
+    const releases = ['rel-1', 'past-2', 'past-1'].map((id, index) => ({
+      id, createdAt: '2026-12-' + (20 - index), fileCount: 3 - index,
+    }))
+    let current = 'rel-1'
+    const endpoint = '/v1/sites/site-1'
+    const restores: string[] = []
+    const previous = mockedApi.getMockImplementation()!
+    mockedApi.mockImplementation(async (path, init) => {
+      if (path === '/v1/sites') return [
+        { ...sampleSites[0], publicLinksOnly: true, currentReleaseId: current }, sampleSites[1],
+      ]
+      if (path === endpoint + '/releases') return releases
+      if (path === endpoint + '/preview') return { url: 'about:blank#' + current, releaseId: current }
+      if (path.startsWith(endpoint + '/releases/')) {
+        const id = path.split('/').at(-2)
+        return { url: 'about:blank#' + id, releaseId: id }
+      }
+      return previous(path, init)
+    })
+    vi.mocked(raw).mockImplementation(async (path, init) => {
+      if (path === '/v1/projects/tree') return Response.json({ nodes: [] })
+      if (!path.endsWith('/restore')) throw new Error('Unexpected write')
+      restores.push(path)
+      expect(new Headers(init?.headers).get('If-Match')).toBe('"' + current.replaceAll('-', '') + '"')
+      current = path.split('/').at(-2)!
+      return new Response(null, { status: 204 })
+    })
+    return { current: () => current, restores, endpoint }
+  }
+
+  it('previews history separately, cancels without writing, and only restores the confirmed release', async () => {
+    const { current, restores, endpoint } = withReleaseHistory()
+    const { host, router } = await mountAt('/sites/site-1?panel=preview&pagePath=guide/intro.html&heading=Intro')
+    const rows = () => host.querySelectorAll<HTMLButtonElement>('.version-entry')
+    const src = () => host.querySelector<HTMLIFrameElement>('.site-preview iframe')?.src
+    await vi.waitFor(() => expect(src()).toBe('about:blank#rel-1/guide/intro.html'))
+    expect(host.querySelector('.visibility')?.textContent).toContain('短链接')
+    rows()[2]!.click()
+    await flush()
+    expect(src()).toBe('about:blank#past-1')
+    expect(host.querySelector('.site-preview iframe')?.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(rows()[0]!.textContent).toContain('当前发布')
+    expect(rows()[0]!.getAttribute('aria-pressed')).toBe('false')
+    expect(rows()[2]!.getAttribute('aria-pressed')).toBe('true')
+    expect(current()).toBe('rel-1')
+    const rollback = host.querySelector<HTMLButtonElement>('.past-actions button:last-child')!
+    vi.mocked(confirmAction).mockResolvedValueOnce(false)
+    rollback.click()
+    await flush()
+    expect(restores).toEqual([])
+    expect(router.currentRoute.value.query.pagePath).toBe('guide/intro.html')
+    expect(src()).toBe('about:blank#past-1')
+    vi.mocked(confirmAction).mockResolvedValueOnce(true)
+    rollback.click()
+    rollback.click()
+    await vi.waitFor(() => expect(rows()[2]!.textContent).toContain('当前发布'))
+    expect(restores).toEqual([endpoint + '/releases/past-1/restore'])
+    expect(src()).toBe('about:blank#past-1')
+    expect(router.currentRoute.value.query).toEqual({ panel: 'preview' })
+    expect(host.querySelector('.visibility')?.textContent).toContain('短链接')
+    expect(host.querySelector('.past-actions')).toBeNull()
+    expect(mockedApi.mock.calls.some(([p]) => /visibility|sharing|public-links/.test(p))).toBe(false)
+  })
+
+  it('ignores a late historical preview after choosing another release or following a new search hit', async () => {
+    const { endpoint } = withReleaseHistory()
+    const previous = mockedApi.getMockImplementation()!
+    let finish!: (result: unknown) => void
+    mockedApi.mockImplementation(async (path, init) => path === endpoint + '/releases/past-1/preview'
+      ? new Promise(resolve => { finish = resolve })
+      : previous(path, init))
+    const { host, router } = await mountAt('/sites/site-1')
+    const src = () => host.querySelector<HTMLIFrameElement>('.site-preview iframe')?.src
+    const rows = host.querySelectorAll<HTMLButtonElement>('.version-entry')
+    rows[2]!.click()
+    await flush()
+    rows[1]!.click()
+    await flush()
+    expect(src()).toBe('about:blank#past-2')
+    await router.push('/sites/site-1?pagePath=guide/intro.html')
+    await flush()
+    finish({ url: 'about:blank#past-1', releaseId: 'past-1' })
+    await flush()
+    expect(src()).toBe('about:blank#rel-1/guide/intro.html')
+    expect(rows[0]!.getAttribute('aria-pressed')).toBe('true')
+    expect(host.querySelector('.past-actions')).toBeNull()
+    await router.push('/sites/site-2?pagePath=another.html')
+    await vi.waitFor(() => expect(src()).toBe('about:blank#site-2/another.html'))
+    expect(mockedApi.mock.calls.filter(([p]) => p === endpoint + '/preview')).toHaveLength(2)
+  })
+
+  it('does not restore after the confirmation belongs to a previous site', async () => {
+    const { restores } = withReleaseHistory()
+    let resolveConfirmation!: (approved: boolean) => void
+    vi.mocked(confirmAction).mockImplementationOnce(() => new Promise(resolve => { resolveConfirmation = resolve }))
+    const { host, router } = await mountAt('/sites/site-1')
+    host.querySelectorAll<HTMLButtonElement>('.version-entry')[2]!.click()
+    await flush()
+    host.querySelector<HTMLButtonElement>('.past-actions button:last-child')!.click()
+    await router.push('/sites/site-2')
+    await flush()
+    resolveConfirmation(true)
+    await flush()
+    expect(restores).toEqual([])
+    expect(host.querySelector<HTMLIFrameElement>('.site-pane iframe')?.src).toBe('about:blank#site-2')
+  })
+
+  it('skips publishing previews on the compact list and loads once when explicitly opened', async () => {
+    layoutState.level = 'compact'
+    const { host } = await mountAt('/sites/site-1?panel=list')
+    expect(host.querySelector('.site-pane iframe')).toBeNull()
+    expect(mockedApi.mock.calls.some(([path]) => path.endsWith('/preview'))).toBe(false)
+    host.querySelector<HTMLButtonElement>('.site-list-item')!.click()
+    await vi.waitFor(() => expect(host.querySelector('.site-pane iframe')).not.toBeNull())
+    expect(mockedApi.mock.calls.filter(([path]) => path.endsWith('/preview'))).toHaveLength(1)
   })
 
   it('uses unified direction-neutral guidance without duplicating it in compact top bar and supports empty/unpublished states (S4)', async () => {

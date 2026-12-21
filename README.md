@@ -9,7 +9,7 @@
     <a href="#quick-start">Quick Start</a> ·
     <a href="#key-capabilities">Key Capabilities</a> ·
     <a href="docs/README.md">Architecture &amp; Docs</a> ·
-    <a href="docs/releases/v0.1.0-rc.1.md">Releases</a> ·
+    <a href="docs/releases/v0.1.0-rc.2.md">Releases</a> ·
     <a href="CONTRIBUTING.md">Contributing</a> ·
     <a href="README.zh-CN.md">简体中文</a>
   </p>
@@ -22,14 +22,14 @@
 **Cairn** is a self-hosted personal workspace built without multi-tenant, enterprise organization, or customer-portal overhead. You can run it locally on your computer for out-of-the-box personal use, on a LAN host or NAS, or on a **public Linux server** behind HTTPS—every workbench route and management API stays strictly pairing-gated, while supporting controlled **3-level knowledge sharing** and **static HTML `Sites` hosting**.
 
 - **Strictly Single-Owner**: No member/group ACL matrices, invitations, ownership transfers, support tickets, or enterprise assistant modules. Every table and UI screen serves the single `LocalOwner`.
-- **Local-First & Publicly Pairing-Gated**: Only verified direct loopback browser connections receive passwordless bootstrap. Every non-loopback desktop app, CLI, remote browser, or public visitor requires one-time key pairing or `PersonalOidc` single-owner sign-in; unpaired public visitors see only a zero-data guide page.
+- **Local-First & Publicly Pairing-Gated**: Only verified direct loopback browser connections receive passwordless bootstrap. Every non-loopback desktop app, CLI, remote browser, or public visitor requires one-time key pairing or `PersonalOidc` single-owner sign-in; unauthenticated visitors see a zero-data bilingual landing page (`/` and `/welcome`) with a dedicated `/login` entry.
 - **Clean Coexistence Isolation**: Default port `18760`, bundle ID `io.cairn.desktop`, deep link scheme `cairn://`, and OS Keyring services `cairn-desktop` / `cairn-cli`, designed to coexist cleanly with other workspace tools on the same machine.
 
 ## Key Capabilities
 
 - **Knowledge Base & 3-Level External Sharing (`/share/{slug}`)**
   - Multiple personal workspaces (`DefaultWorkspaceId`), 64-level folder trees (`TreeVersion` concurrency), CodeMirror 6, Markdown + Mermaid + KaTeX, revisions/diff/restore, and inline annotations.
-  - PostgreSQL `simple` lexical + `pg_trgm` fuzzy search (retaining deterministic local safety scanning and chunk indexing when `DEEPSEEK_API_KEY` is unset), plus resource-level Agent rules and templates.
+  - Redesigned merged-sidebar workbench with an optional split summary browser toggle, mobile-adapted navigation, and unified search (`Ctrl/⌘ K`) powered by CJK bigram tokenization, PostgreSQL `search_documents` projection, dual-lane indexing workers, and offline SQLCipher FTS5 fallback (retaining deterministic local safety scanning when `DEEPSEEK_API_KEY` is unset), plus resource-level Agent rules and templates.
   - Four-class HTTP response-level preview isolation (raw text `nosniff`, attachment downloads banning `.svg`/executables with `CSP: sandbox; default-src 'none'`, validated media `Range`, self-hosted PDF.js at `/_viewer/pdf/` fed over `MessageChannel`, and sandboxed HTML; `.pptx` downloads as attachments).
   - Three-level `/share/{slug}` external sharing (**whole workspace**, **subtree/subpages**, or **single page**) with optional PBKDF2 passcodes, TTL, pause/disable controls, and scriptless `<iframe srcdoc>` rendering.
 - **Static HTML Sites (`Sites/`)**
@@ -62,9 +62,9 @@ Download the package for your platform and `SHA256SUMS` from [GitHub Releases](h
 sha256sum --check SHA256SUMS --ignore-missing
 ```
 
-The default server URL is `http://127.0.0.1:18760`. See the [v0.1.0-rc.1 Release Notes](docs/releases/v0.1.0-rc.1.md) and [03 · Packaging and Platforms](docs/architecture/03-packaging-and-platforms.md) for the full 15-asset inventory and upgrade notes.
+The default server URL is `http://127.0.0.1:18760`. See the [v0.1.0-rc.2 Release Notes](docs/releases/v0.1.0-rc.2.md) and [03 · Packaging and Platforms](docs/architecture/03-packaging-and-platforms.md) for the full 15-asset inventory and upgrade notes.
 
-> **RC Signing Notice**: `v0.1.0-rc.1` is published without commercial code-signing certificates yet—Windows `.exe` installers are unsigned, and macOS `.pkg` / `.dmg` bundles are ad-hoc signed and unnotarized. Always verify `SHA256SUMS` before running.
+> **RC Signing Notice**: `v0.1.0-rc.2` is published without commercial code-signing certificates yet—Windows `.exe` installers are unsigned, and macOS `.pkg` / `.dmg` bundles are ad-hoc signed and unnotarized. Always verify `SHA256SUMS` before running.
 
 ### 2. Deploy with Docker Compose
 
@@ -87,6 +87,7 @@ Cairn/
 ├── cli/                   # Rust `cairn` CLI
 ├── skills/cairn/          # Agent Skill (SKILL.md / API.md / references)
 ├── deploy/                # Windows NSIS / macOS .pkg & .dmg / Linux systemd, Compose & reverse-proxy templates
+├── landing/               # Zero-build bilingual static landing page (self-contained assets)
 ├── scripts/               # Packaging, Skill build, and documentation link-check scripts
 └── docs/                  # Architecture specs, guides, release notes & migration roadmap
 ```
@@ -98,7 +99,9 @@ Cairn/
 - [Contributing Guide](CONTRIBUTING.md) (Chinese)
 - [Coding Agent Collaboration & Docs Guide](docs/guides/coding-agent-guide.md) (Chinese)
 - [Public Repository Sync Policy & Provenance](docs/guides/public-repository-sync.md) (Chinese)
+- [v0.1.0-rc.2 Release Notes](docs/releases/v0.1.0-rc.2.md) (Chinese)
 - [v0.1.0-rc.1 Release Notes](docs/releases/v0.1.0-rc.1.md) (Chinese)
+- [Visual Identity & Icon Spec](docs/guides/visual-identity/README.md) · [Interactive Workbench Prototype](docs/guides/visual-identity/workbench/README.md) (Chinese)
 - [01 · Product Boundaries & Isolation](docs/architecture/01-overview-and-boundaries.md) (Chinese)
 - [02 · Pairing Auth & PersonalOidc](docs/architecture/02-pairing-auth-and-oidc.md) (Chinese)
 - [03 · Packaging, Portable PostgreSQL & Sandbox Isolation](docs/architecture/03-packaging-and-platforms.md) (Chinese)

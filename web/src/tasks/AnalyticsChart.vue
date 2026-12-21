@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import UiIcon from '../shared/UiIcon.vue'
+import TaskStatusMark from './TaskStatusMark.vue'
 import { formatted, groupLabel, label, timeText, type Group, type Run } from './analyticsApi'
 
 const props = defineProps<{ run: Run; embedded?: boolean }>()
@@ -79,7 +81,11 @@ const lines = computed(() => {
           class="bar-row"
           @click="emit('drill', group)"
         >
-          <span class="bar-name">{{ groupLabel(run, group) }}</span>
+          <span class="bar-name">
+            <TaskStatusMark v-if="category === 'status' && group.groupKey.status"
+              :category="group.groupKey.status" />
+            <span>{{ groupLabel(run, group) }}</span>
+          </span>
           <span class="track">
             <i
               :class="{ negative: (group.value ?? 0) < 0 }"
@@ -87,6 +93,7 @@ const lines = computed(() => {
             />
           </span>
           <b class="bar-val" :class="{ negative: (group.value ?? 0) < 0 }">{{ formatted(group, ratio) }}</b>
+          <UiIcon name="right" :size="14" />
         </button>
       </div>
 
@@ -287,7 +294,8 @@ const lines = computed(() => {
   width: 100%;
   display: grid;
   align-items: center;
-  grid-template-columns: minmax(90px, 1fr) 2.2fr auto;
+  grid-template-columns: minmax(82px, 1fr) 2.2fr auto 14px;
+  min-height: var(--tap-min, 40px);
   gap: 10px;
   text-align: left;
   background: transparent;
@@ -303,15 +311,20 @@ const lines = computed(() => {
 }
 
 .bar-name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.bar-name > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .track {
-  background: #edf1f2;
-  height: 10px;
-  border-radius: 999px;
+  background: var(--canvas);
+  height: 12px;
+  border-radius: 3px;
   overflow: hidden;
 }
 
@@ -319,7 +332,7 @@ const lines = computed(() => {
   display: block;
   background: var(--accent);
   height: 100%;
-  border-radius: 999px;
+  border-radius: 3px;
 }
 
 .track i.negative {
@@ -452,5 +465,14 @@ figcaption {
   margin: 0;
   color: var(--muted);
   font-size: 12.5px;
+}
+
+@media (max-width: 760px) {
+  .metric-value,
+  .table-drill-btn {
+    min-height: var(--tap-min, 44px);
+    display: inline-flex;
+    align-items: center;
+  }
 }
 </style>

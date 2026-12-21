@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text;
 using Cairn.Server.Data;
 using Cairn.Server.Files;
 using Cairn.Server.Identity;
@@ -10,6 +11,7 @@ using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using NpgsqlTypes;
 
 namespace Cairn.Server.Discussions;
 
@@ -65,33 +67,11 @@ public sealed class DiscussionsController(
             .Take(Limits.AnchorBatch + 1)
             .ToListAsync(cancellationToken);
         var partial = stale.Count > Limits.AnchorBatch;
-        foreach (var thread in stale.Take(Limits.AnchorBatch))
+        var reanchorBatch = stale.Take(Limits.AnchorBatch).ToList();
+        if (reanchorBatch.Count > 0)
         {
             // A9 + S5b：只持久化当前修订下的派生状态与坐标，绝不改写原锚点，且不覆盖并发更高版本的人工重锚结果。
-            var result = normalized.Reanchor(thread, projection);
-            var hasResolved = result.State is DiscussionAnchorState.Anchored or DiscussionAnchorState.Moved;
-            var resolvedStart = hasResolved ? result.Start : null;
-            var resolvedEnd = hasResolved ? result.End : null;
-            var resolvedBlockKey = hasResolved ? result.BlockKey : null;
-            var readVersion = thread.Version;
-            await db.DiscussionThreads
-                .Where(item => item.Id == thread.Id
-                    && item.FileNodeId == nodeId
-                    && item.WorkspaceId == workspaceId
-                    && item.DeletedAt == null
-                    && item.Version == readVersion
-                    && (item.AnchorCheckedRevisionId == null
-                        || item.AnchorCheckedRevisionId != currentRevId
-                        || item.AnchorCheckedProfile == null
-                        || item.AnchorCheckedProfile != NormalizedTextService.Profile))
-                .ExecuteUpdateAsync(setters => setters
-                    .SetProperty(item => item.AnchorState, result.State)
-                    .SetProperty(item => item.ResolvedStart, resolvedStart)
-                    .SetProperty(item => item.ResolvedEnd, resolvedEnd)
-                    .SetProperty(item => item.ResolvedBlockKey, resolvedBlockKey)
-                    .SetProperty(item => item.AnchorCheckedRevisionId, currentRevId)
-                    .SetProperty(item => item.AnchorCheckedProfile, NormalizedTextService.Profile),
-                    cancellationToken);
+            await BulkReanchorAsync(workspaceId, nodeId, currentRevId, projection, reanchorBatch, cancellationToken);
         }
 
         var query = db.DiscussionThreads.AsNoTracking()
@@ -538,6 +518,75 @@ public sealed class DiscussionsController(
                 new { error = "comment_version_conflict" });
         ApplyHeaders($"\"t{nextVersion}\"");
         return Ok(new { thread.Id, AnchorState = DiscussionAnchorState.Anchored, Version = nextVersion, ReanchoredAt = now });
+    }
+
+    private async Task BulkReanchorAsync(
+        Guid workspaceId, Guid nodeId, Guid currentRevId, Projection projection,
+        List<DiscussionThread> threads, CancellationToken cancellationToken)
+    {
+        var sql = new StringBuilder(512 + threads.Count * 64);
+        var parameters = new List<object>(4 + threads.Count * 6)
+        {
+            new NpgsqlParameter("nodeId", NpgsqlDbType.Uuid) { Value = nodeId },
+            new NpgsqlParameter("workspaceId", NpgsqlDbType.Uuid) { Value = workspaceId },
+            new NpgsqlParameter("currentRevId", NpgsqlDbType.Uuid) { Value = currentRevId },
+            new NpgsqlParameter("profile", NpgsqlDbType.Varchar) { Value = NormalizedTextService.Profile }
+        };
+
+        sql.Append("""
+            UPDATE discussion_threads AS t
+            SET "AnchorState" = v.anchor_state,
+                "ResolvedStart" = v.resolved_start,
+                "ResolvedEnd" = v.resolved_end,
+                "ResolvedBlockKey" = v.resolved_block_key,
+                "AnchorCheckedRevisionId" = @currentRevId,
+                "AnchorCheckedProfile" = @profile
+            FROM (VALUES
+            """);
+
+        for (var i = 0; i < threads.Count; i++)
+        {
+            var thread = threads[i];
+            var result = normalized.Reanchor(thread, projection);
+            var hasResolved = result.State is DiscussionAnchorState.Anchored or DiscussionAnchorState.Moved;
+            var resolvedStart = hasResolved ? result.Start : null;
+            var resolvedEnd = hasResolved ? result.End : null;
+            var resolvedBlockKey = hasResolved ? result.BlockKey : null;
+
+            if (i > 0) sql.Append(',');
+            var pId = $"id_{i}";
+            var pVer = $"ver_{i}";
+            var pState = $"st_{i}";
+            var pStart = $"rs_{i}";
+            var pEnd = $"re_{i}";
+            var pBlock = $"bk_{i}";
+            if (i == 0)
+                sql.Append($"(@{pId}::uuid, @{pVer}::bigint, @{pState}::integer, @{pStart}::integer, @{pEnd}::integer, @{pBlock}::varchar(64))");
+            else
+                sql.Append($"(@{pId}, @{pVer}, @{pState}, @{pStart}, @{pEnd}, @{pBlock})");
+
+            parameters.Add(new NpgsqlParameter(pId, NpgsqlDbType.Uuid) { Value = thread.Id });
+            parameters.Add(new NpgsqlParameter(pVer, NpgsqlDbType.Bigint) { Value = thread.Version });
+            parameters.Add(new NpgsqlParameter(pState, NpgsqlDbType.Integer) { Value = (int)result.State });
+            parameters.Add(new NpgsqlParameter(pStart, NpgsqlDbType.Integer) { Value = (object?)resolvedStart ?? DBNull.Value });
+            parameters.Add(new NpgsqlParameter(pEnd, NpgsqlDbType.Integer) { Value = (object?)resolvedEnd ?? DBNull.Value });
+            parameters.Add(new NpgsqlParameter(pBlock, NpgsqlDbType.Varchar) { Value = (object?)resolvedBlockKey ?? DBNull.Value });
+        }
+
+        sql.Append("""
+            ) AS v(id, expected_version, anchor_state, resolved_start, resolved_end, resolved_block_key)
+            WHERE t."Id" = v.id
+              AND t."FileNodeId" = @nodeId
+              AND t."WorkspaceId" = @workspaceId
+              AND t."DeletedAt" IS NULL
+              AND t."Version" = v.expected_version
+              AND (t."AnchorCheckedRevisionId" IS NULL
+                   OR t."AnchorCheckedRevisionId" <> @currentRevId
+                   OR t."AnchorCheckedProfile" IS NULL
+                   OR t."AnchorCheckedProfile" <> @profile)
+            """);
+
+        await db.Database.ExecuteSqlRawAsync(sql.ToString(), parameters, cancellationToken);
     }
 
     private static bool IsUniqueViolation(DbUpdateException exception) =>

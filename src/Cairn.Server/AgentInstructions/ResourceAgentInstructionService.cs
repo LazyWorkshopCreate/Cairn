@@ -244,7 +244,7 @@ public sealed class ResourceAgentInstructionService(CairnDbContext db, Workspace
     {
         var target = await FindTargetAsync(kind, id, actor, browser, ct) ?? throw new TrackingException(404, "not_found");
         if (target.Archived) throw new TrackingException(409, "project_archived");
-        if (target.Role < WorkspaceRole.Admin) throw new TrackingException(403, "forbidden", message: "仅资源管理员或所有者可编辑 Agent 规则。");
+        if (target.Role < WorkspaceRole.Admin) throw new TrackingException(403, "forbidden", message: "仅所有者可编辑 Agent 规则。");
         return target;
     }
 

@@ -21,6 +21,12 @@ public static partial class MarkdownHtmlChunker
     {
         "p", "pre", "blockquote", "td", "th", "figcaption", "dt", "dd"
     };
+    private static readonly HashSet<string> BlockTags = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ul", "ol", "li", "p", "pre", "blockquote", "div", "table", "thead", "tbody", "tfoot", "tr", "td", "th",
+        "dl", "dt", "dd", "section", "article", "aside", "header", "footer", "nav", "main", "figure", "figcaption",
+        "hr", "h1", "h2", "h3", "h4", "h5", "h6"
+    };
 
     public sealed record TextChunk(int Index, string HeadingPath, string ContentText, string ContentSha256, int ByteLength);
 
@@ -151,12 +157,71 @@ public static partial class MarkdownHtmlChunker
             }
             if (name.Equals("li", StringComparison.OrdinalIgnoreCase))
             {
-                Add(blocks, stack, string.Join(' ', node.ChildNodes.OfType<IText>().Select(item => item.Text)), ref pendingHeading);
-                foreach (var nested in node.Children) Walk(nested, stack, blocks, ref pendingHeading);
+                WalkListItem(node, stack, blocks, ref pendingHeading);
                 continue;
             }
             Walk(node, stack, blocks, ref pendingHeading);
         }
+    }
+
+    private static void WalkListItem(IElement listItem, string?[] stack, List<(string Heading, string Text)> blocks,
+        ref string? pendingHeading)
+    {
+        var inline = new StringBuilder();
+
+        void Flush(ref string? pending)
+        {
+            if (inline.Length == 0) return;
+            Add(blocks, stack, inline.ToString(), ref pending);
+            inline.Clear();
+        }
+
+        void Collect(INode child, ref string? pending)
+        {
+            if (child is IText text)
+            {
+                inline.Append(text.Text);
+                return;
+            }
+            if (child is not IElement node) return;
+            var name = node.LocalName;
+            if (name is "script" or "style" or "noscript" or "template" or "svg") return;
+            if (name.Equals("br", StringComparison.OrdinalIgnoreCase))
+            {
+                inline.Append(' ');
+                return;
+            }
+            if (BlockTags.Contains(name))
+            {
+                Flush(ref pending);
+                if (name.Length == 2 && name[0] is 'h' or 'H' && name[1] is >= '1' and <= '6')
+                {
+                    var level = name[1] - '1';
+                    Add(blocks, stack, pending, ref pending);
+                    stack[level] = pending = Collapse(node.TextContent);
+                    for (var deeper = level + 1; deeper < stack.Length; deeper++) stack[deeper] = null;
+                }
+                else if (Leaves.Contains(name))
+                {
+                    Add(blocks, stack, node.TextContent, ref pending);
+                }
+                else if (name.Equals("li", StringComparison.OrdinalIgnoreCase))
+                {
+                    WalkListItem(node, stack, blocks, ref pending);
+                }
+                else
+                {
+                    Walk(node, stack, blocks, ref pending);
+                }
+                return;
+            }
+            foreach (var grandChild in node.ChildNodes.ToArray())
+                Collect(grandChild, ref pending);
+        }
+
+        foreach (var child in listItem.ChildNodes.ToArray())
+            Collect(child, ref pendingHeading);
+        Flush(ref pendingHeading);
     }
 
     private static void Add(List<(string Heading, string Text)> blocks, string?[] stack, string? raw,
@@ -214,6 +279,8 @@ public static partial class MarkdownHtmlChunker
         var start = 0;
         while (start < text.Length)
         {
+            while (start < text.Length && char.IsWhiteSpace(text[start])) start++;
+            if (start >= text.Length) yield break;
             var tail = text.Length - start;
             if (tail <= MaxChars)
             {
@@ -222,17 +289,16 @@ public static partial class MarkdownHtmlChunker
             }
             var preferred = Math.Min(start + 640, start + MaxChars);
             var min = start + MinChars;
-            var cut = preferred;
-            for (var probe = Math.Min(preferred, text.Length - 1); probe >= min; probe--)
-            {
-                if (char.IsWhiteSpace(text[probe]))
-                {
-                    cut = probe;
-                    break;
-                }
-            }
+            var cut = FindCut(text, min, preferred);
             cut = Fit(text, start, cut);
             if (cut <= start) cut = Math.Min(start + MinChars, text.Length);
+            var max = Math.Min(start + MaxChars, text.Length);
+            while (cut < max && text.AsSpan(start, cut - start).TrimEnd().Length < MinChars)
+            {
+                var candidate = Fit(text, start, cut + 1);
+                if (candidate <= cut) break;
+                cut = candidate;
+            }
             yield return text[start..cut];
             if (cut >= text.Length) break;
             var next = Align(text, Math.Max(start + 1, cut - OverlapChars));
@@ -240,6 +306,24 @@ public static partial class MarkdownHtmlChunker
             if (next <= start) break;
             start = next;
         }
+    }
+
+    private static int FindCut(string text, int min, int preferred)
+    {
+        var last = Math.Min(preferred, text.Length - 1);
+        for (var probe = last; probe >= min; probe--)
+        {
+            var ch = text[probe];
+            if (ch == '\n') return probe;
+            if (ch is '。' or '！' or '？' or '；') return probe + 1;
+        }
+        for (var probe = last; probe >= min; probe--)
+        {
+            var ch = text[probe];
+            if (char.IsWhiteSpace(ch)) return probe;
+            if (ch is '，' or '、') return probe + 1;
+        }
+        return preferred;
     }
 
     private static int Fit(string text, int start, int cut)

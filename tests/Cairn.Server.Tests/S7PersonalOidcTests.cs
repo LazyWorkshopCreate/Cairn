@@ -375,8 +375,8 @@ public sealed class S7PersonalOidcTests(SharedPostgresFixture postgres, ITestOut
             AssertPrivateRedirectHeaders(home);
             Assert.Equal("nosniff", home.Headers.GetValues("X-Content-Type-Options").Single());
             var csp = home.Headers.GetValues("Content-Security-Policy").Single();
-            Assert.StartsWith("default-src 'none'; script-src 'nonce-", csp);
-            Assert.EndsWith("'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'", csp);
+            Assert.Matches(@"^default-src 'none'; style-src 'nonce-([A-Za-z0-9+/=]+)'; script-src 'nonce-\1'; img-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'$", csp);
+            Assert.DoesNotContain("'unsafe-inline'", csp);
             var html = await home.Content.ReadAsStringAsync(Ct);
             Assert.Contains("使用 OIDC 登录", html);
             Assert.Contains("id=\"pair\"", html);
@@ -564,7 +564,10 @@ public sealed class S7PersonalOidcTests(SharedPostgresFixture postgres, ITestOut
         Assert.Equal(HttpStatusCode.OK, shared.StatusCode);
         using var gateway = await anonymous.GetAsync(site, Ct);
         Assert.Equal(HttpStatusCode.SeeOther, gateway.StatusCode);
-        using var published = await anonymous.GetAsync(gateway.Headers.Location, Ct);
+        var siteCookie = gateway.Headers.GetValues("Set-Cookie").Single().Split(';', 2)[0];
+        using var publishedRequest = new HttpRequestMessage(HttpMethod.Get, gateway.Headers.Location);
+        publishedRequest.Headers.Add("Cookie", siteCookie);
+        using var published = await anonymous.SendAsync(publishedRequest, Ct);
         Assert.Equal(HttpStatusCode.OK, published.StatusCode);
         Assert.Contains("S7 published page", await published.Content.ReadAsStringAsync(Ct));
     }

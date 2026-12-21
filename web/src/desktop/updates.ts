@@ -2,8 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { reactive } from 'vue'
 import { api } from '../api'
 import { isDesktopShell } from '../platform'
-import { openExternal } from './bridge'
-import { sessionStatus } from './session'
+import { sessionStatus, type DesktopSession } from './session'
 
 export interface DesktopAppInfo {
   version: string
@@ -43,6 +42,11 @@ export interface DesktopUpdateState {
   minSupportedVersion: string | null
   notes: string | null
   downloadUrl: string | null
+  fileName: string | null
+  sha256: string | null
+  downloading: boolean
+  downloadFeedback: string | null
+  downloadError: boolean
   dismissed: boolean
   checkedAt: number | null
 }
@@ -53,6 +57,8 @@ export interface DesktopUpdateEvaluation {
   minSupportedVersion: string | null
   notes: string | null
   downloadUrl: string | null
+  fileName?: string | null
+  sha256?: string | null
 }
 
 export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
@@ -70,10 +76,18 @@ export const desktopUpdateState = reactive<DesktopUpdateState>({
   minSupportedVersion: null,
   notes: null,
   downloadUrl: null,
+  fileName: null,
+  sha256: null,
+  downloading: false,
+  downloadFeedback: null,
+  downloadError: false,
   dismissed: false,
   checkedAt: null,
 })
 
+type UpdateSession = Pick<DesktopSession, 'server' | 'instanceId' | 'accessEpoch'>
+let catalogSession: UpdateSession | null = null
+let generation = 0
 let cachedAppInfo: DesktopAppInfo | null = null
 let inFlightCheck: Promise<DesktopUpdateState> | null = null
 
@@ -209,6 +223,8 @@ export function evaluateDesktopUpdate(
       minSupportedVersion: minRaw,
       notes,
       downloadUrl,
+      fileName: item.fileName,
+      sha256: item.sha256 ?? null,
     }
   }
 
@@ -219,6 +235,8 @@ export function evaluateDesktopUpdate(
       minSupportedVersion: minRaw,
       notes,
       downloadUrl,
+      fileName: item.fileName,
+      sha256: item.sha256 ?? null,
     }
   }
 
@@ -229,6 +247,8 @@ export function evaluateDesktopUpdate(
       minSupportedVersion: minRaw,
       notes,
       downloadUrl,
+      fileName: item.fileName,
+      sha256: item.sha256 ?? null,
     }
   }
 
@@ -238,6 +258,8 @@ export function evaluateDesktopUpdate(
     minSupportedVersion: minRaw,
     notes,
     downloadUrl,
+    fileName: item.fileName,
+    sha256: item.sha256 ?? null,
   }
 }
 
@@ -319,6 +341,19 @@ export async function checkForDesktopUpdates(
 ): Promise<DesktopUpdateState> {
   if (!isDesktopShell()) return desktopUpdateState
   const force = options?.force === true
+  const started = generation
+  const session = await sessionStatus().catch(() => null)
+  if (started !== generation) return desktopUpdateState
+  if (!session?.signedIn) {
+    resetDesktopUpdateState()
+    if (force) desktopUpdateState.status = 'error'
+    return desktopUpdateState
+  }
+  const { server, instanceId, accessEpoch } = session
+  if (catalogSession && (catalogSession.server !== server || catalogSession.instanceId !== instanceId
+    || catalogSession.accessEpoch !== accessEpoch)) resetDesktopUpdateState()
+  catalogSession ??= { server, instanceId, accessEpoch }
+  const active = generation
   const now = options?.now ?? Date.now()
   if (
     !force
@@ -332,17 +367,17 @@ export async function checkForDesktopUpdates(
   const previousStatus = desktopUpdateState.status
   if (force) {
     desktopUpdateState.status = 'checking'
+    desktopUpdateState.downloadFeedback = null
+    desktopUpdateState.downloadError = false
   }
 
   inFlightCheck = (async () => {
     try {
-      const [info, session, catalog] = await Promise.all([
+      const [info, catalog] = await Promise.all([
         getDesktopAppInfo(),
-        sessionStatus(),
         api<PublicDownloadItem[]>('/v1/public/downloads', { networkOnly: true }),
       ])
-      if (!info) return desktopUpdateState
-      const server = session.server
+      if (!info || active !== generation) return desktopUpdateState
       desktopUpdateState.server = server
       const result = evaluateDesktopUpdate(info, server, Array.isArray(catalog) ? catalog : [])
       desktopUpdateState.status = result.status
@@ -350,12 +385,15 @@ export async function checkForDesktopUpdates(
       desktopUpdateState.minSupportedVersion = result.minSupportedVersion
       desktopUpdateState.notes = result.notes
       desktopUpdateState.downloadUrl = result.downloadUrl
+      desktopUpdateState.fileName = result.fileName ?? null
+      desktopUpdateState.sha256 = result.sha256 ?? null
       desktopUpdateState.checkedAt = now
       desktopUpdateState.dismissed = result.status === 'available'
         ? isUpdateDismissed(server, result.latestVersion)
         : false
       return desktopUpdateState
     } catch {
+      if (active !== generation) return desktopUpdateState
       if (force) {
         desktopUpdateState.status = 'error'
       } else {
@@ -363,7 +401,7 @@ export async function checkForDesktopUpdates(
       }
       return desktopUpdateState
     } finally {
-      inFlightCheck = null
+      if (active === generation) inFlightCheck = null
     }
   })()
 
@@ -372,15 +410,37 @@ export async function checkForDesktopUpdates(
 
 export async function openDesktopUpdateDownload(): Promise<boolean> {
   if (!isDesktopShell()) return false
-  if (!desktopUpdateState.server || !desktopUpdateState.downloadUrl) return false
+  const active = generation
+  if (!catalogSession || !desktopUpdateState.server || !desktopUpdateState.downloadUrl || desktopUpdateState.downloading) return false
   try {
     const url = new URL(desktopUpdateState.downloadUrl)
     const validated = resolveSafeDownloadUrl(desktopUpdateState.server, url.pathname)
     if (!validated || validated !== desktopUpdateState.downloadUrl) return false
-    await openExternal(validated)
+    desktopUpdateState.downloading = true
+    desktopUpdateState.downloadFeedback = '正在下载安装包…'
+    desktopUpdateState.downloadError = false
+    const savedPath = await invoke<string>('download_desktop_update', {
+      expectedSession: catalogSession,
+      downloadPath: url.pathname,
+      fileName: desktopUpdateState.fileName ?? url.pathname.split('/').pop() ?? 'cairn-desktop-installer',
+      expectedSha256: desktopUpdateState.sha256,
+    })
+    if (active !== generation) return false
+    desktopUpdateState.downloadFeedback = savedPath ? `已保存至 ${savedPath}` : '安装包已保存。'
     return true
-  } catch {
+  } catch (cause) {
+    if (active !== generation) return false
+    const message = typeof cause === 'string' ? cause : cause instanceof Error ? cause.message : '下载失败。'
+    if (message.includes('已取消')) {
+      desktopUpdateState.downloadFeedback = null
+      desktopUpdateState.downloadError = false
+      return false
+    }
+    desktopUpdateState.downloadFeedback = message
+    desktopUpdateState.downloadError = true
     return false
+  } finally {
+    if (active === generation) desktopUpdateState.downloading = false
   }
 }
 
@@ -392,10 +452,13 @@ export function startDesktopUpdateMonitor(): () => void {
   }, UPDATE_CHECK_INTERVAL_MS)
   return () => {
     clearInterval(timer)
+    resetDesktopUpdateState()
   }
 }
 
-export function resetDesktopUpdateStateForTests(): void {
+export function resetDesktopUpdateState(): void {
+  generation++
+  catalogSession = null
   cachedAppInfo = null
   inFlightCheck = null
   desktopUpdateState.status = 'idle'
@@ -406,6 +469,11 @@ export function resetDesktopUpdateStateForTests(): void {
   desktopUpdateState.minSupportedVersion = null
   desktopUpdateState.notes = null
   desktopUpdateState.downloadUrl = null
+  desktopUpdateState.fileName = null
+  desktopUpdateState.sha256 = null
+  desktopUpdateState.downloading = false
+  desktopUpdateState.downloadFeedback = null
+  desktopUpdateState.downloadError = false
   desktopUpdateState.dismissed = false
   desktopUpdateState.checkedAt = null
 }

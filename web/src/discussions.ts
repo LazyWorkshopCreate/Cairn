@@ -162,10 +162,10 @@ const json = (body: unknown): RequestInit => ({
 
 export async function listDiscussions(workspaceId: string, nodeId: string, revision: string,
   state: 'open' | 'resolved' | 'all' = 'open',
-  options?: { sourceRevisionId?: string | null }): Promise<DiscussionList> {
+  options?: { sourceRevisionId?: string | null; signal?: AbortSignal }): Promise<DiscussionList> {
   const query = new URLSearchParams({ revision, state, include: 'true' })
   if (options?.sourceRevisionId) query.set('sourceRevisionId', options.sourceRevisionId)
-  const data = await request<DiscussionList>(`${base(workspaceId, nodeId)}?${query}`, { method: 'GET' })
+  const data = await request<DiscussionList>(`${base(workspaceId, nodeId)}?${query}`, { method: 'GET', signal: options?.signal })
   return { ...data, items: data.items.map(normalizeDiscussionThread) }
 }
 

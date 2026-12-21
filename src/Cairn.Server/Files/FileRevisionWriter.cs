@@ -45,8 +45,11 @@ public sealed class FileRevisionWriter(
     FileTreeService tree,
     IImmutableBlobStore blobs,
     IConfiguration configuration,
-    TimeProvider clock)
+    TimeProvider clock,
+    LocalIndexWakeupBus? wakeupBus = null,
+    SearchDocumentWriter? searchDocs = null)
 {
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
     public const int MaxNoteLength = 200;
 
     public static string BuildBlobKey(Guid workspaceId, Guid nodeId, Guid revisionId) =>
@@ -150,12 +153,14 @@ public sealed class FileRevisionWriter(
 
         await writeBlobAsync(revision.BlobKey, cancellationToken);
         var committed = false;
+        var shouldWakeIndex = false;
         try
         {
             try
             {
-                return await SerializableRetry.ExecuteAsync(db, async (transaction, ct) =>
+                var outcome = await SerializableRetry.ExecuteAsync(db, async (transaction, ct) =>
                 {
+                    await FileSearchChunkMaintenance.LockWorkspaceAsync(db, workspaceId, ct);
                     if (requireExecutionAuthority is not null)
                         await requireExecutionAuthority(ct);
                     if (!await db.FileNodes.AnyAsync(item => item.Id == parentId
@@ -178,9 +183,13 @@ public sealed class FileRevisionWriter(
                     try
                     {
                         await db.SaveChangesAsync(ct);
+                        var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
                         if (node.Kind is FileNodeKind.Markdown or FileNodeKind.Html)
-                            await FileIndexQueue.EnqueueAsync(db, node.Id, revision.Id, now,
-                                IndexChangePolicy.QuietPeriod(configuration), ct);
+                        {
+                            await FileIndexQueue.EnqueueAsync(db, node.Id, revision.Id, now, quietPeriod, ct);
+                            shouldWakeIndex = quietPeriod <= TimeSpan.Zero;
+                        }
+                        await SearchDocs.UpsertFileNodeAsync(node.Id, ct);
 
                         if (recordResult is not null)
                             await recordResult(new CreateNodeOutcome(CreateNodeStatus.Created, node, revision), ct);
@@ -193,6 +202,9 @@ public sealed class FileRevisionWriter(
                     }
                     return new CreateNodeOutcome(CreateNodeStatus.Created, node, revision);
                 }, cancellationToken);
+                if (committed && shouldWakeIndex)
+                    wakeupBus?.Wake(IndexWakeupLane.FileFast);
+                return outcome;
             }
             catch (Exception exception) when (SerializableRetry.IsSerializationFailure(exception))
             {
@@ -242,12 +254,14 @@ public sealed class FileRevisionWriter(
 
         await writeBlobAsync(revision.BlobKey, cancellationToken);
         var committed = false;
+        var shouldWakeIndex = false;
         try
         {
             try
             {
-                return await SerializableRetry.ExecuteAsync(db, async (transaction, ct) =>
+                var outcome = await SerializableRetry.ExecuteAsync(db, async (transaction, ct) =>
                 {
+                    await FileSearchChunkMaintenance.LockWorkspaceAsync(db, workspaceId, ct);
                     if (requireExecutionAuthority is not null)
                         await requireExecutionAuthority(ct);
                     if (!await tree.IsActiveNodeAsync(workspaceId, node.Id, ct))
@@ -281,9 +295,12 @@ public sealed class FileRevisionWriter(
                     db.FileRevisions.Add(revision);
                     await db.SaveChangesAsync(ct);
 
+                    var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
                     if (node.Kind is FileNodeKind.Markdown or FileNodeKind.Html)
-                        await FileIndexQueue.EnqueueAsync(db, node.Id, revision.Id, now,
-                            IndexChangePolicy.QuietPeriod(configuration), ct);
+                    {
+                        await FileIndexQueue.EnqueueAsync(db, node.Id, revision.Id, now, quietPeriod, ct);
+                        shouldWakeIndex = quietPeriod <= TimeSpan.Zero;
+                    }
                     // 新 revision 使该节点所有批注的锚点缓存失效；原锚点坐标保持不变（ADR-0003 A9）。
                     await db.DiscussionThreads
                         .Where(item => item.FileNodeId == node.Id && item.AnchorCheckedRevisionId != null)
@@ -292,6 +309,7 @@ public sealed class FileRevisionWriter(
 
                     await ShareAssetScope.RefreshOwnerShareAllowlistsAsync(db, tree, blobs, workspaceId, node,
                         revision.BlobKey, actorUserId, ct);
+                    await SearchDocs.UpsertFileNodeAsync(node.Id, ct);
 
                     var result = new AdvanceRevisionOutcome(AdvanceRevisionStatus.Updated, Revision: revision);
                     if (recordResult is not null) await recordResult(result, ct);
@@ -299,6 +317,9 @@ public sealed class FileRevisionWriter(
                     committed = true;
                     return result;
                 }, cancellationToken);
+                if (committed && shouldWakeIndex)
+                    wakeupBus?.Wake(IndexWakeupLane.FileFast);
+                return outcome;
             }
             catch (Exception exception) when (SerializableRetry.IsSerializationFailure(exception))
             {

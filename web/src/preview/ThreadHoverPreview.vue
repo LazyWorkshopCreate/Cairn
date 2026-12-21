@@ -114,7 +114,7 @@ const hiddenCount = computed(() => {
   padding-top: 6px;
 }
 .thread-hover-list li.is-deleted {
-  color: #8a9793;
+  color: var(--muted, #6b7280);
   font-style: italic;
 }
 .thread-hover-meta {

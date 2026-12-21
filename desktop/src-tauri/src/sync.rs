@@ -327,7 +327,26 @@ pub struct DownloadOutcome {
     pub stored: Vec<(String, i64)>,
     pub quota_exceeded: bool,
     pub network_offline: bool,
+    pub mode_changed: bool,
     pub retry_after_seconds: Option<u64>,
+}
+
+pub(crate) fn ensure_pull_mode(
+    connection: &Connection,
+    workspace_id: &str,
+    expected_mode: &str,
+) -> Result<bool> {
+    if expected_mode == "none" {
+        return Ok(false);
+    }
+    let live: Option<String> = connection
+        .query_row(
+            "SELECT sync_mode FROM workspaces WHERE id=?1",
+            params![workspace_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(live.as_deref() == Some(expected_mode))
 }
 
 pub const MAX_SEGMENT_BYTES: usize = 2 * 1024 * 1024;
@@ -656,6 +675,283 @@ pub async fn download_blobs_with_budget(
     Ok(outcome)
 }
 
+/// 锁分离版本：仅在读取/写入分段断点、预算统计与 Blob 落盘瞬间持 `state.session` 锁，
+/// HTTP 拉取正文分段期间释放锁，避免大空间下载阻塞 `local_search`。
+#[allow(clippy::too_many_arguments)]
+pub async fn download_blobs_with_state(
+    state: &crate::state::DesktopState,
+    epoch: u64,
+    client: &ApiClient,
+    token: &str,
+    workspace_id: &str,
+    plan: &[MissingBlob],
+    cache_limit_bytes: i64,
+    ordinary_segment_bytes: usize,
+    phase: Option<SyncPhase>,
+    expected_mode: &str,
+    expected_mode_gen: u64,
+) -> Result<DownloadOutcome> {
+    let mut outcome = DownloadOutcome::default();
+    let limit = if cache_limit_bytes >= 0 {
+        Some(cache_limit_bytes as u64)
+    } else {
+        None
+    };
+    let mut used = {
+        state.require_access_epoch(epoch)?;
+        let mut guard = state.session_lock().await;
+        state.require_access_epoch(epoch)?;
+        let session = crate::state::require_session(&mut guard)?;
+        if state.sync_mode_generation() != expected_mode_gen
+            || !ensure_pull_mode(&session.connection, workspace_id, expected_mode)?
+        {
+            outcome.mode_changed = true;
+            return Ok(outcome);
+        }
+        session.connection.execute(
+            "DELETE FROM sync_read_segments WHERE saved_at < ?1",
+            [now_timestamp() - 86_400],
+        )?;
+        remove_stale_segments(&session.connection, workspace_id, plan)?;
+        if plan.is_empty() {
+            return Ok(outcome);
+        }
+        session.store.total_disk_bytes()?
+    };
+
+    for item in plan {
+        if let Some(limit_bytes) = limit {
+            let expected = u64::try_from(item.length.max(0)).unwrap_or(u64::MAX);
+            let staged: i64 = {
+                state.require_access_epoch(epoch)?;
+                let mut guard = state.session_lock().await;
+                state.require_access_epoch(epoch)?;
+                let session = crate::state::require_session(&mut guard)?;
+                if state.sync_mode_generation() != expected_mode_gen
+                    || !ensure_pull_mode(&session.connection, workspace_id, expected_mode)?
+                {
+                    outcome.mode_changed = true;
+                    return Ok(outcome);
+                }
+                session.connection.query_row(
+                    "SELECT COALESCE(SUM(length(payload)),0) FROM sync_read_segments
+                     WHERE workspace_id<>?1 OR revision_id<>?2",
+                    params![workspace_id, item.revision_id],
+                    |row| row.get(0),
+                )?
+            };
+            if limit_bytes == 0
+                || used
+                    .saturating_add(staged.max(0) as u64)
+                    .saturating_add(expected)
+                    > limit_bytes
+            {
+                outcome.quota_exceeded = true;
+                continue;
+            }
+        }
+        let bytes = if item.length > 0 {
+            match segmented_content_with_state(
+                state,
+                epoch,
+                client,
+                token,
+                workspace_id,
+                item,
+                ordinary_segment_bytes,
+                phase,
+                expected_mode,
+                expected_mode_gen,
+            )
+            .await
+            {
+                Ok(Some(bytes)) => Ok(bytes),
+                Ok(None) => {
+                    outcome.mode_changed = true;
+                    return Ok(outcome);
+                }
+                Err(error) => Err(error),
+            }
+        } else {
+            fetch_revision_content(client, token, workspace_id, &item.revision_id, phase).await
+        };
+        state.require_access_epoch(epoch)?;
+        match bytes {
+            Ok(bytes) if to_hex(&Sha256::digest(&bytes)) == item.hash => {
+                if let Some(limit_bytes) = limit {
+                    if used.saturating_add(bytes.len() as u64) > limit_bytes && used > limit_bytes {
+                        outcome.quota_exceeded = true;
+                        continue;
+                    }
+                }
+                let mut guard = state.session_lock().await;
+                state.require_access_epoch(epoch)?;
+                let session = crate::state::require_session(&mut guard)?;
+                if state.sync_mode_generation() != expected_mode_gen
+                    || !ensure_pull_mode(&session.connection, workspace_id, expected_mode)?
+                {
+                    outcome.mode_changed = true;
+                    return Ok(outcome);
+                }
+                let meta = session.store.put(&bytes, item.is_text)?;
+                used = session
+                    .store
+                    .total_disk_bytes()
+                    .unwrap_or(used.saturating_add(bytes.len() as u64));
+                outcome.stored.push((meta.sha256, meta.size));
+                clear_segments(&session.connection, workspace_id, &item.revision_id)?;
+            }
+            Ok(_) => {
+                // hash 不符：绝不落缓存，节点在应用快照时标记为仅在线。
+                tracing::warn!("revision hash mismatch for node {}", item.node_id);
+                let mut guard = state.session_lock().await;
+                state.require_access_epoch(epoch)?;
+                let session = crate::state::require_session(&mut guard)?;
+                if state.sync_mode_generation() != expected_mode_gen
+                    || !ensure_pull_mode(&session.connection, workspace_id, expected_mode)?
+                {
+                    outcome.mode_changed = true;
+                    return Ok(outcome);
+                }
+                clear_segments(&session.connection, workspace_id, &item.revision_id)?;
+            }
+            Err(AppError::ReadRateLimited(seconds)) => {
+                outcome.retry_after_seconds = Some(seconds);
+                break;
+            }
+            Err(error @ (AppError::AuthRequired | AppError::DesktopAccessUnavailable)) => {
+                return Err(error);
+            }
+            Err(AppError::NetworkOffline) => {
+                outcome.network_offline = true;
+                break;
+            }
+            Err(_) => {
+                tracing::warn!("revision download failed for node {}", item.node_id);
+                continue;
+            }
+        }
+    }
+    Ok(outcome)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn segmented_content_with_state(
+    state: &crate::state::DesktopState,
+    epoch: u64,
+    client: &ApiClient,
+    token: &str,
+    workspace: &str,
+    item: &MissingBlob,
+    ordinary_segment_bytes: usize,
+    phase: Option<SyncPhase>,
+    expected_mode: &str,
+    expected_mode_gen: u64,
+) -> Result<Option<Vec<u8>>> {
+    let revision = &item.revision_id;
+    let expected = usize::try_from(item.length)
+        .map_err(|_| AppError::Validation("同步记录的长度无效。".into()))?;
+    let mut bytes = {
+        state.require_access_epoch(epoch)?;
+        let mut guard = state.session_lock().await;
+        state.require_access_epoch(epoch)?;
+        let session = crate::state::require_session(&mut guard)?;
+        if state.sync_mode_generation() != expected_mode_gen
+            || !ensure_pull_mode(&session.connection, workspace, expected_mode)?
+        {
+            return Ok(None);
+        }
+        let mut loaded = Vec::new();
+        let mut invalid = false;
+        {
+            let mut statement = session.connection.prepare(
+                "SELECT byte_offset,payload FROM sync_read_segments
+                 WHERE workspace_id=?1 AND revision_id=?2 ORDER BY byte_offset",
+            )?;
+            let mut rows = statement.query(params![workspace, revision])?;
+            while let Some(row) = rows.next()? {
+                let stored_offset: i64 = row.get(0)?;
+                let payload: Vec<u8> = row.get(1)?;
+                let offset = usize::try_from(stored_offset).unwrap_or(usize::MAX);
+                if offset != loaded.len()
+                    || payload.is_empty()
+                    || payload.len() > expected.saturating_sub(offset)
+                {
+                    invalid = true;
+                    break;
+                }
+                loaded.extend(payload);
+            }
+        }
+        if invalid {
+            clear_segments(&session.connection, workspace, revision)?;
+            loaded.clear();
+        }
+        loaded
+    };
+    let resumed = !bytes.is_empty();
+    while bytes.len() < expected {
+        let offset = bytes.len();
+        let count = ordinary_segment_bytes
+            .clamp(1, MAX_SEGMENT_BYTES)
+            .min(expected - offset);
+        let url = format!("/v1/workspaces/{workspace}/revisions/{revision}/content");
+        let mut headers = vec![(
+            "Range".into(),
+            format!("bytes={offset}-{}", offset + count - 1),
+        )];
+        add_sync_phase(&mut headers, phase, resumed);
+        let response = client
+            .request(Method::GET, &url, Some(token), &headers, Vec::new())
+            .await?;
+        state.require_access_epoch(epoch)?;
+        match response.status {
+            206 => {
+                let range = format!("bytes {offset}-{}/{expected}", offset + count - 1);
+                if response.header("content-range") != Some(range.as_str())
+                    || response.body.len() != count
+                {
+                    return Err(AppError::Api("同步分段的范围与清单不一致。".into()));
+                }
+                {
+                    let mut guard = state.session_lock().await;
+                    state.require_access_epoch(epoch)?;
+                    let session = crate::state::require_session(&mut guard)?;
+                    if state.sync_mode_generation() != expected_mode_gen
+                        || !ensure_pull_mode(&session.connection, workspace, expected_mode)?
+                    {
+                        return Ok(None);
+                    }
+                    session.connection.execute(
+                        "INSERT INTO sync_read_segments(workspace_id,revision_id,byte_offset,payload,saved_at)
+                         VALUES (?1,?2,?3,?4,?5)",
+                        params![workspace, revision, offset as i64, response.body, now_timestamp()],
+                    )?;
+                }
+                bytes.extend(response.body);
+            }
+            200 if offset == 0 && response.body.len() == expected => {
+                return Ok(Some(response.body))
+            }
+            401 => return Err(AppError::AuthRequired),
+            429 => return Err(AppError::ReadRateLimited(retry_seconds(&response))),
+            403 | 404 | 410 => {
+                let mut guard = state.session_lock().await;
+                state.require_access_epoch(epoch)?;
+                let session = crate::state::require_session(&mut guard)?;
+                if state.sync_mode_generation() == expected_mode_gen
+                    && ensure_pull_mode(&session.connection, workspace, expected_mode)?
+                {
+                    clear_segments(&session.connection, workspace, revision)?;
+                }
+                return Err(AppError::Api("同步范围当前无法交付。".into()));
+            }
+            status => return Err(AppError::Api(format!("同步分段下载失败：{status}"))),
+        }
+    }
+    Ok(Some(bytes))
+}
+
 /// 阶段三：登记已落盘的 Blob。
 pub fn record_blobs(connection: &Connection, stored: &[(String, i64)]) -> Result<usize> {
     for (hash, size) in stored {
@@ -797,7 +1093,7 @@ pub fn apply_manifest(
             summary.online_only += 1;
         }
         if has_pending_ops(&transaction, &node.id)? {
-            // 先推后拉：有未决本地操作时只更新服务端字段，保留本地草稿与名称/父节点。
+            // 先推后拉：有未决本地操作时只更新服务端字段，保留本地草稿与名称/父节点及本地 FTS。
             transaction.execute(
                 "UPDATE nodes SET server_revision_id=?2, tree_version=?3, sort_order=?4,
                     deleted_at=CASE WHEN local_state='restricted' THEN NULL ELSE deleted_at END,
@@ -839,8 +1135,8 @@ pub fn apply_manifest(
                     state
                 ],
             )?;
+            upsert_fts(&transaction, &manifest.workspace_id, node, store)?;
         }
-        upsert_fts(&transaction, &manifest.workspace_id, node, store)?;
         if let Some(generated) = &node.generated {
             transaction.execute(
                 "INSERT OR REPLACE INTO generated_metadata
@@ -1053,11 +1349,68 @@ fn scrub_server_cache(
         )?;
     }
     if digests.is_none() {
+        let orphan_files: Vec<String> = transaction
+            .prepare(
+                "SELECT sha256 FROM revisions WHERE workspace_id=?1 AND source='server'
+                 UNION SELECT server_sha256 FROM conflicts WHERE workspace_id=?1 AND server_sha256 IS NOT NULL",
+            )?
+            .query_map([workspace], |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        hashes.extend(
+            orphan_files
+                .into_iter()
+                .map(|hash| hash.to_ascii_lowercase()),
+        );
+        transaction.execute(
+            "DELETE FROM revisions WHERE workspace_id=?1 AND source='server'",
+            [workspace],
+        )?;
+        transaction.execute(
+            "UPDATE conflicts SET server_sha256=NULL,server_revision_id=NULL WHERE workspace_id=?1",
+            [workspace],
+        )?;
         transaction.execute("UPDATE workspaces SET description='',tags='[]',manifest_etag=NULL,last_verified_at=NULL WHERE id=?1", [workspace])?;
         transaction.execute(
             "DELETE FROM sync_read_segments WHERE workspace_id=?1",
             [workspace],
         )?;
+    } else if let Some(set) = digests {
+        // 清理尚未落入 `nodes` 表的孤立预规划 server revisions/conflicts。
+        let orphan_nodes: Vec<String> = transaction
+            .prepare(
+                "SELECT DISTINCT node_id FROM revisions WHERE workspace_id=?1 AND source='server'
+                 UNION SELECT DISTINCT node_id FROM conflicts WHERE workspace_id=?1 AND (server_sha256 IS NOT NULL OR server_revision_id IS NOT NULL)",
+            )?
+            .query_map([workspace], |row| row.get::<_, String>(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for orphan_id in orphan_nodes {
+            if !set.contains(&to_hex(&Sha256::digest(
+                format!("{workspace}/{orphan_id}").as_bytes(),
+            ))) {
+                continue;
+            }
+            let files: Vec<String> = transaction
+                .prepare(
+                    "SELECT sha256 FROM revisions WHERE workspace_id=?1 AND node_id=?2 AND source='server'
+                     UNION SELECT server_sha256 FROM conflicts WHERE workspace_id=?1 AND node_id=?2 AND server_sha256 IS NOT NULL",
+                )?
+                .query_map(params![workspace, orphan_id], |row| row.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            hashes.extend(files.into_iter().map(|hash| hash.to_ascii_lowercase()));
+            transaction.execute(
+                "DELETE FROM sync_read_segments WHERE workspace_id=?1 AND revision_id IN
+                    (SELECT id FROM revisions WHERE workspace_id=?1 AND node_id=?2)",
+                params![workspace, orphan_id],
+            )?;
+            transaction.execute(
+                "DELETE FROM revisions WHERE workspace_id=?1 AND node_id=?2 AND source='server'",
+                params![workspace, orphan_id],
+            )?;
+            transaction.execute(
+                "UPDATE conflicts SET server_sha256=NULL,server_revision_id=NULL WHERE workspace_id=?1 AND node_id=?2",
+                params![workspace, orphan_id],
+            )?;
+        }
     }
     transaction.commit()?;
     Ok(hashes)
@@ -1175,13 +1528,20 @@ fn is_descendant(connection: &Connection, node_id: &str, ancestor_id: &str) -> R
     Ok(false)
 }
 
-/// 本地是否还有未写回的用户修改：未完成的 outbox 项与未解决冲突都算（§7.5）。
+/// 本地是否还有未写回的用户修改：未完成 outbox、未解决冲突、草稿、未保存编辑器缓冲及本地待同步节点都算（§7.5）。
 pub fn has_unsynced_work(connection: &Connection, workspace_id: &str) -> Result<bool> {
     let pending: i64 = connection.query_row(
         "SELECT (SELECT COUNT(*) FROM outbox
                      WHERE workspace_id=?1 AND state <> 'done')
               + (SELECT COUNT(*) FROM conflicts
-                     WHERE workspace_id=?1 AND resolved_at IS NULL)",
+                     WHERE workspace_id=?1 AND resolved_at IS NULL)
+              + (SELECT COUNT(*) FROM drafts d
+                     JOIN nodes n ON n.id = d.node_id
+                     WHERE n.workspace_id=?1)
+              + (SELECT COUNT(*) FROM editor_buffers
+                     WHERE workspace_id=?1)
+              + (SELECT COUNT(*) FROM nodes
+                     WHERE workspace_id=?1 AND local_state IN ('local_only', 'dirty', 'queued', 'conflict'))",
         params![workspace_id],
         |row| row.get(0),
     )?;
@@ -2213,5 +2573,158 @@ mod tests {
             fetch_manifest_with_limits(&client, "token", "ws-1", None, 100_000, 1, None).await,
             Err(AppError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn has_unsynced_work_detects_drafts_editor_buffers_and_dirty_nodes() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open(&dir.path().join("unsynced.db")).unwrap();
+        conn.execute(
+            "INSERT INTO workspaces (id, name, kind, role, sync_mode) VALUES ('ws-1', '个人空间', 0, 4, 'full')",
+            [],
+        )
+        .unwrap();
+        assert!(!has_unsynced_work(&conn, "ws-1").unwrap());
+
+        conn.execute(
+            "INSERT INTO nodes (id, workspace_id, parent_id, name, normalized_name, kind, local_state)
+             VALUES ('n1', 'ws-1', NULL, 'a.md', 'A.MD', 1, 'synced')",
+            [],
+        )
+        .unwrap();
+        assert!(!has_unsynced_work(&conn, "ws-1").unwrap());
+
+        // Drafts table entry without outbox/conflicts.
+        conn.execute(
+            "INSERT INTO drafts (node_id, base_revision_id, content_sha256, updated_at)
+             VALUES ('n1', 'rev-1', 'abc', '1')",
+            [],
+        )
+        .unwrap();
+        assert!(has_unsynced_work(&conn, "ws-1").unwrap());
+        conn.execute("DELETE FROM drafts", []).unwrap();
+        assert!(!has_unsynced_work(&conn, "ws-1").unwrap());
+
+        // Editor buffer entry without outbox/conflicts.
+        conn.execute(
+            "INSERT INTO editor_buffers (instance_id, workspace_id, node_id, file_path, content, etag, updated_at)
+             VALUES ('inst', 'ws-1', 'n1', 'a.md', 'unsaved', '\"r1\"', '1')",
+            [],
+        )
+        .unwrap();
+        assert!(has_unsynced_work(&conn, "ws-1").unwrap());
+        conn.execute("DELETE FROM editor_buffers", []).unwrap();
+        assert!(!has_unsynced_work(&conn, "ws-1").unwrap());
+
+        // Dirty node without outbox/conflicts.
+        for state in ["local_only", "dirty", "queued", "conflict"] {
+            conn.execute(
+                "UPDATE nodes SET local_state=?1 WHERE id='n1'",
+                params![state],
+            )
+            .unwrap();
+            assert!(
+                has_unsynced_work(&conn, "ws-1").unwrap(),
+                "expected unsynced for local_state={state}"
+            );
+        }
+    }
+
+    #[test]
+    fn apply_manifest_preserves_local_fts_when_node_has_pending_ops() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = db::open(&dir.path().join("fts.db")).unwrap();
+        let store = BlobStore::new(dir.path().join("blobs"), None).unwrap();
+        let local_blob = store.put(b"local pending secret phrase", true).unwrap();
+        let server_blob = store.put(b"older server body text", true).unwrap();
+
+        conn.execute(
+            "INSERT INTO workspaces (id, name, kind, role, sync_mode) VALUES ('ws-1', '个人空间', 0, 4, 'full')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO nodes (id, workspace_id, parent_id, name, normalized_name, kind, current_revision_id, local_state)
+             VALUES ('n1', 'ws-1', NULL, 'doc.md', 'DOC.MD', 1, 'local-rev', 'queued')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO outbox (op_id, seq, workspace_id, op_type, node_id, payload_sha256, payload_json, state, created_at, updated_at)
+             VALUES ('op-1', 1, 'ws-1', 'update_file', 'n1', ?1, '{}', 'pending', '1', '1')",
+            params![local_blob.sha256],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO search_fts (node_id, workspace_id, name, description, tags, body)
+             VALUES ('n1', 'ws-1', 'doc.md', '', '[]', 'local pending secret phrase')",
+            [],
+        )
+        .unwrap();
+
+        let manifest = Manifest {
+            workspace_id: "ws-1".into(),
+            name: "个人空间".into(),
+            description: String::new(),
+            tags: vec![],
+            metadata_version: 2,
+            role: 4,
+            is_public: false,
+            nodes: vec![ManifestNode {
+                id: "n1".into(),
+                parent_id: None,
+                name: "doc.md".into(),
+                kind: 1,
+                description: String::new(),
+                tags: vec![],
+                tree_version: 2,
+                sort_order: 1,
+                current_revision_id: Some("srv-rev-2".into()),
+                revision: Some(ManifestRevision {
+                    id: "srv-rev-2".into(),
+                    sha256: server_blob.sha256,
+                    length: server_blob.size as i64,
+                    content_type: "text/markdown".into(),
+                    created_at: "2026-12-19T00:00:00Z".into(),
+                }),
+                generated: None,
+            }],
+            cache_revocation_digests: None,
+        };
+
+        apply_manifest(&mut conn, &store, &manifest, "\"m2\"").unwrap();
+
+        let body: String = conn
+            .query_row(
+                "SELECT body FROM search_fts WHERE node_id='n1'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(body, "local pending secret phrase");
+    }
+
+    #[test]
+    fn digest_scrub_clears_orphan_conflict_with_only_server_revision_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = crate::db::open(&dir.path().join("orphan.sqlite")).unwrap();
+        let store = BlobStore::new(dir.path().join("blobs"), None).unwrap();
+        conn.execute(
+            "INSERT INTO conflicts (id, workspace_id, node_id, kind, server_revision_id, server_sha256, created_at)
+             VALUES ('c-orphan', 'ws-1', 'n-orphan', 'content', 'srv-rev-only', NULL, '1')",
+            [],
+        )
+        .unwrap();
+        let digests = HashSet::from([to_hex(&Sha256::digest(b"ws-1/n-orphan"))]);
+        revoke_classified_cache(&mut conn, &store, "ws-1", Some(&digests)).unwrap();
+        let (srv_rev, srv_sha): (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT server_revision_id, server_sha256 FROM conflicts WHERE id='c-orphan'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(srv_rev.is_none());
+        assert!(srv_sha.is_none());
     }
 }

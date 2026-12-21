@@ -11,6 +11,7 @@ import { networkInterfaces, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
+import { checkWorkbenchUI } from './verify_workbench_ui.mjs'
 
 const exec = promisify(execFile)
 const [published, ...flags] = process.argv.slice(2)
@@ -225,8 +226,39 @@ const selected = async (root, name) => assert.equal(await tab(root, name).getAtt
 const focused = async locator => assert(await locator.evaluate(el => el === el.ownerDocument.activeElement))
 
 async function pairBrowser(owner, origin, { privateHttp = false } = {}) {
-  const page = await session(origin, { paired: false })
+  const context = await browser.newContext({ viewport, isMobile: viewport.width === 390,
+    hasTouch: viewport.width === 390, ignoreHTTPSErrors: true,
+    permissions: ['clipboard-read', 'clipboard-write'] })
+  const page = await context.newPage()
+  page.setDefaultTimeout(12_000)
+  const initialApiPaths = []
+  const recordInitial = req => {
+    const pathname = new URL(req.url()).pathname
+    if (pathname.startsWith('/v1/')) initialApiPaths.push(pathname)
+  }
+  page.on('request', recordInitial)
+  await page.goto(origin + '/')
+  await page.getByRole('heading', { name: '一座只属于你的个人知识、站点与任务工作台' }).waitFor()
+  page.off('request', recordInitial)
+  assert.deepEqual(initialApiPaths, ['/v1/auth/config'], 'unpaired landing load must only fetch /v1/auth/config')
+  assert.equal(await page.evaluate(() => window.innerWidth), viewport.width)
+  assert.equal(await page.locator('.file-tree').count(), 0)
+  assert(await page.locator('img.hero-screen').evaluate(img => img.complete && img.naturalWidth > 0), 'landing hero image must load')
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'landing page must not overflow horizontally')
+  await button(page, '配对此浏览器').click()
+  await page.waitForURL(origin + '/login')
   await page.getByRole('heading', { name: '配对此浏览器' }).waitFor()
+  const deepLinkApiPaths = []
+  const recordDeepLink = req => {
+    const pathname = new URL(req.url()).pathname
+    if (pathname.startsWith('/v1/')) deepLinkApiPaths.push(pathname)
+  }
+  page.on('request', recordDeepLink)
+  await page.goto(origin + '/knowledge')
+  await page.getByRole('heading', { name: '配对此浏览器' }).waitFor()
+  page.off('request', recordDeepLink)
+  assert.deepEqual(deepLinkApiPaths, ['/v1/auth/config'], 'unpaired initial load must only fetch /v1/auth/config')
+  assert.equal(await page.evaluate(() => window.innerWidth), viewport.width)
   assert.equal(await page.locator('.file-tree').count(), 0)
   await request(page, '/v1/workspaces', { expected: 401 })
   const pairing = await request(owner, '/v1/auth/pairing-codes', {
@@ -242,6 +274,11 @@ async function pairBrowser(owner, origin, { privateHttp = false } = {}) {
   })
   if (origin.startsWith('https:')) assert.equal(first.headers()['strict-transport-security'], 'max-age=31536000')
   await page.waitForURL(origin + '/pair-web')
+  const pairCsp = first.headers()['content-security-policy'] ?? ''
+  assert.match(pairCsp, /style-src 'nonce-/)
+  assert.doesNotMatch(pairCsp, /'unsafe-inline'/)
+  await page.getByRole('img', { name: 'Cairn' }).waitFor()
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), '/pair-web must not overflow horizontally')
   assert.deepEqual(redemptions, [])
   assert(!(await page.context().cookies()).some(cookie => cookie.name === 'cairn_session'))
   async function redeem() {
@@ -496,11 +533,68 @@ async function checkMcpSettings(page) {
   await row.getByText(/已撤销/).waitFor()
 }
 
+function crc32(buffer) {
+  let crc = 0xffffffff
+  for (const byte of buffer) {
+    crc ^= byte
+    for (let bit = 0; bit < 8; bit++) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0)
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0
+}
+
+function buildZip(entries) {
+  const locals = []
+  const centrals = []
+  let offset = 0
+  for (const { name, content } of entries) {
+    const nameBytes = Buffer.from(name, 'utf8')
+    const data = Buffer.isBuffer(content) ? content : Buffer.from(content, 'utf8')
+    const sum = crc32(data)
+    const local = Buffer.alloc(30 + nameBytes.length)
+    local.writeUInt32LE(0x04034b50, 0)
+    local.writeUInt16LE(20, 4)
+    local.writeUInt16LE(0x0800, 6)
+    local.writeUInt16LE(0, 8)
+    local.writeUInt32LE(sum, 14)
+    local.writeUInt32LE(data.length, 18)
+    local.writeUInt32LE(data.length, 22)
+    local.writeUInt16LE(nameBytes.length, 26)
+    nameBytes.copy(local, 30)
+    locals.push(local, data)
+
+    const central = Buffer.alloc(46 + nameBytes.length)
+    central.writeUInt32LE(0x02014b50, 0)
+    central.writeUInt16LE(20, 4)
+    central.writeUInt16LE(20, 6)
+    central.writeUInt16LE(0x0800, 8)
+    central.writeUInt16LE(0, 10)
+    central.writeUInt32LE(sum, 16)
+    central.writeUInt32LE(data.length, 20)
+    central.writeUInt32LE(data.length, 24)
+    central.writeUInt16LE(nameBytes.length, 28)
+    central.writeUInt32LE(offset, 42)
+    nameBytes.copy(central, 46)
+    centrals.push(central)
+    offset += local.length + data.length
+  }
+  const centralSize = centrals.reduce((total, buf) => total + buf.length, 0)
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(entries.length, 8)
+  end.writeUInt16LE(entries.length, 10)
+  end.writeUInt32LE(centralSize, 12)
+  end.writeUInt32LE(offset, 16)
+  return Buffer.concat([...locals, ...centrals, end])
+}
+
 async function checkSites(page, sitesOrigin) {
   const base = new URL(page.url()).origin
   const site = await request(page, '/v1/sites', { method: 'POST', json: { title: 'Site ' + run }, expected: 201 })
   const endpoint = '/v1/sites/' + site.id
   await page.goto(base + '/sites/' + site.id)
+  if (viewport.width === 390) await button(page, '更多站点操作').click()
   await button(page, '管理站点').click()
   const editor = dialog(page)
   const feedback = editor.locator('.dialog-shell-feedback')
@@ -512,6 +606,27 @@ async function checkSites(page, sitesOrigin) {
       name: 'index.html', mimeType: 'text/html', buffer: Buffer.from('<!doctype html><h1>' + title + '</h1>'),
     })
     await feedback.getByText('新版本已发布。').waitFor()
+  }
+  const publishZip = async title => {
+    await tab(editor, '发布与历史版本').click()
+    const zip = buildZip([
+      {
+        name: 'index.html',
+        content: '<!doctype html><head><link rel="stylesheet" href="./assets/style.css"></head><body><h1>' + title + '</h1><p id="js-probe">pending</p><script src="./assets/app.js"></script></body>',
+      },
+      { name: 'assets/style.css', content: '#js-probe { color: rgb(1, 2, 3); }' },
+      { name: 'assets/app.js', content: "document.getElementById('js-probe').textContent = 'assets-loaded';" },
+    ])
+    await editor.locator('input[type=file]').setInputFiles({
+      name: 'site.zip', mimeType: 'application/zip', buffer: zip,
+    })
+    await feedback.getByText('新版本已发布。').waitFor()
+  }
+  const assertZipAssets = async targetPage => {
+    const probe = targetPage.locator('#js-probe')
+    await probe.waitFor()
+    assert.equal(await probe.textContent(), 'assets-loaded')
+    assert.equal(await probe.evaluate(el => getComputedStyle(el).color), 'rgb(1, 2, 3)')
   }
   await publish('Site revision one')
   await tab(editor, '基本信息').click()
@@ -536,13 +651,26 @@ async function checkSites(page, sitesOrigin) {
   const { metadataVersion: sharingVersion } = await request(page, endpoint)
   assert.equal(sharingVersion, privateSite.metadataVersion + 1)
 
-  await publish('Site revision two')
+  await publishZip('Site revision two')
   const historical = editor.locator('.permission-row').filter({ has: button(page, '回滚到此版本') })
   await button(historical, '预览此版本').click()
   await editor.frameLocator('iframe[title="历史版本预览"]').getByRole('heading', { name: 'Site revision one' }).waitFor()
   await button(historical, '回滚到此版本').click()
   await button(page.locator('.app-confirm-dialog'), '确认').click()
   await feedback.getByText('已回退到所选版本。').waitFor()
+
+  // Publish multi-file ZIP again and verify owner Private visit loads JS/CSS assets under Mode A cookie
+  // in a separate tab so the dirty editor dialog on `page` remains intact.
+  await publishZip('Site revision zip private')
+  const privateVisit = await request(page, endpoint + '/visit', { method: 'POST' })
+  const ownerVisit = await page.context().newPage()
+  try {
+    await ownerVisit.goto(new URL(privateVisit.url, base).href)
+    await assertZipAssets(ownerVisit)
+  } finally {
+    await ownerVisit.close()
+  }
+  console.log('PASS Multi-file ZIP assets load on Private site (' + (sitesOrigin ? 'dedicated host' : 'same origin') + ')')
 
   await tab(editor, '公开访问').click()
   await editor.getByLabel('访问方式').selectOption({ label: '需要授权码' })
@@ -563,7 +691,9 @@ async function checkSites(page, sitesOrigin) {
   await visitor.getByRole('alert').waitFor()
   await visitor.getByLabel('授权码').fill('S4 short-link passphrase')
   await button(visitor, '访问站点').click()
-  await visitor.getByRole('heading', { name: 'Site revision one' }).waitFor()
+  await visitor.getByRole('heading', { name: 'Site revision zip private' }).waitFor()
+  await assertZipAssets(visitor)
+  console.log('PASS Multi-file ZIP assets load on PublicLinksOnly short link (' + (sitesOrigin ? 'dedicated host' : 'same origin') + ')')
 
   await tab(editor, '基本信息').click()
   assert.equal(await editor.locator('#site-title').inputValue(), 'Edited ' + run)
@@ -653,7 +783,7 @@ function siteHost(origin, name) {
   return url.href
 }
 
-async function checkProtectedKnowledgeShares(page, workspace, visitor) {
+async function checkProtectedKnowledgeShares(page, workspace, visitor, foreignNodeId) {
   const root = `/v1/workspaces/${workspace.id}/files`
   const upload = (path, body) => request(page, root + '/' + path, {
     method: 'PUT', body, headers: { 'Content-Type': 'text/markdown', 'If-None-Match': '*' }, expected: 201,
@@ -685,6 +815,11 @@ async function checkProtectedKnowledgeShares(page, workspace, visitor) {
       await visitor.locator('nav').getByText('Parent.md', { exact: true }).waitFor()
     } else {
       assert.equal((await visitor.goto(childUrl)).status(), 404)
+    }
+    if (foreignNodeId) {
+      const cross = await visitor.goto(parentUrl + '/nodes/' + foreignNodeId)
+      assert.equal(cross.status(), 404)
+      assert.equal(await visitor.locator('.file-tree, .module-rail').count(), 0)
     }
     await state('paused')
     assert.equal((await visitor.goto(parentUrl)).status(), 404)
@@ -927,7 +1062,9 @@ async function checkTaskWorkload(page, origin, projectId, standaloneId) {
   const { taskId } = await creation.json()
   assert.equal((await request(page, project + '/tasks/' + taskId)).requirementId, requirementId)
   await page.goto(origin + `/tasks/${projectId}/requirements/${requirementId}`)
-  await page.getByText('S4 child task', { exact: true }).waitFor()
+  await button(dialog(page), 'S4 child task').waitFor()
+  await page.locator('.req-row').filter({ hasText: 'S4 parent requirement' })
+    .locator('.child-link').getByText('S4 child task', { exact: true }).waitFor()
 
   const analytics = project + '/analytics'
   const { dashboardId } = await request(page, analytics + '/dashboards/from-template', {
@@ -990,7 +1127,7 @@ async function checkWorkbench(page, origin) {
   await button(page.locator('.app-confirm-dialog'), '确认禁用').click()
   await shareRow.getByText(/^已禁用/).waitFor()
   assert.equal((await visitor.goto(documentUrl)).status(), 404)
-  await checkProtectedKnowledgeShares(page, shareWorkspace, visitor)
+  await checkProtectedKnowledgeShares(page, shareWorkspace, visitor, archivedFile.id)
   await visitorContext.close()
   console.log('PASS Password-protected workspace share lifecycle and public Mermaid without randomUUID')
 
@@ -1006,6 +1143,7 @@ async function checkWorkbench(page, origin) {
   await expiredRow.getByText(/整库/).waitFor()
   assert(await button(expiredRow, '恢复').isDisabled())
   await page.clock.setFixedTime(new Date())
+  await page.clock.resume()
   await page.reload()
   await tab(page, '分享链接').click()
   await button(expiredRow, '恢复').click()
@@ -1019,7 +1157,9 @@ async function checkWorkbench(page, origin) {
   await button(page.locator('.app-confirm-dialog'), '确认删除').click()
   await expiredRow.getByText(/已禁用/).waitFor()
   assert.equal((await page.request.get(centralUrl)).status(), 404)
-  console.log('PASS Central share list scope, expiry, pause, resume and disable')
+  await tab(page, 'Agent 规则模板').click()
+  await page.locator('[aria-label="规则模板管理"]').waitFor()
+  console.log('PASS Central share list scope, expiry, pause, resume, disable and rule template tab')
 
   const archiveRoute = origin + '/knowledge/' + second.id + '/file/' + archivedFile.id + '?panel=source'
   await page.goto(archiveRoute)
@@ -1242,6 +1382,7 @@ try {
     await checkWorkbench(owner, local.origin)
     await checkProjectDialog(owner, local.origin)
     await checkSites(owner)
+    if (size.width === 1440) await checkWorkbenchUI(browser, local.origin, { request, button, run, eventually })
     const dedicated = await createRuntime('dedicated-' + size.width, true)
     const publicOwner = await checkPublicPairing(dedicated)
     await checkSites(publicOwner, dedicated.sitesOrigin)

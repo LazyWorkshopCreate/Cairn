@@ -14,11 +14,11 @@ public sealed class LocalBlobStore(IConfiguration configuration) : IImmutableBlo
     {
         var path = Resolve(key);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (!OperatingSystem.IsWindows()) Cairn.Server.Hosting.DataDirectory.CreatePrivate(Path.GetDirectoryName(path)!);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
-                FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.WriteThrough))
+            await using (var file = Cairn.Server.Hosting.DataDirectory.CreateFile(temporary))
             {
                 await file.WriteAsync(bytes, cancellationToken);
                 await file.FlushAsync(cancellationToken);
@@ -35,11 +35,11 @@ public sealed class LocalBlobStore(IConfiguration configuration) : IImmutableBlo
     {
         var path = Resolve(key);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (!OperatingSystem.IsWindows()) Cairn.Server.Hosting.DataDirectory.CreatePrivate(Path.GetDirectoryName(path)!);
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
-                FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.WriteThrough))
+            await using (var file = Cairn.Server.Hosting.DataDirectory.CreateFile(temporary))
             {
                 await source.CopyToAsync(file, cancellationToken);
                 await file.FlushAsync(cancellationToken);

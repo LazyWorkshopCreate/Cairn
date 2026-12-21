@@ -11,6 +11,15 @@ public sealed class ProjectAccessService(CairnDbContext db)
             path.DescendantId == project.Id && db.Projects.Any(ancestor =>
                 ancestor.Id == path.AncestorId && ancestor.ArchivedAt != null)));
 
+    internal async Task<Dictionary<Guid, WorkspaceRole>> ProjectRolesAsync(Guid actor, CancellationToken ct)
+    {
+        var ids = await ProjectsFor(actor).Select(project => project.Id).ToListAsync(ct);
+        var roles = new Dictionary<Guid, WorkspaceRole>(ids.Count);
+        foreach (var id in ids)
+            roles[id] = WorkspaceRole.Owner;
+        return roles;
+    }
+
     internal IQueryable<Project> ProjectsOwnedBy(Guid actor) =>
         db.Projects.AsNoTracking().Where(project => project.OwnerUserId == actor);
 

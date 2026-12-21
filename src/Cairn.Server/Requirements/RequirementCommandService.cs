@@ -5,6 +5,7 @@ using Cairn.Server.Tasks;
 using Cairn.Server.Data;
 using Cairn.Server.Files;
 using Cairn.Server.Identity;
+using Cairn.Server.Indexing;
 using Cairn.Server.Mcp;
 using Cairn.Server.Projects;
 using Cairn.Server.Workspaces;
@@ -27,8 +28,10 @@ public sealed class RequirementCommandService(
     TimeProvider clock,
     TaskReferenceResolver references,
     TaskAttachmentService attachments,
-    CanonicalUrlBuilder? urls = null)
+    CanonicalUrlBuilder? urls = null,
+    SearchDocumentWriter? searchDocs = null)
 {
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
     public static string Etag(Guid requirementId, long version) => $"\"req-{requirementId:D}-{version}\"";
 
     public Task<RequirementCommandResult> CreateAsync(
@@ -92,6 +95,7 @@ public sealed class RequirementCommandService(
             FirstStatusCode = 201,
             CreatedAt = now
         });
+        await SearchDocs.UpsertRequirementAsync(req, token);
         return Result(projectId, req.Id, req.Version, replayed: false);
     }
 
@@ -236,6 +240,7 @@ public sealed class RequirementCommandService(
                 FirstStatusCode = 200,
                 CreatedAt = now
             });
+            await SearchDocs.UpsertRequirementAsync(req, token);
             return Result(projectId, req.Id, req.Version, replayed: false);
         }, ct);
 
@@ -276,6 +281,7 @@ public sealed class RequirementCommandService(
 
             var now = clock.GetUtcNow();
             var affected = 0;
+            var changedTasks = new List<ProjectTask>();
             foreach (var task in tasks.OrderBy(t => t.Id))
             {
                 if (task.RequirementId == requirementId)
@@ -285,6 +291,7 @@ public sealed class RequirementCommandService(
                 task.Version += 1;
                 task.UpdatedAt = now;
                 affected++;
+                changedTasks.Add(task);
                 db.ProjectTaskEvents.Add(new ProjectTaskEvent
                 {
                     TaskId = task.Id,
@@ -321,6 +328,10 @@ public sealed class RequirementCommandService(
             {
                 req.Version += 1;
                 req.UpdatedAt = now;
+                await SearchDocs.UpsertRequirementAsync(req, token);
+                var tagsByTask = await LoadTaskTagsMapAsync(changedTasks.Select(t => t.Id).ToArray(), token);
+                foreach (var task in changedTasks)
+                    await SearchDocs.UpsertTaskAsync(task, tagsByTask.GetValueOrDefault(task.Id, []), ct: token);
             }
             db.RequirementCommandReceipts.Add(new RequirementCommandReceipt
             {
@@ -355,12 +366,14 @@ public sealed class RequirementCommandService(
 
             var now = clock.GetUtcNow();
             var affected = 0;
+            var changedTasks = new List<ProjectTask>();
             foreach (var task in tasks.OrderBy(t => t.Id))
             {
                 task.RequirementId = null;
                 task.Version += 1;
                 task.UpdatedAt = now;
                 affected++;
+                changedTasks.Add(task);
                 db.ProjectTaskEvents.Add(new ProjectTaskEvent
                 {
                     TaskId = task.Id,
@@ -397,6 +410,10 @@ public sealed class RequirementCommandService(
             {
                 req.Version += 1;
                 req.UpdatedAt = now;
+                await SearchDocs.UpsertRequirementAsync(req, token);
+                var tagsByTask = await LoadTaskTagsMapAsync(changedTasks.Select(t => t.Id).ToArray(), token);
+                foreach (var task in changedTasks)
+                    await SearchDocs.UpsertTaskAsync(task, tagsByTask.GetValueOrDefault(task.Id, []), ct: token);
             }
             db.RequirementCommandReceipts.Add(new RequirementCommandReceipt
             {
@@ -433,6 +450,7 @@ public sealed class RequirementCommandService(
             // previously soft-removed history) in this transaction before deleting the requirement.
             var keys = await attachments.DeleteRequirementAttachmentsAsync(projectId, requirementId, token);
             db.ProjectRequirements.Remove(req);
+            await SearchDocs.DeleteRequirementAsync(requirementId, token);
             return keys;
         }, ct);
         await attachments.DeleteBlobsAsync(blobKeys);
@@ -479,6 +497,20 @@ public sealed class RequirementCommandService(
     private RequirementCommandResult Result(Guid projectId, Guid requirementId, long version, bool replayed, int? affectedTaskCount = null) =>
         new(projectId, requirementId, version, Etag(requirementId, version),
             (urls?.Origin ?? "") + $"/tasks/{projectId:D}/requirements/{requirementId:D}", replayed, affectedTaskCount);
+
+    private async Task<Dictionary<Guid, string[]>> LoadTaskTagsMapAsync(Guid[] taskIds, CancellationToken ct)
+    {
+        if (taskIds.Length == 0)
+            return [];
+        var rows = await db.TaskTags.AsNoTracking()
+            .Where(t => taskIds.Contains(t.TaskId))
+            .OrderBy(t => t.TaskId).ThenBy(t => t.SortOrder).ThenBy(t => t.TagKey)
+            .Select(t => new { t.TaskId, t.Tag })
+            .ToListAsync(ct);
+        return rows
+            .GroupBy(r => r.TaskId)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.Tag).ToArray());
+    }
 
     internal static Guid DeriveChildRequestId(Guid parentRequestId, Guid taskId)
     {

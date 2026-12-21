@@ -87,7 +87,7 @@ public sealed partial class CairnDbContext
             t.HasCheckConstraint("ck_log_archive_run_state_stream",
                 "\"Stream\" IN ('audit_events', 'index_runs', 'diagnostic_logs', 'model_call_attempts')");
             t.HasCheckConstraint("ck_log_archive_run_state_state",
-                "\"State\" IN ('running', 'completed', 'failed')");
+                "\"State\" IN ('running', 'completed', 'partial', 'failed')");
         });
         runState.HasKey(x => new { x.Stream, x.ScheduledDate });
         runState.Property(x => x.Stream).HasMaxLength(32).IsRequired();

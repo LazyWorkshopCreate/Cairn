@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { ElDialog } from 'element-plus'
 import { api } from '../api'
 import { confirmAction } from '../dialog'
+import { layoutState } from '../mobile/layout'
 import AgentInstructionsSection from '../AgentInstructionsSection.vue'
 import ManagedEditorDialog from '../shared/ManagedEditorDialog.vue'
 import ProjectWorkflow from './ProjectWorkflow.vue'
@@ -10,6 +11,7 @@ import { projectError, projectPath, useCommand, type ProjectFormMode, type Proje
 
 const props = defineProps<{ mode: ProjectFormMode; project?: ProjectNode; parent?: ProjectNode; meId: string }>()
 const emit = defineEmits<{ close: []; changed: []; denied: []; mode: [mode: ProjectFormMode, project: ProjectNode] }>()
+const compact = computed(() => layoutState.level === 'compact')
 const create = computed(() => props.mode === 'create')
 const edit = computed(() => create.value || props.mode === 'edit')
 const editor = ref<InstanceType<typeof ManagedEditorDialog>>()
@@ -123,7 +125,9 @@ async function close() {
     </template>
   </ManagedEditorDialog>
   <ProjectWorkflow v-else-if="workflow && project" :project-id="project.id" @close="workflow = false" @saved="emit('changed'); workflow = false" />
-  <ElDialog v-else-if="project" :model-value="true" :title="project.name" width="min(92vw, 680px)" append-to-body :before-close="close">
+  <ElDialog v-else-if="project" :model-value="true" :title="project.name" width="min(92vw, 680px)"
+    :fullscreen="compact" :align-center="!compact" :class="compact ? 'mobile-fullscreen-dialog' : 'app-scroll-dialog'"
+    append-to-body :before-close="close">
     <AgentInstructionsSection v-if="mode === 'agent-rules'" ref="rules" kind="project" :resource-id="project.id" />
     <template v-else>
       <p>{{ project.description }}</p>

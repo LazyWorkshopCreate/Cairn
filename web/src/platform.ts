@@ -25,3 +25,9 @@ export function assetOrigin(userAgent = navigator.userAgent): string {
     ? 'http://cairn-asset.localhost/'
     : 'cairn-asset://localhost/'
 }
+
+/** Resolve a server-relative path against the paired desktop server origin or current Web origin. */
+export function resolveServerUrl(pathOrUrl: string, serverOrigin?: string | null): string {
+  const base = (isDesktopShell() && serverOrigin ? serverOrigin : window.location.origin)
+  return new URL(pathOrUrl, base).href
+}

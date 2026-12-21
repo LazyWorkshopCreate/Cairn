@@ -98,6 +98,31 @@ describe('responsive mobile layout & keyboardOpen guard', () => {
     stopLayoutTracking()
   })
 
+  it('uses stableLayoutHeight when resolving layout level while a mobile editable input is focused', async () => {
+    vi.resetModules()
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockReturnValue({
+        matches: true,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      }),
+    )
+    setViewport(900, 844, 844)
+    const { layoutState, startLayoutTracking, stopLayoutTracking } = await import('./layout')
+    startLayoutTracking()
+    expect(layoutState.level).toBe('medium')
 
+    const input = document.createElement('input')
+    document.body.appendChild(input)
+    input.focus()
+
+    setViewport(900, 420, 420)
+    window.dispatchEvent(new Event('resize'))
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(layoutState.level).toBe('medium')
+
+    stopLayoutTracking()
+  })
 
 })

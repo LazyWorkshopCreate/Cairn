@@ -50,7 +50,17 @@ public sealed partial class S2LiveTests(SharedPostgresFixture postgres)
             using var confirmation = await Send(HttpMethod.Get, "/pair-web");
             Assert.Equal(HttpStatusCode.OK, confirmation.StatusCode);
             Assert.Equal("no-referrer", confirmation.Headers.GetValues("Referrer-Policy").Single());
-            Assert.DoesNotContain(webCode, await confirmation.Content.ReadAsStringAsync(ct));
+            var pairHtml = await confirmation.Content.ReadAsStringAsync(ct);
+            Assert.DoesNotContain(webCode, pairHtml);
+            Assert.Contains("aria-label=\"Cairn\"", pairHtml);
+            Assert.Contains("href=\"/favicon.svg\"", pairHtml);
+            Assert.Contains("<style nonce=\"", pairHtml);
+            var pairCsp = confirmation.Headers.GetValues("Content-Security-Policy").Single();
+            Assert.Contains("style-src 'nonce-", pairCsp);
+            Assert.Contains("script-src 'nonce-", pairCsp);
+            Assert.Contains("img-src 'self'", pairCsp);
+            Assert.Contains("frame-ancestors 'none'", pairCsp);
+            Assert.DoesNotContain("'unsafe-inline'", pairCsp);
             var csrf = StoreCookies(confirmation, "cairn_csrf");
             using (var unconfirmed = await Send(HttpMethod.Post, "/v1/auth/pairing-codes/redeem-web",
                 JsonContent.Create(new { code = webCode }), csrf, fetchSite: null))

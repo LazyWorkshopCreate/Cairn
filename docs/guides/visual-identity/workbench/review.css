@@ -1,0 +1,62 @@
+/* 评审层和手机尺寸模拟，不进入产品界面。 */
+#layer.review { width: 768px; }
+.review .dialog-title { padding-bottom: 2px; }
+.review .dialog-body { padding: 20px; }
+.review:has(.original) { width: min(1000px, 96%); }
+.original img { max-width: 100%; max-height: calc(var(--stage-h) - 282px); margin: auto; border: var(--border); }
+.original figcaption { margin-top: 12px; color: var(--quiet); font-size: var(--font-meta); text-align: center; }
+.choices, .guide { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.guide { gap: 8px; }
+.guide .result { padding-block: 12px; }
+.layout-option {
+  border: 1px solid var(--control-border); text-align: left; padding: 16px; gap: 12px;
+  display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
+}
+.layout-option[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.layout-option:hover { background: var(--canvas); }
+.layout-name { display: flex; gap: 8px; align-items: center; font-size: var(--font-title); font-weight: 650; }
+.layout-go { display: flex; gap: 6px; align-items: center; margin-top: auto; color: var(--accent); font-weight: 600; }
+.comparison-tip { margin-top: 20px; color: var(--quiet); }
+.sketch { display: flex; height: 126px; background: var(--surface); border: 1px solid var(--control-border); border-radius: 6px; overflow: hidden; }
+.mini-nav, .mini-page, .mini-list { display: flex; flex-direction: column; padding: 10px 8px; gap: 6px; }
+.sketch i { display: block; height: 4px; width: 100%; border-radius: 2px; background: var(--control-border); }
+.mini-nav { width: 22%; background: var(--canvas); border-right: var(--border); }
+.mini-nav i:first-child { height: 6px; width: 60%; margin-bottom: 4px; background: var(--brand-ink); }
+.mini-nav i:nth-child(2), .mini-list i:nth-child(2) { background: var(--accent); }
+.mini-nav i:nth-child(5) { margin-top: 8px; }
+.mini-list { width: 27%; border-right: var(--border); gap: 8px; }
+.mini-list i { height: 18px; background: var(--canvas); }
+.mini-page { flex: 1; padding: 16px 8%; }
+.mini-page i:first-child { background: var(--ink-2); width: 35%; height: 7px; }
+.mini-page i:nth-child(2) { background: var(--selected); height: 42px; }
+.mini-page i:last-child { width: 70%; }
+[data-layout="compact"] .choices, [data-layout="compact"] .guide { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+[data-layout="compact"] .sketch { display: none; }
+[data-layout="compact"] .review .dialog-foot { flex-wrap: wrap; }
+[data-layout="compact"] .review .dialog-foot small { width: 100%; }
+[data-layout="compact"] .review .tabs { gap: 16px; }
+[data-layout="compact"] .layout-option { gap: 8px; padding: 12px; font-size: 14px; }
+[data-layout="compact"] .comparison-tip { font-size: 14px; margin-top: 16px; }
+[data-layout="compact"] .guide .result { padding: 6px; }
+.simulator {
+  --stage-w: min(390px, 100vw);
+  --stage-h: min(844px, calc(100dvh - 100px));
+  --stage-bottom: calc((100dvh - 60px - var(--stage-h)) / 2);
+  background: var(--canvas); display: flex; flex-direction: column;
+}
+#studio {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  height: 60px; padding: 0 24px; background: var(--surface); border-bottom: var(--border);
+}
+#studio .btn { font-size: 13px; }
+.simulator #viewport {
+  background: var(--surface); width: var(--stage-w); height: var(--stage-h); margin: auto;
+  border-radius: 16px; box-shadow: var(--shadow), 0 0 0 1px var(--control-border); overflow: hidden;
+}
+.simulator #layer { bottom: var(--stage-bottom); border-radius: 14px; }
+.simulator #feedback { bottom: calc(var(--stage-bottom) + var(--bottom) + 16px); }
+@media (max-width: 760px) {
+  .simulator #studio .brand, .simulator #studio .btn .icon, .simulator #studio [data-do="routeMenu"] { display: none; }
+  .simulator #studio { padding-inline: 4px; }
+  .simulator #studio .btn { font-size: 12px; padding: 0 4px; }
+}

@@ -214,7 +214,7 @@ onUnmounted(() => {
   gap: 5px;
   min-height: var(--ctrl-h, var(--control-height));
   padding: 4px 8px;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--control-edge);
   border-radius: var(--control-radius);
   background: var(--surface);
   cursor: text;
@@ -222,7 +222,8 @@ onUnmounted(() => {
 
 .tag-input-box:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(11, 107, 95, 0.14);
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
 }
 
 .tag-input-box.disabled {
@@ -246,7 +247,7 @@ onUnmounted(() => {
 .tag-remove {
   border: 0;
   background: transparent;
-  color: #4f78c4;
+  color: #2f5fb3;
   padding: 0 2px;
   min-height: 18px;
   line-height: 1;

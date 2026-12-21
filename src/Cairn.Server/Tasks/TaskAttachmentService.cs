@@ -37,7 +37,8 @@ public sealed class TaskAttachmentService(
     ProjectAccessService access,
     IImmutableBlobStore blobs,
     UploadStagingBudget staging,
-    TimeProvider clock)
+    TimeProvider clock,
+    IConfiguration configuration)
 {
     public const int MaxStagedPerUserPerProject = 50;
     public const int MaxAttachmentsPerTask = 20;
@@ -104,15 +105,24 @@ public sealed class TaskAttachmentService(
         if (!await staging.TryAcquireAsync(reserve, ct))
             throw new TrackingException(429, "upload_staging_busy");
 
-        var temporary = Path.Combine(Path.GetTempPath(), "kb-task-att-" + Guid.NewGuid().ToString("N") + ".tmp");
+        var stagingRoot = Path.Combine(
+            configuration["Blob:RootPath"] is { Length: > 0 } root ? Path.GetFullPath(root) : Path.GetTempPath(),
+            ".upload-staging");
+        Cairn.Server.Hosting.DataDirectory.CreatePrivate(stagingRoot);
+        var temporary = Path.Combine(stagingRoot, "kb-task-att-" + Guid.NewGuid().ToString("N") + ".tmp");
         try
         {
             long length = 0;
             var head = new byte[64];
             var headLength = 0;
             var tail = new byte[2];
-            await using (var destination = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
-                FileShare.None, 81920, FileOptions.Asynchronous))
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None,
+                BufferSize = 81920, Options = FileOptions.Asynchronous
+            };
+            if (!OperatingSystem.IsWindows()) options.UnixCreateMode = Cairn.Server.Hosting.DataDirectory.FileMode;
+            await using (var destination = new FileStream(temporary, options))
             {
                 var buffer = new byte[81920];
                 while (true)

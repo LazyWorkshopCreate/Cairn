@@ -150,11 +150,12 @@ async function mountDiff(): Promise<void> {
 
     const collapseConfig = collapseUnchanged.value ? { margin: 3, minSize: 4 } : undefined
     const diffConfig = { scanLimit: 500, timeout: 1000 }
+    const label = (name: string) => cmView.EditorView.contentAttributes.of({ 'aria-label': name })
 
     if (effectiveMode.value === 'split') {
       mergeInstance.value = new cmMerge.MergeView({
-        a: { doc: props.baseText, extensions: baseExtensions },
-        b: { doc: props.targetText, extensions: baseExtensions },
+        a: { doc: props.baseText, extensions: [...baseExtensions, label(`基准 · ${props.baseLabel}`)] },
+        b: { doc: props.targetText, extensions: [...baseExtensions, label(`目标 · ${props.targetLabel}`)] },
         collapseUnchanged: collapseConfig,
         diffConfig,
         gutter: true,
@@ -169,6 +170,7 @@ async function mountDiff(): Promise<void> {
           doc: props.targetText,
           extensions: [
             ...baseExtensions,
+            label(`差异 · ${props.baseLabel} 与 ${props.targetLabel}`),
             cmMerge.unifiedMergeView({
               original: props.baseText,
               highlightChanges: true,
@@ -195,7 +197,8 @@ async function mountDiff(): Promise<void> {
 
 onMounted(() => { void mountDiff() })
 watch(
-  () => [props.baseText, props.targetText, props.language, props.theme, effectiveMode.value, collapseUnchanged.value],
+  () => [props.baseText, props.targetText, props.baseLabel, props.targetLabel,
+    props.language, props.theme, effectiveMode.value, collapseUnchanged.value],
   () => { void mountDiff() },
 )
 onBeforeUnmount(() => {
@@ -393,7 +396,7 @@ onBeforeUnmount(() => {
   background: #273732;
   color: #79d2bd;
 }
-.diff-icon-btn:focus-visible { outline: 2px solid #55ada5; outline-offset: 1px; }
+.diff-icon-btn:focus-visible { outline: 2px solid var(--control-focus, #0b6b5f); outline-offset: 2px; }
 .diff-icon-btn:disabled { opacity: 0.4; cursor: default; }
 .diff-icon-btn svg {
   width: 15px;

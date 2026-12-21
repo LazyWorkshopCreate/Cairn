@@ -2,15 +2,18 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Compartment, Extension, StateEffect } from '@codemirror/state'
 import type { EditorView as CodeMirrorView } from '@codemirror/view'
+import { layoutState } from './mobile/layout'
 
 const props = withDefaults(defineProps<{
   modelValue: string
   language: 'markdown' | 'html'
   readonly: boolean
+  label?: string
   lineWrapping?: boolean
   compact?: boolean
 }>(), {
   lineWrapping: false,
+  label: '文档源码',
   compact: false,
 })
 
@@ -19,6 +22,7 @@ const host = ref<HTMLElement | null>(null)
 const wrappingEnabled = computed(() => Boolean(props.lineWrapping || props.compact))
 
 let view: CodeMirrorView | null = null
+let resize: ResizeObserver | undefined
 let EditorViewCtor: typeof import('codemirror').EditorView | null = null
 let EditorStateCtor: typeof import('@codemirror/state').EditorState | null = null
 let markdownExt: (() => Extension) | null = null
@@ -41,6 +45,7 @@ function buildReadonlyExtension(readonly: boolean): Extension {
   return [
     EditorStateCtor.readOnly.of(readonly),
     EditorViewCtor.editable.of(!readonly),
+    EditorViewCtor.contentAttributes.of({ 'aria-label': props.label }),
   ]
 }
 
@@ -111,6 +116,16 @@ function scrollToRatio(ratio: number): boolean {
 
 function focus() {
   view?.focus()
+}
+
+function captureScroll() {
+  const editor = view
+  if (!editor || !editor.scrollDOM.clientHeight) return
+  const { doc } = editor.state
+  const snapshot = editor.scrollSnapshot()
+  return () => {
+    if (view === editor && editor.state.doc === doc) editor.dispatch({ effects: snapshot })
+  }
 }
 
 function insertText(text: string): boolean {
@@ -239,6 +254,7 @@ function redo() {
 
 defineExpose({
   getScrollRatio,
+  captureScroll,
   scrollToRatio,
   focus,
   insertText,
@@ -298,10 +314,20 @@ onMounted(async () => {
     parent: host.value,
   })
   view.scrollDOM.addEventListener('scroll', onScroll, { passive: true })
+  // 软键盘可能在最后一次输入之后才缩小编辑区。仅跟随当前编辑器的光标，不改选区和撤销栈。
+  let height = view.scrollDOM.clientHeight
+  resize = new ResizeObserver(([entry]) => {
+    const previous = height
+    height = entry.contentRect.height
+    if (height > 0 && (!previous || height < previous) && layoutState.keyboardOpen && view?.hasFocus) {
+      view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head) })
+    }
+  })
+  resize.observe(view.scrollDOM)
 })
 
 watch(
-  () => [props.lineWrapping, props.compact, props.language, props.readonly],
+  () => [props.lineWrapping, props.compact, props.language, props.readonly, props.label],
   () => { reconfigureEditor() },
 )
 
@@ -310,8 +336,15 @@ watch(() => props.modelValue, value => {
   view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } })
 })
 
+watch(() => layoutState.keyboardOpen, open => {
+  if (open && view?.hasFocus && EditorViewCtor) {
+    view.dispatch({ effects: EditorViewCtor.scrollIntoView(view.state.selection.main.head) })
+  }
+}, { flush: 'post' })
+
 onBeforeUnmount(() => {
   destroyed = true
+  resize?.disconnect()
   view?.scrollDOM.removeEventListener('scroll', onScroll)
   view?.destroy()
   view = null

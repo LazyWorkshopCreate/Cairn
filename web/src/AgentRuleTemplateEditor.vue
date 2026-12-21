@@ -9,7 +9,7 @@ import { layoutState } from './mobile/layout'
 import TaskRichEditor from './tasks/TaskRichEditor.vue'
 import TaskRichPreview from './tasks/TaskRichPreview.vue'
 
-const props = defineProps<{ initial: AgentRuleTemplateDraft; existing?: AgentRuleTemplate }>()
+const props = defineProps<{ initial: AgentRuleTemplateDraft; existing?: AgentRuleTemplate; offline?: boolean }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
 const compact = computed(() => layoutState.level === 'compact')
 const draft = reactive({ ...props.initial })
@@ -26,8 +26,12 @@ const dirty = computed(() => snapshot.value !== JSON.stringify(draft))
 const count = computed(() => countAgentRuleRunes(draft.content))
 const tab = ref<'details' | 'content'>('details')
 const form = ref<HTMLFormElement>()
+const category = ref<HTMLInputElement>()
+const name = ref<HTMLInputElement>()
+const order = ref<HTMLInputElement>()
 
 async function validateDraft() {
+  error.value = ''
   const invalid = Array.from(form.value?.querySelectorAll<HTMLInputElement>('input, textarea, select') ?? [])
     .find(field => field.willValidate && !field.validity.valid)
   if (invalid) {
@@ -41,11 +45,16 @@ async function validateDraft() {
     || draft.sortOrder < -2147483648 || draft.sortOrder > 2147483647) {
     tab.value = 'details'
     error.value = '请输入有效的模板名称、分类与排序。'
+    await nextTick()
+    const target = !draft.category.trim() ? category : !draft.name.trim() ? name : order
+    target.value?.focus()
     return false
   }
   if (!draft.content.trim() || count.value > agentRuleLimit) {
     tab.value = 'content'
     error.value = '请输入正文并检查码位上限。'
+    await nextTick()
+    editor.value?.focus()
     return false
   }
   return true
@@ -58,7 +67,7 @@ async function close() {
 }
 
 async function save() {
-  if (saving.value || conflict.value || denied.value || !await validateDraft()) return
+  if (saving.value || conflict.value || denied.value || props.offline || !await validateDraft()) return
   saving.value = true
   error.value = ''
   try {
@@ -73,13 +82,17 @@ async function save() {
         : status === 409 ? '该资源类型下已有同名模板，请更改名称。'
           : status === 422 ? '请检查模板字段与正文字符。'
             : '无法保存模板，请联网后重试。'
+    if (status === 409) {
+      tab.value = 'details'
+      void nextTick(() => name.value?.focus())
+    }
   } finally {
     saving.value = false
   }
 }
 
 async function compare() {
-  if (!existing.value || comparing.value) return
+  if (!existing.value || comparing.value || props.offline) return
   comparing.value = true
   try {
     latest.value = await getAgentRuleTemplate(existing.value.id)
@@ -116,16 +129,16 @@ function insert(placeholder: string) {
     :fullscreen="compact" :align-center="!compact" :class="compact ? 'mobile-fullscreen-dialog' : 'app-scroll-dialog'" :close-on-click-modal="false" :before-close="close">
     <form id="agent-template-edit-form" ref="form" class="template-editor" novalidate @submit.prevent="save">
       <div class="site-dialog-tabs" role="tablist" aria-label="模板设置">
-        <button role="tab" type="button" :aria-selected="tab === 'details'" @click="tab = 'details'">基本信息</button>
-        <button role="tab" type="button" :aria-selected="tab === 'content'" @click="tab = 'content'">规则正文</button>
+        <button role="tab" type="button" :aria-selected="tab === 'details'" :class="{ active: tab === 'details' }" @click="tab = 'details'">基本信息</button>
+        <button role="tab" type="button" :aria-selected="tab === 'content'" :class="{ active: tab === 'content' }" @click="tab = 'content'">规则正文</button>
       </div>
       <fieldset v-show="tab === 'details'" :disabled="saving || denied">
         <label>资源类型<select v-model="draft.resourceKind" :disabled="existing?.isBuiltIn">
           <option v-for="(label, kind) in agentRuleTemplateLabels" :key="kind" :value="kind">{{ label }}</option>
         </select></label>
-        <label>分类<input v-model="draft.category" required maxlength="60" /></label>
-        <label>模板名称<input v-model="draft.name" required maxlength="120" /></label>
-        <label>排序权重<input v-model.number="draft.sortOrder" required type="number" step="1" /></label>
+        <label>分类<input ref="category" v-model="draft.category" required maxlength="60" /></label>
+        <label>模板名称<input ref="name" v-model="draft.name" required maxlength="120" /></label>
+        <label>排序权重<input ref="order" v-model.number="draft.sortOrder" required type="number" step="1" /></label>
         <label class="template-enable"><input v-model="draft.isEnabled" type="checkbox" /> 启用模板</label>
         <label class="wide">适用场景<textarea v-model="draft.description" rows="2" maxlength="500" /></label>
       </fieldset>
@@ -137,7 +150,7 @@ function insert(placeholder: string) {
       <TaskRichEditor v-show="tab === 'content'" ref="editor" v-model="draft.content" format="markdown" lock-format="markdown" context-label="模板正文"
         :task-title="draft.name" :min-height="220" :disabled="saving || denied" />
       <p v-if="error" class="template-error" role="alert">{{ error }}</p>
-      <button v-if="conflict" type="button" class="secondary-button compare-template" :disabled="comparing"
+      <button v-if="conflict" type="button" class="secondary-button compare-template" :disabled="comparing || offline"
         @click="compare">查看服务器版本</button>
       <div v-if="latest" class="template-compare">
         <p>服务器版本 {{ latest.version }} · {{ latest.name }}</p>
@@ -146,9 +159,10 @@ function insert(placeholder: string) {
       </div>
     </form>
     <template #footer>
+      <p v-if="offline" class="template-error" role="status">已离线，当前草稿仍保留。请联网后保存。</p>
       <div class="template-editor-actions">
         <button type="button" class="secondary-button" @click="close">取消</button>
-        <button type="submit" form="agent-template-edit-form" class="primary-button" :disabled="saving || conflict || denied">
+        <button type="submit" form="agent-template-edit-form" class="primary-button" :disabled="saving || conflict || denied || offline">
           {{ saving ? '正在保存…' : '保存模板' }}
         </button>
       </div>
@@ -158,9 +172,9 @@ function insert(placeholder: string) {
 
 <style scoped>
 .template-editor { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 12px; }
-fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0; margin: 0; border: 0; }
+fieldset { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; padding: 0; margin: 0; border: 0; min-width: 0; }
 label { display: grid; gap: 5px; min-width: 0; }
-label input:not([type="checkbox"]), label select, label textarea { width: 100%; min-width: 0; }
+label input:not([type="checkbox"]), label select, label textarea { width: 100%; min-width: 0; border-color: #758781; }
 .wide { grid-column: 1 / -1; }
 .template-enable { display: flex; gap: 8px; align-items: center; min-height: var(--control-height); }
 .template-enable input { margin: 0; }

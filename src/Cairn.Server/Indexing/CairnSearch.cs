@@ -8,14 +8,18 @@ namespace Cairn.Server.Indexing;
 
 internal static class CairnSearch
 {
+    internal static Task<SearchResultPayload> SearchAsync(CairnDbContext db, Guid userId,
+        string? q, string? tag, string? type, CancellationToken cancellationToken) =>
+        SearchAsync(db, userId, q, tag, type, tokenizer: null, cancellationToken);
+
     internal static async Task<SearchResultPayload> SearchAsync(CairnDbContext db, Guid userId,
-        string? q, string? tag, string? type, CancellationToken cancellationToken)
+        string? q, string? tag, string? type, ISearchTokenizer? tokenizer, CancellationToken cancellationToken)
     {
         var visibleWorkspaces = WorkspaceAccessService.ReadableBy(db, userId);
         var visibleIds = visibleWorkspaces.Select(x => x.Id);
         var visibleSites = SiteAccessService.ReadableBy(db, userId);
         var chunkIds = q is null || type is "workspace" or "site" or "image" or "asset" ? [] : (await FileSearchChunkRetrieval.SearchAsync(db, userId, q,
-            exact: false, cancellationToken)).Select(item => item.FileNodeId).Distinct().ToArray();
+            exact: false, tokenizer, cancellationToken)).Select(item => item.FileNodeId).Distinct().ToArray();
         var pattern = q is null ? null : "%" + q.Replace("\\", "\\\\").Replace("%", "\\%")
             .Replace("_", "\\_") + "%";
         var results = new List<SearchHit>();
@@ -52,7 +56,9 @@ internal static class CairnSearch
                     || x.Site.Tags.Contains(q!)
                     || x.Projection != null && x.Projection.IndexedReleaseId == x.Site.CurrentReleaseId
                         && x.Projection.ExtractedText != null && x.Projection.SecurityScannedAt != null
-                        && x.Projection.PolicyVersion == SiteSearchProjection.CurrentPolicyVersion
+                        && x.Projection.LexicalState == LexicalIndexState.Complete
+                        && x.Projection.LexicalReleaseId == x.Site.CurrentReleaseId
+                        && x.Projection.LexicalPolicyVersion == SiteSearchProjection.CurrentPolicyVersion
                         && x.Projection.SecurityRiskLevel == ContentSecurityScanner.RiskNone
                         && (EF.Functions.ILike(x.Projection.ExtractedText, pattern, "\\")
                             || EF.Functions.ToTsVector("simple", x.Projection.ExtractedText)
@@ -114,7 +120,9 @@ internal static class CairnSearch
                     || EF.Functions.TrigramsAreSimilar(x.Node.Name, q!)
                     || x.Projection != null && x.Projection.IndexedRevisionId == x.Node.CurrentRevisionId
                         && x.Projection.ExtractedText != null && x.Projection.SecurityScannedAt != null
-                        && x.Projection.PolicyVersion == DeepSeekSummaryClient.PolicyVersion
+                        && x.Projection.LexicalState == LexicalIndexState.Complete
+                        && x.Projection.LexicalRevisionId == x.Node.CurrentRevisionId
+                        && x.Projection.LexicalPolicyVersion == DeepSeekSummaryClient.PolicyVersion
                         && x.Projection.SecurityRiskLevel == ContentSecurityScanner.RiskNone
                         && (EF.Functions.ILike(x.Projection.ExtractedText, pattern, "\\")
                             || EF.Functions.ToTsVector("simple", x.Projection.ExtractedText)
@@ -205,6 +213,22 @@ public sealed record SearchHit(
     string[] HumanTags,
     string[] GeneratedTags,
     string? Summary,
-    string SecurityRiskLevel = ContentSecurityScanner.RiskNone);
+    string SecurityRiskLevel = ContentSecurityScanner.RiskNone)
+{
+    public double? Score { get; init; }
+    public string? Snippet { get; init; }
+    public string[] HighlightTerms { get; init; } = [];
+    public string? PagePath { get; init; }
+    public string? HeadingPath { get; init; }
+    public string? Status { get; init; }
+    public Guid? ProjectId { get; init; }
+    public Guid? RequirementId { get; init; }
+    public Guid? TaskId { get; init; }
+    public DateTimeOffset? UpdatedAt { get; init; }
+}
 
-public sealed record SearchResultPayload(IReadOnlyList<SearchHit> Results, int TotalReturned);
+public sealed record SearchResultPayload(
+    IReadOnlyList<SearchHit> Results,
+    int TotalReturned,
+    string? NextCursor = null,
+    bool HasMore = false);

@@ -5,7 +5,12 @@ import { api, ApiError, raw } from './api'
 
 vi.mock('./api', async original => ({ ...await original<typeof import('./api')>(), api: vi.fn(), raw: vi.fn() }))
 vi.mock('./dialog', () => ({ confirmAction: vi.fn(async () => true) }))
-vi.mock('./AgentInstructionsSection.vue', () => ({ default: { methods: { saveDraft: async () => true }, render: () => null } }))
+const agentMock = vi.hoisted(() => ({
+  saveDraft: vi.fn(async () => true),
+  validateDraft: vi.fn(() => true),
+  focusEditor: vi.fn(),
+}))
+vi.mock('./AgentInstructionsSection.vue', () => ({ default: { methods: agentMock, render: () => null } }))
 vi.mock('element-plus', async original => {
   const actual = await original<typeof import('element-plus')>()
   const { defineComponent, h } = await import('vue')
@@ -277,4 +282,17 @@ it('does not chain a newer metadata write onto a stale CSP draft', async () => {
   expect(calls.map(([, tag]) => tag)).toEqual(['"m2"', '"m1"'])
   expect(current().title).toBe('From new version')
   expect(current().cspPolicy.allowWasm).toBe(false)
+})
+
+it('validates agent rules before mutating metadata or CSP and focuses the editor on failure', async () => {
+  agentMock.validateDraft.mockReturnValueOnce(false)
+  const { host, click, input, calls } = await mount()
+  input('#site-title', 'Changed')
+  await nextTick()
+  await click('保存')
+  await vi.waitFor(() => {
+    expect(host.querySelector('[role="tab"].active')?.textContent).toContain('Agent')
+    expect(agentMock.focusEditor).toHaveBeenCalledTimes(1)
+  })
+  expect(calls).toHaveLength(0)
 })

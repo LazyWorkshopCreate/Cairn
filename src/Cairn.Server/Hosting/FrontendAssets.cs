@@ -71,7 +71,7 @@ internal sealed record FrontendAssets(string? WebRoot, string? ViewerRoot)
     internal void MapWorkbench(WebApplication app)
     {
         if (WorkbenchIndex is not { } index) return;
-        foreach (var route in new[] { "/knowledge/{**path}", "/tasks/{**path}", "/sites/{**path}", "/settings/{**path}", "/viewer" })
+        foreach (var route in new[] { "/welcome", "/login", "/knowledge/{**path}", "/tasks/{**path}", "/sites/{**path}", "/settings/{**path}", "/viewer" })
         {
             app.MapGet(route, (HttpContext context) =>
             {

@@ -5,6 +5,8 @@
 | 文档 | 适用对象与用途 |
 | --- | --- |
 | [Coding Agent 协作与文档治理指南](guides/coding-agent-guide.md) | 指令优先级、语言与编码铁律、规划目录与 6 项隐蔽耦合保护红线、文档全生命周期、分层验证矩阵与 PostgreSQL 18 后端测试环境 |
+| [Cairn 视觉识别与图标规范](guides/visual-identity/README.md) | 路标石与桌面、浏览器图标 · [工作台界面规范](guides/visual-identity/interface.md) · [离线视觉手册](guides/visual-identity/index.html) · [设计变量](guides/visual-identity/tokens.css) |
+| [工作台交互设计稿](guides/visual-identity/workbench/README.md) | [打开离线原型](guides/visual-identity/workbench/index.html) · 重设计默认采用 A 合并侧栏，知识库可切换至 B 分栏速览。详见[需求与验收](features/workbench-ui-redesign/02-需求文档.md) |
 | [Agent 全局规则（`AGENTS.md`）](../AGENTS.md) | 仓库级强制工程规则（纯英文）：产品隔离标识、公网配对准入与单用户安全不变量、预览/分享/`Sites` 隔离边界、文档治理与弹窗规范、验证与提交纪律 |
 | [公开仓库同步规则与来源](guides/public-repository-sync.md) | 开源仓快照同步策略、版本来源提交映射、公开适配项与验证边界 |
 | [贡献指南](../CONTRIBUTING.md) | 分支与提交规范、跨栈本地构建校验命令、编码红线与 PR 提交要求 |
@@ -25,7 +27,13 @@
 
 - **功能专题四文档包（`docs/features/<slug>/`）**：
   - 仅在 `docs/features/<slug>/` 维护真实在途或待发版的中大型专题（`01-调研报告.md`、`02-需求文档.md`、`03-技术设计文档.md`、`04-切片实现计划.md`，可选附 `05-验收记录.md`），并在本索引列出真实状态。
-  - `S1`–`S7` 规划主线已全部交付，部署和构建验证入口见[打包与平台方案](architecture/03-packaging-and-platforms.md#部署入口与构建验收)，首个候选版本说明见 [v0.1.0-rc.1 发布说明](releases/v0.1.0-rc.1.md)。
+  - `S1`–`S7` 规划主线已全部交付，部署和构建验证入口见[打包与平台方案](architecture/03-packaging-and-platforms.md#部署入口与构建验收)，候选版本说明见 [v0.1.0-rc.2 发布说明](releases/v0.1.0-rc.2.md) 与 [v0.1.0-rc.1 发布说明](releases/v0.1.0-rc.1.md)。
+
+| 专题目录 | 当前状态 | 四文档包入口 |
+| --- | --- | --- |
+| `oidc-and-third-party-auth` | 调研与技术设计已定稿（含 Web / Desktop / CLI），待实施 | [01 调研](features/oidc-and-third-party-auth/01-调研报告.md) · [02 需求](features/oidc-and-third-party-auth/02-需求文档.md) · [03 设计](features/oidc-and-third-party-auth/03-技术设计文档.md) · [04 切片计划](features/oidc-and-third-party-auth/04-切片实现计划.md) |
+| `workbench-ui-redesign` | 工作台界面重设计 · U1–U8 已合入并通过本地验收，已随 v0.1.0-rc.2 发布 | [01 调研](features/workbench-ui-redesign/01-调研报告.md) · [02 需求](features/workbench-ui-redesign/02-需求文档.md) · [03 设计](features/workbench-ui-redesign/03-技术设计文档.md) · [04 切片计划](features/workbench-ui-redesign/04-切片实现计划.md) · [05 验收与产品截图](features/workbench-ui-redesign/05-验收记录.md) |
+| `workbench-indexing-and-search-efficiency` | 已完成（`C1`–`C7` 全切片合入并验收，已随 v0.1.0-rc.2 发布） | [01 调研](features/workbench-indexing-and-search-efficiency/01-调研报告.md) · [02 需求](features/workbench-indexing-and-search-efficiency/02-需求文档.md) · [03 设计](features/workbench-indexing-and-search-efficiency/03-技术设计文档.md) · [04 切片计划](features/workbench-indexing-and-search-efficiency/04-切片实现计划.md) · [05 验收报告](features/workbench-indexing-and-search-efficiency/05-验收与性能基准报告.md) |
 - **架构决策记录（`docs/adr/NNNN-<slug>.md`）**：
   - 记录不可变核心决策（随演进补充），永久保留在 `docs/adr/` 不参与归档迁移。
 - **编译期硬耦合资源保护**：

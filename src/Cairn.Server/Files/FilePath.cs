@@ -9,16 +9,38 @@ public static class FilePath
     public static string[]? Parse(string? path)
     {
         if (string.IsNullOrEmpty(path) || path.Length > 2048 || path.StartsWith('/') || path.Contains('\\')
-            || path.Contains('%'))
+            || HasPercentEncoding(path))
         {
             return null;
         }
-        var segments = path.Split('/');
-        if (segments.Length > 32 || segments.Any(segment => !ValidName(segment)))
-        {
+        return ParseSegments(path.Split('/'));
+    }
+
+    public static string[]? ParseSegments(IReadOnlyList<string> segments)
+    {
+        if (segments.Count is < 1 or >= FileTreeService.MaximumAncestorNodes)
             return null;
+        var length = 0;
+        var result = new string[segments.Count];
+        for (var i = 0; i < segments.Count; i++)
+        {
+            var segment = segments[i];
+            if (!ValidName(segment)) return null;
+            length += segment.Length + (i > 0 ? 1 : 0);
+            if (length > 2048) return null;
+            result[i] = segment;
         }
-        return segments;
+        return result;
+    }
+
+    private static bool HasPercentEncoding(string value)
+    {
+        for (var i = 0; i < value.Length - 2; i++)
+        {
+            if (value[i] == '%' && Uri.IsHexDigit(value[i + 1]) && Uri.IsHexDigit(value[i + 2]))
+                return true;
+        }
+        return false;
     }
 
     public static bool ValidName(string? name) => !string.IsNullOrWhiteSpace(name)

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, onUnmounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ApiError, onSessionExpired, type Me } from '../api'
+import { api, ApiError, onSessionExpired, type Me } from '../api'
 import { layoutState } from '../mobile/layout'
 import { isTaskId, withoutTaskOverlay } from '../taskRoutes'
 import AnalyticsPanel from './AnalyticsPanel.vue'
@@ -9,17 +9,27 @@ import ProjectsTreeSidebar from './ProjectsTreeSidebar.vue'
 import ReleaseLedgerView from './ReleaseLedgerView.vue'
 import RequirementPanel from './RequirementPanel.vue'
 import TaskPanel from './TaskPanel.vue'
-import { projectsInScope, type ProjectNode, type ProjectTreeResponse } from './projectUi'
+import UiIcon from '../shared/UiIcon.vue'
+import TaskStatusMark from './TaskStatusMark.vue'
+import { search, statusLabel, taskPath, type Result, type TaskStatusCount } from './tasksApi'
+import { projectActionTarget, projectsInScope, type ProjectNode, type ProjectTreeResponse } from './projectUi'
 import { useProjectTreeReader } from './projectTreeReader'
 
-const props = defineProps<{ me: Me }>()
+const props = defineProps<{ me: Me; offline?: boolean }>()
+const emit = defineEmits<{ mobileActionsReady: [element: HTMLElement | null] }>()
+const mobileActions = ref<HTMLElement>()
 const projectTree = useProjectTreeReader()
+const rail = document.getElementById('module-navigation')
+const standaloneSidebar = ref<HTMLElement>()
+const actionTarget = ref<HTMLElement>()
+const projectMenu = ref<HTMLDetailsElement>()
+provide(projectActionTarget, actionTarget)
 const route = useRoute()
 const router = useRouter()
 type Tab = 'requirements' | 'tasks' | 'releases' | 'analytics'
 const tabs: { id: Tab; name: string }[] = [
-  { id: 'requirements', name: '需求' },
   { id: 'tasks', name: '任务' },
+  { id: 'requirements', name: '需求' },
   { id: 'releases', name: '软件发布' },
   { id: 'analytics', name: '统计分析' },
 ]
@@ -45,6 +55,8 @@ const taskVerification = ref(0)
 const seenTabs = ref(new Set<Tab>())
 watch(tab, current => { seenTabs.value.add(current) }, { immediate: true })
 const sidebar = ref<InstanceType<typeof ProjectsTreeSidebar>>()
+const tasks = ref<InstanceType<typeof TaskPanel>>()
+const requirements = ref<InstanceType<typeof RequirementPanel>>()
 const selected = computed(() => nodes.value.find(p => p.id === scope.value))
 const selectedIsNameOnly = computed(() => Boolean(selected.value && (selected.value.isNameOnly || selected.value.myRole === 0)))
 const writable = computed(() => nodes.value.filter(p => p.canWrite))
@@ -87,6 +99,73 @@ const deniedDetail = computed(() =>
     .some(id => id && !nodes.value.some(project => project.id === id && !project.isNameOnly && project.myRole > 0)),
 )
 
+const selectedStatus = ref('all')
+const statusCounts = ref<TaskStatusCount[]>([])
+const statusRevision = ref(0)
+let lastStatusUpdate = 0
+const statusError = ref(false)
+const mixedWorkflows = ref(false)
+const resources = computed(() => {
+  const current = selected.value
+  if (!current || selectedIsNameOnly.value) return []
+  return [
+    ...current.effectiveWorkspaces.map(item => ({ item, kind: 'knowledge' as const, label: '知识库' })),
+    ...current.effectiveSites.map(item => ({ item, kind: 'sites' as const, label: '站点' })),
+  ]
+})
+
+// Read one summary per state. Counts come from the server, never from the current page.
+let lastStatusScope = ''
+watch([scope, loaded, denied, selectedIsNameOnly, permissionRevision, statusRevision, error], async (_, __, onCleanup) => {
+  if (!loaded.value || denied.value || selectedIsNameOnly.value || lastStatusScope !== scope.value) {
+    statusCounts.value = []
+    mixedWorkflows.value = false
+  }
+  statusError.value = false
+  if (!loaded.value || denied.value || selectedIsNameOnly.value || error.value) return
+  lastStatusScope = scope.value
+  lastStatusUpdate = Date.now()
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    const response = await api<Result>(taskPath(scope.value) + search({
+      presentation: 'status', status: 'all', includeDescendants: true, limit: 1,
+    }), { signal: controller.signal, networkOnly: true })
+    if (controller.signal.aborted) return
+    mixedWorkflows.value = response.bucketMode === 'category'
+    statusCounts.value = (response.buckets ?? []).map(({ status, statusCategory, statusColor, statusName, totalCount }) =>
+      ({ status, statusCategory, statusColor, statusName, totalCount }))
+  } catch {
+    if (!controller.signal.aborted) statusError.value = true
+  }
+})
+
+function refreshTasks(source?: 'tasks' | 'requirements') {
+  if (source === 'requirements') void tasks.value?.reload()
+  if (source === 'tasks' && tab.value === 'requirements') requirements.value?.refresh()
+  statusRevision.value++
+  void loadTree()
+}
+
+function filterByStatus(status: string) {
+  selectedStatus.value = tab.value === 'tasks' && status === selectedStatus.value ? 'all' : status
+  tasks.value?.showStatus(selectedStatus.value)
+  if (tab.value !== 'tasks') navigate(scope.value, 'tasks')
+}
+
+function closeProjectMenu(restoreFocus = false) {
+  if (!projectMenu.value?.open) return
+  projectMenu.value.open = false
+  if (restoreFocus) projectMenu.value.querySelector('summary')?.focus()
+}
+
+function dismissProjectMenu(event: Event) {
+  if (event.target instanceof Node && !projectMenu.value?.contains(event.target)) closeProjectMenu()
+}
+
+watch(scope, () => { selectedStatus.value = 'all' })
+watch([scope, compact], () => closeProjectMenu())
+
 function lostPermissions(incoming: ProjectNode[]) {
   const retained = new Map(projectsInScope(incoming, scope.value).map(project => [project.id, project]))
   return projectsInScope(nodes.value, scope.value).some(previous => {
@@ -116,6 +195,7 @@ function lostDetailReadAccess(incoming: ProjectNode[]) {
 let request = 0
 let snapshot: { tree: ProjectTreeResponse; json: string } | undefined
 async function loadTree() {
+  if (props.offline) return
   const stamp = ++request
   try {
     const useTree = await projectTree.read()
@@ -137,6 +217,7 @@ async function loadTree() {
     error.value = ''
   } catch (cause) {
     if (stamp !== request) return
+    // 真实拒绝会清空已加载的面板。临时刷新失败只显示重试提示，不能模拟用户离开标签页。
     if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) clear()
     error.value = loaded.value
       ? '无法联网核对项目。已保留本次编辑，连接恢复后可重试。'
@@ -156,6 +237,7 @@ function clear() {
 const basePath = (id: string, view: Tab) =>
   view === 'tasks' ? (id === 'all' ? '/tasks' : '/tasks/' + id) : '/tasks/' + id + '/' + view
 function navigate(id: string, view: Tab) {
+  closeProjectMenu(true)
   void router.push(basePath(id, view))
 }
 function openAnalytics(kind?: 'reports' | 'dashboards', id?: string) {
@@ -184,7 +266,9 @@ function closeDetail() {
   void router.replace({ path: overlayPath(), query: withoutTaskOverlay(route.query) })
 }
 function refreshWhenVisible() {
-  if (!document.hidden) void loadTree()
+  if (document.hidden || props.offline) return
+  if (Date.now() - lastStatusUpdate >= 30_000) statusRevision.value++
+  void loadTree()
 }
 
 let timer: ReturnType<typeof setInterval>
@@ -193,12 +277,20 @@ watch(
   () => props.me.id,
   () => {
     clear()
-    void loadTree()
+    if (!props.offline) void loadTree()
   },
   { immediate: true },
 )
+watch(() => props.offline, (isOffline, wasOffline) => {
+  if (wasOffline && !isOffline) {
+    statusRevision.value++
+    void loadTree()
+  }
+})
 watch([scope, tab], refreshWhenVisible)
 onMounted(() => {
+  emit('mobileActionsReady', mobileActions.value ?? null)
+  document.addEventListener('pointerdown', dismissProjectMenu)
   window.addEventListener('focus', refreshWhenVisible)
   window.addEventListener('online', refreshWhenVisible)
   document.addEventListener('visibilitychange', refreshWhenVisible)
@@ -208,10 +300,12 @@ onMounted(() => {
     clear()
   })
 })
+onBeforeUnmount(() => emit('mobileActionsReady', null))
 onUnmounted(() => {
   request++
   clearInterval(timer)
   unsubscribe?.()
+  document.removeEventListener('pointerdown', dismissProjectMenu)
   window.removeEventListener('focus', refreshWhenVisible)
   window.removeEventListener('online', refreshWhenVisible)
   document.removeEventListener('visibilitychange', refreshWhenVisible)
@@ -220,19 +314,83 @@ onUnmounted(() => {
 
 <template>
   <div class="tasks-workspace" :class="{ 'is-compact': compact }">
-    <ProjectsTreeSidebar
-      ref="sidebar"
-      :scope="scope"
-      :nodes="nodes"
-      :me-id="me.id"
-      :can-create-top-level="canCreateTopLevel"
-      :total-open-task-count="totalOpenTaskCount"
-      @select="navigate($event, tab)"
-      @changed="loadTree"
-      @permission-error="loadTree"
-    />
-
+    <div v-if="!rail" ref="standaloneSidebar" v-show="!compact" class="standalone-sidebar" />
     <main class="task-content">
+      <header class="header-top">
+        <Teleport :to="rail || standaloneSidebar || 'body'" :disabled="compact || !(rail || standaloneSidebar)">
+          <ProjectsTreeSidebar
+            ref="sidebar"
+            :integrated="!!rail && !compact"
+            :scope="scope"
+            :nodes="nodes"
+            :me-id="me.id"
+            :can-create-top-level="canCreateTopLevel"
+            :total-open-task-count="totalOpenTaskCount"
+            @select="navigate($event, tab)"
+            @changed="refreshTasks"
+            @permission-error="loadTree"
+          >
+            <template v-if="!compact && (statusCounts.length || statusError)">
+              <h2 class="side-label">任务状态</h2>
+              <button v-if="statusError" type="button" class="context-row" @click="statusRevision++">
+                <UiIcon name="reload" :size="16" /> 重试读取状态
+              </button>
+              <template v-for="state in statusCounts" :key="state.status">
+                <component :is="mixedWorkflows ? 'div' : 'button'" class="context-row"
+                  :type="mixedWorkflows ? undefined : 'button'"
+                  :aria-pressed="mixedWorkflows ? undefined : tab === 'tasks' && selectedStatus === state.status"
+                  @click="!mixedWorkflows && filterByStatus(state.status)">
+                  <TaskStatusMark :category="state.statusCategory ?? state.status" :color="state.statusColor" />
+                  <span>{{ statusLabel(state.status, state.statusName) }}</span><small>{{ state.totalCount }}</small>
+                </component>
+              </template>
+              <small v-if="mixedWorkflows" class="mixed-hint">跨工作流按状态类别汇总</small>
+            </template>
+            <template v-if="resources.length">
+              <h2 class="side-label">项目关联</h2>
+              <template v-for="({ item, kind, label }, i) in resources" :key="kind + i">
+                <RouterLink v-if="item.accessible && item.id" class="context-row" :title="label + ' · ' + item.name"
+                  :to="'/' + kind + '/' + item.id">
+                  <UiIcon :name="kind" :size="17" /><span>{{ item.name }}</span>
+                </RouterLink>
+                <span v-else class="context-row"><UiIcon name="lock" :size="16" />受限{{ label }}</span>
+              </template>
+            </template>
+          </ProjectsTreeSidebar>
+        </Teleport>
+        <div v-if="loaded && !denied" class="project-heading" :class="{ 'sr-only': compact }">
+          <details v-if="!compact" ref="projectMenu" class="project-menu"
+            @keydown.esc.prevent="closeProjectMenu(true)" @focusout="!projectMenu?.contains($event.relatedTarget as Node) && closeProjectMenu()">
+            <summary :title="ancestors.map(item => item.name).join(' / ') || '切换项目'" aria-label="切换项目">
+              <h1>{{ selected?.name ?? '全部项目' }}</h1><UiIcon name="down" :size="15" />
+            </summary>
+            <nav class="project-path" aria-label="项目路径">
+              <button type="button" :aria-current="scope === 'all' ? 'page' : undefined" @click="navigate('all', tab)">
+                <UiIcon name="layers" :size="17" /> 全部项目
+              </button>
+              <template v-for="project in nodes" :key="project.id">
+                <span v-if="project.isNameOnly || project.myRole === 0" class="path-node-readonly">
+                  <UiIcon name="lock" :size="16" />{{ project.name }}
+                </span>
+                <button v-else type="button" :aria-current="scope === project.id ? 'page' : undefined"
+                  @click="navigate(project.id, tab)">
+                  <UiIcon name="folder" :size="17" />{{ project.name }}
+                </button>
+              </template>
+              <button v-if="canCreateTopLevel" type="button" @click="closeProjectMenu(true); sidebar?.openCreateProject()">
+                <UiIcon name="add" :size="17" /> 新建项目
+              </button>
+            </nav>
+          </details>
+          <h1 v-else>{{ selected?.name ?? '全部项目' }}</h1>
+        </div>
+        <div ref="actionTarget" class="project-actions" />
+        <button v-if="selected && !selectedIsNameOnly" type="button"
+          class="project-detail-btn" aria-label="项目详情" title="项目详情" @click="sidebar?.openProject(selected.id)">
+          <UiIcon :name="compact ? 'info' : 'dots'" />
+        </button>
+        <div id="task-mobile-actions" ref="mobileActions" />
+      </header>
       <p v-if="error" class="workspace-alert" role="alert">
         {{ error }} <button type="button" class="text-button" @click="loadTree">重试</button>
       </p>
@@ -255,57 +413,6 @@ onUnmounted(() => {
         </p>
 
         <header class="workspace-header">
-          <div class="header-top">
-            <div class="header-title-row">
-              <nav v-if="selected" class="project-path" aria-label="项目路径">
-                <button type="button" @click="navigate('all', tab)">全部项目</button>
-                <span class="path-sep" aria-hidden="true">/</span>
-                <template v-for="ancestor in ancestors.slice(0, -1)" :key="ancestor.id">
-                  <span
-                    v-if="ancestor.isNameOnly || ancestor.myRole === 0"
-                    class="path-node-readonly"
-                    :title="`${ancestor.name}（无查看权限）`"
-                  >
-                    {{ ancestor.name }}
-                  </span>
-                  <button v-else type="button" @click="navigate(ancestor.id, tab)">{{ ancestor.name }}</button>
-                  <span class="path-sep" aria-hidden="true">/</span>
-                </template>
-              </nav>
-
-              <h1>{{ selected?.name ?? '全部项目' }}</h1>
-
-              <div
-                v-if="selected && !selectedIsNameOnly && (selected.effectiveWorkspaces.length || selected.effectiveSites.length)"
-                class="resources"
-              >
-                <template v-for="(r, i) in selected.effectiveWorkspaces" :key="'w' + i">
-                  <RouterLink v-if="r.accessible && r.id" class="resource-chip" :to="'/knowledge/' + r.id">
-                    <span class="resource-kind">知识库</span>
-                    <span>{{ r.name }}</span>
-                  </RouterLink>
-                  <span v-else class="resource-chip is-restricted">受限知识库</span>
-                </template>
-                <template v-for="(r, i) in selected.effectiveSites" :key="'s' + i">
-                  <RouterLink v-if="r.accessible && r.id" class="resource-chip" :to="'/sites/' + r.id">
-                    <span class="resource-kind">站点</span>
-                    <span>{{ r.name }}</span>
-                  </RouterLink>
-                  <span v-else class="resource-chip is-restricted">受限站点</span>
-                </template>
-              </div>
-            </div>
-
-            <button
-              v-if="selected && !selectedIsNameOnly"
-              type="button"
-              class="secondary-button project-detail-btn"
-              @click="sidebar?.openProject(selected.id)"
-            >
-              项目详情
-            </button>
-          </div>
-
           <nav v-if="!selectedIsNameOnly" class="task-tabs" aria-label="项目视图">
             <button
               v-for="item in tabs"
@@ -318,7 +425,7 @@ onUnmounted(() => {
               <span>{{ item.name }}</span>
               <span
                 v-if="item.id === 'tasks' && currentOpenTaskCount !== undefined"
-                class="tab-badge"
+                class="tab-badge" title="未结任务"
               >
                 {{ currentOpenTaskCount }}
               </span>
@@ -349,25 +456,30 @@ onUnmounted(() => {
           </section>
           <template v-else>
           <RequirementPanel
+            ref="requirements"
             v-if="seenTabs.has('requirements') || requirement"
             :scope="scope"
             :writable-projects="writable"
             :me-id="me.id"
             :detail="deniedDetail ? null : requirement"
-            :overlay-only="tab !== 'requirements' || !!error"
+            :overlay-only="tab !== 'requirements'"
             :permission-revision="permissionRevision"
             @open-requirement="openRequirement"
             @close-requirement="closeDetail"
             @open-task="openTask"
-            @tasks-changed="loadTree"
+            @permission-error="loadTree"
+            @tasks-changed="refreshTasks('requirements')"
           />
           <TaskPanel
+            ref="tasks"
             v-if="seenTabs.has('tasks') || task"
+            v-model:status="selectedStatus"
+            :status-counts="mixedWorkflows ? [] : statusCounts"
             :scope="scope"
             :writable-projects="writable"
             :me-id="me.id"
             :detail="deniedDetail ? null : task"
-            :overlay-only="tab !== 'tasks' || !!error"
+            :overlay-only="tab !== 'tasks'"
             :permission-revision="permissionRevision"
             :detail-revision="detailRevision"
             :task-verification="taskVerification"
@@ -376,14 +488,14 @@ onUnmounted(() => {
             @open-release="openRelease"
             @open-requirement="openRequirement"
             @permission-error="loadTree"
-            @tasks-changed="loadTree"
+            @tasks-changed="refreshTasks('tasks')"
           />
           <ReleaseLedgerView
             v-if="seenTabs.has('releases') || release"
             :scope="scope"
             :writable-projects="writable"
             :detail="deniedDetail ? null : release"
-            :overlay-only="tab !== 'releases' || !!error"
+            :overlay-only="tab !== 'releases'"
             :permission-revision="permissionRevision"
             :detail-revision="detailRevision"
             @open-release="openRelease"
@@ -411,86 +523,166 @@ onUnmounted(() => {
 
 <style scoped>
 .tasks-workspace {
+  --ctrl-h: 34px;
+  --task-quiet: #5a6572;
+  --task-gutter: clamp(16px, 2.4vw, 32px);
   min-width: 0;
   min-height: 0;
   flex: 1;
   display: flex;
-  background: var(--surface, #fff);
+  background: var(--surface);
 }
-
-.tasks-workspace.is-compact {
-  flex-direction: column;
-}
-
+.standalone-sidebar { display: flex; flex: none; }
 .task-content {
   min-width: 0;
+  min-height: 0;
   flex: 1;
   display: flex;
   flex-direction: column;
   overflow: auto;
-  background: var(--surface, #fff);
 }
-
-.workspace-header {
-  flex: none;
-  padding: 12px clamp(14px, 2vw, 24px) 0;
-  border-bottom: 1px solid var(--line);
-  background: var(--surface, #fff);
-}
-
+.workspace-header { flex: none; margin-inline: var(--task-gutter); }
 .header-top {
   display: flex;
+  position: relative;
+  flex: none;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px 14px;
-  flex-wrap: wrap;
+  min-height: 60px;
+  padding: 0 var(--task-gutter);
+  border-bottom: 1px solid var(--line);
+  gap: 6px;
 }
-
-.header-title-row {
+.project-heading { min-width: 0; }
+#task-mobile-actions { display: flex; flex: none; align-items: center; }
+#task-mobile-actions:empty { display: none; }
+.project-menu summary, .project-detail-btn {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px 8px;
-  min-width: 0;
-  flex: 1;
+  gap: 8px;
+  min-height: 34px;
+  padding: 0 4px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--task-quiet);
+  border: none;
+  background: transparent;
+  border-radius: var(--control-radius);
 }
-
+.project-menu summary::-webkit-details-marker { display: none; }
+.project-menu summary:hover, .project-detail-btn:hover { background: var(--canvas); color: var(--accent); }
+.project-menu svg { flex: none; }
+h1 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-actions { margin-left: auto; display: flex; }
+.project-detail-btn { width: 34px; flex: none; justify-content: center; }
 .project-path {
+  display: grid;
+  position: absolute;
+  top: calc(100% - 8px);
+  z-index: 8;
+  width: min(282px, 90%);
+  max-height: 62dvh;
+  overflow: auto;
+  padding: 5px;
+  background: var(--surface);
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  box-shadow: var(--refined-shadow-pop);
+}
+.project-path button, .path-node-readonly, .context-row {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  padding: 0 10px;
+  min-height: 34px;
+  border: 0;
+  border-radius: var(--control-radius);
+  color: var(--ink-2);
+  background: transparent;
+  font-size: 13px;
+  text-align: left;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.project-path button:hover, :is(a,button).context-row:hover { background: var(--line-soft); }
+.project-path button[aria-current], .context-row[aria-pressed="true"] {
+  box-shadow: inset 2px 0 var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+.path-node-readonly, .side-label, .mixed-hint { color: #5a6572; }
+.side-label { font-size: 12px; font-weight: 500; margin: 20px 10px 6px; }
+.mixed-hint { font-size: 12px; margin: 6px 10px; }
+.context-row svg { flex: none; color: #5a6572; }
+.context-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-row small { margin-left: auto; font-size: 12px; font-variant-numeric: tabular-nums; }
+.task-tabs {
+  display: flex;
+  gap: 28px;
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--line);
+}
+.task-tab {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  font-size: 12.5px;
-  color: var(--muted);
-}
-
-.project-path button {
-  min-height: 24px;
-  padding: 2px 4px;
+  justify-content: center;
+  flex: none;
+  gap: 6px;
+  min-height: 50px;
+  padding: 2px 1px 0;
   border: 0;
-  border-radius: 4px;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
   background: transparent;
-  color: var(--muted);
-  font-size: 12.5px;
+  color: var(--task-quiet);
+  font-size: 13px;
+  white-space: nowrap;
 }
-
-.project-path button:hover {
+.task-tab:hover { color: var(--ink); }
+.task-tab[aria-current] { border-bottom-color: var(--accent); color: var(--accent); font-weight: 650; }
+.task-tabs .task-tab:focus-visible { outline-offset: -3px; }
+.tab-badge {
+  border-radius: var(--control-radius);
+  padding-inline: 5px;
   background: var(--canvas);
-  color: var(--ink);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
-
-.path-sep {
-  color: #b4bcc4;
-  user-select: none;
+.task-tab[aria-current] .tab-badge { background: var(--accent-soft); }
+.workspace-body {
+  flex: 1;
+  min-width: 0;
+  padding: 18px var(--task-gutter) 24px;
 }
-
-.path-node-readonly {
-  padding: 2px 4px;
-  color: var(--muted);
-  font-size: 12.5px;
-  opacity: 0.8;
+.workspace-alert {
+  margin: 12px var(--task-gutter) 0;
+  padding: 8px 12px;
+  border-radius: var(--control-radius);
+  background: #fbeceb;
+  color: #8c2424;
 }
-
+.workspace-status { padding: 20px var(--task-gutter); color: var(--muted); }
+.is-compact .task-content { --task-gutter: 16px; }
+.is-compact .header-top { min-height: 56px; padding-inline: 12px 8px; gap: 0; }
+.is-compact .project-detail-btn { width: var(--tap-min); min-height: var(--tap-min); }
+.is-compact .task-tabs { justify-content: space-between; gap: 4px; }
+.is-compact .task-tab { font-size: 15px; min-width: var(--tap-min); }
+.is-compact .tab-badge { display: none; }
+.is-compact .workspace-body { padding-block: 12px calc(16px + var(--safe-bottom, 0px)); }
+@media (max-height: 510px) {
+  .header-top, .task-tab { min-height: 44px; }
+  .workspace-body { padding-top: 8px; }
+}
 .name-only-placeholder {
   display: grid;
   place-items: center;
@@ -531,172 +723,14 @@ onUnmounted(() => {
   line-height: 1.6;
 }
 
+.tasks-workspace.is-compact .context-row {
+  min-height: var(--tap-min, 44px);
+  font-size: 14px;
+}
 .name-only-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 6px;
-}
-
-h1 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-  line-height: 1.3;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
-
-.resources {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-left: 4px;
-}
-
-.resource-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 24px;
-  padding: 2px 8px;
-  border: 1px solid #d5e6e0;
-  border-radius: 999px;
-  background: var(--accent-wash, #f4f8f6);
-  color: var(--accent);
-  font-size: 11.5px;
-  font-weight: 550;
-  text-decoration: none;
-}
-
-.resource-chip:hover:not(.is-restricted) {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.resource-kind {
-  color: var(--muted);
-  font-weight: 500;
-}
-
-.resource-chip.is-restricted {
-  border-color: var(--line);
-  background: var(--canvas);
-  color: var(--muted);
-}
-
-.project-detail-btn {
-  min-height: var(--ctrl-h, 28px);
-  padding: 4px 11px;
-  font-size: var(--ctrl-font, 12px);
-  flex: none;
-}
-
-.task-tabs {
-  display: flex;
-  align-items: center;
-  gap: 18px;
-  margin-top: 8px;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.task-tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.task-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 36px;
-  padding: 6px 2px 8px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  border-radius: 0;
-  background: transparent;
-  color: var(--muted);
-  font-size: 13px;
-  font-weight: 550;
-  white-space: nowrap;
-}
-
-.task-tab:hover {
-  color: var(--ink);
-}
-
-.task-tab[aria-current='page'] {
-  border-bottom-color: var(--accent);
-  color: var(--accent);
-  font-weight: 650;
-}
-
-.tab-badge {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 18px;
-  height: 18px;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: var(--canvas);
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 650;
-  font-variant-numeric: tabular-nums;
-}
-
-.task-tab[aria-current='page'] .tab-badge {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.workspace-body {
-  flex: 1;
-  min-height: 0;
-  padding: 14px clamp(14px, 2vw, 24px) 24px;
-}
-
-.workspace-alert {
-  margin: 12px clamp(14px, 2vw, 24px) 0;
-  padding: 8px 12px;
-  border-radius: var(--control-radius);
-  background: #fbeceb;
-  color: var(--danger);
-  font-size: 12.5px;
-}
-
-.workspace-status {
-  padding: 20px clamp(14px, 2vw, 24px);
-  color: var(--muted);
-}
-
-.tasks-workspace.is-compact .workspace-header {
-  padding: 10px 12px 0;
-}
-
-.tasks-workspace.is-compact .workspace-body {
-  padding: 12px 12px calc(20px + var(--safe-bottom, 0px));
-}
-
-.tasks-workspace.is-compact h1 {
-  font-size: 17px;
-}
-
-.tasks-workspace.is-compact .project-path button,
-.tasks-workspace.is-compact .project-detail-btn,
-.tasks-workspace.is-compact .task-tab {
-  min-height: var(--tap-min, 44px);
-}
-
-.tasks-workspace.is-compact .task-tab {
-  font-size: 14px;
-}
-
-@media (max-width: 760px) {
-  .tasks-workspace {
-    flex-direction: column;
-  }
 }
 </style>

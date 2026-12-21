@@ -39,7 +39,8 @@ import {
   dismissDesktopUpdate,
   evaluateDesktopUpdate,
   parseSemVer,
-  resetDesktopUpdateStateForTests,
+  resetDesktopUpdateState,
+  startDesktopUpdateMonitor,
   resolveSafeDownloadUrl,
   type PublicDownloadItem,
 } from './updates'
@@ -87,11 +88,11 @@ describe('Desktop client update check and UI reminders', () => {
     mocks.sessionStatus.mockReset()
     memoryStore.clear()
     Object.defineProperty(window, 'localStorage', { value: storageStub, configurable: true })
-    resetDesktopUpdateStateForTests()
+    resetDesktopUpdateState()
 
     mocks.invoke.mockResolvedValue({ version: '0.2.0', platform: 'windows-x64' })
     mocks.sessionStatus.mockResolvedValue({
-      signedIn: true,
+      signedIn: true, instanceId: 'first', accessEpoch: 1,
       userId: 'u-1',
       displayName: '测试用户',
       server: 'https://work.example.test/',
@@ -105,7 +106,7 @@ describe('Desktop client update check and UI reminders', () => {
     host?.remove()
     host = null
     memoryStore.clear()
-    resetDesktopUpdateStateForTests()
+    resetDesktopUpdateState()
   })
 
   function mountComponent(renderFn: () => ReturnType<typeof h>) {
@@ -205,7 +206,7 @@ describe('Desktop client update check and UI reminders', () => {
     expect(desktopUpdateState.dismissed).toBe(true)
 
     // After restart, checking same server + same version remains dismissed
-    resetDesktopUpdateStateForTests()
+    resetDesktopUpdateState()
     await checkForDesktopUpdates({ force: false, now: t0 + UPDATE_CHECK_INTERVAL_MS + 1000 })
     expect(desktopUpdateState.status).toBe('available')
     expect(desktopUpdateState.dismissed).toBe(true)
@@ -222,6 +223,35 @@ describe('Desktop client update check and UI reminders', () => {
     expect(desktopUpdateState.status).toBe('required')
     expect(dismissDesktopUpdate()).toBe(false)
     expect(desktopUpdateState.dismissed).toBe(false)
+  })
+
+  it('invalidates the catalog inside the TTL on a new instance or pairing', async () => {
+    mocks.api.mockResolvedValueOnce([makeItem()]).mockResolvedValueOnce([makeItem({ version: '0.4.0' })])
+    await checkForDesktopUpdates()
+    mocks.sessionStatus.mockResolvedValue({
+      signedIn: true, server: 'https://work.example.test/', instanceId: 'second', accessEpoch: 2,
+    })
+    await checkForDesktopUpdates()
+    expect(desktopUpdateState.latestVersion).toBe('0.4.0')
+    expect(mocks.api).toHaveBeenCalledTimes(2)
+  })
+
+  it('ignores an old catalog response after the monitor stops and a different server is paired', async () => {
+    let finish!: (items: PublicDownloadItem[]) => void
+    mocks.api.mockReturnValueOnce(new Promise<PublicDownloadItem[]>(resolve => { finish = resolve }))
+    const stop = startDesktopUpdateMonitor()
+    await flushUi()
+    expect(mocks.api).toHaveBeenCalledTimes(1)
+    stop()
+    mocks.sessionStatus.mockResolvedValue({
+      signedIn: true, server: 'https://other.example.test/', instanceId: 'second', accessEpoch: 2,
+    })
+    mocks.api.mockResolvedValueOnce([makeItem({ version: '0.5.0' })])
+    await checkForDesktopUpdates()
+    finish([makeItem()])
+    await flushUi()
+    expect(desktopUpdateState.server).toBe('https://other.example.test/')
+    expect(desktopUpdateState.latestVersion).toBe('0.5.0')
   })
 
   it('never renders update UI or calls IPC on Web browsers', async () => {
@@ -256,11 +286,15 @@ describe('Desktop client update check and UI reminders', () => {
     expect(banner?.textContent).toContain('发现新版客户端 v0.3.0（当前 v0.2.0）')
     expect(banner?.textContent).toContain('离线体验升级')
 
+    mocks.invoke.mockResolvedValueOnce('/tmp/cairn-desktop-windows-x64.exe')
     host?.querySelector<HTMLButtonElement>('.desktop-update-download')?.click()
     await flushUi()
-    expect(mocks.openExternal).toHaveBeenCalledWith(
-      'https://work.example.test/downloads/desktop-windows-x64',
-    )
+    expect(mocks.invoke).toHaveBeenLastCalledWith('download_desktop_update', {
+      expectedSession: { server: 'https://work.example.test/', instanceId: 'first', accessEpoch: 1 },
+      downloadPath: '/downloads/desktop-windows-x64',
+      fileName: 'cairn-desktop-windows-x64.exe',
+      expectedSha256: null,
+    })
 
     host?.querySelector<HTMLButtonElement>('.desktop-update-dismiss')?.click()
     await flushUi()
@@ -302,11 +336,15 @@ describe('Desktop client update check and UI reminders', () => {
     const downloadBtn = Array.from(host?.querySelectorAll<HTMLButtonElement>('button') ?? [])
       .find(btn => btn.textContent?.includes('下载新版'))
     expect(downloadBtn).toBeTruthy()
+    mocks.invoke.mockResolvedValueOnce('/tmp/cairn-desktop-windows-x64.exe')
     downloadBtn?.click()
     await flushUi()
-    expect(mocks.openExternal).toHaveBeenCalledWith(
-      'https://work.example.test/downloads/desktop-windows-x64',
-    )
+    expect(mocks.invoke).toHaveBeenLastCalledWith('download_desktop_update', {
+      expectedSession: { server: 'https://work.example.test/', instanceId: 'first', accessEpoch: 1 },
+      downloadPath: '/downloads/desktop-windows-x64',
+      fileName: 'cairn-desktop-windows-x64.exe',
+      expectedSha256: null,
+    })
 
     // 3. Network error
     mocks.api.mockRejectedValueOnce(new Error('network down'))

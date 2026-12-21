@@ -17,7 +17,8 @@ namespace Cairn.Server.Sites;
 
 public sealed class SiteGatewayController(CairnDbContext db, SiteAccessService access,
     SiteHostPolicy hostPolicy, SiteBrowserAccess browserAccess, SitePublicLinkAccess publicAccess,
-    IImmutableBlobStore blobs, TimeProvider clock, CanonicalUrlBuilder urls) : ControllerBase
+    IImmutableBlobStore blobs, TimeProvider clock, CanonicalUrlBuilder urls,
+    CanonicalOriginResolver origins) : ControllerBase
 {
     [HttpGet]
     [HttpGet("{**path}")]
@@ -193,7 +194,8 @@ public sealed class SiteGatewayController(CairnDbContext db, SiteAccessService a
             }
             else
             {
-                var siteRoot = hostPolicy.BaseUrl is null ? urls.Origin + hostPolicy.SitePath(site, canonical: false)
+                var origin = origins.ForRequest(Request) ?? urls.Origin;
+                var siteRoot = hostPolicy.BaseUrl is null ? origin + hostPolicy.SitePath(site, canonical: false)
                     : hostPolicy.SitePath(site, canonical: false);
                 Response.Headers.ContentSecurityPolicy = SiteCspPolicy.BuildLegacyApexHeader(siteRoot);
             }

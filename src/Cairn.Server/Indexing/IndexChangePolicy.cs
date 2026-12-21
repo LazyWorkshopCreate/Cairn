@@ -5,20 +5,22 @@ public static class IndexChangePolicy
     public static TimeSpan QuietPeriod(IConfiguration configuration) =>
         TimeSpan.FromSeconds(Math.Clamp(configuration.GetValue("Indexing:QuietPeriodSeconds", 10), 0, 300));
 
-    internal static bool CanReuseGeneratedMetadata(string? previous, string current)
+    internal static bool CanReuseGeneratedMetadata(string? previous, string current) =>
+        CanReuseGeneratedMetadata(previous, previousFullContentHash: null, current, currentFullContentHash: null);
+
+    internal static bool CanReuseGeneratedMetadata(
+        string? previousExcerpt,
+        string? previousFullContentHash,
+        string currentFullText,
+        string? currentFullContentHash)
     {
-        if (previous is null) return false;
-        if (previous == current) return true;
-        var prefix = 0;
-        while (prefix < previous.Length && prefix < current.Length && previous[prefix] == current[prefix]) prefix++;
-        var oldEnd = previous.Length;
-        var newEnd = current.Length;
-        while (oldEnd > prefix && newEnd > prefix && previous[oldEnd - 1] == current[newEnd - 1])
-        {
-            oldEnd--;
-            newEnd--;
-        }
-        var changed = Math.Max(oldEnd - prefix, newEnd - prefix);
-        return changed <= 100 && changed * 100 <= Math.Max(previous.Length, current.Length) * 5;
+        _ = previousExcerpt;
+        _ = currentFullText;
+        var prevHash = previousFullContentHash?.Trim();
+        var currHash = currentFullContentHash?.Trim();
+        if (string.IsNullOrEmpty(prevHash) || string.IsNullOrEmpty(currHash))
+            return false;
+
+        return string.Equals(prevHash, currHash, StringComparison.OrdinalIgnoreCase);
     }
 }

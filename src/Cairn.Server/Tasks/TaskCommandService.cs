@@ -2,6 +2,7 @@ using System.Text.Json;
 using Cairn.Server.Tasks;
 using Cairn.Server.Data;
 using Cairn.Server.Identity;
+using Cairn.Server.Indexing;
 using Cairn.Server.Projects;
 using Cairn.Server.Workspaces;
 using Microsoft.EntityFrameworkCore;
@@ -13,9 +14,11 @@ public sealed record TaskCommandResult(Guid ProjectId, Guid TaskId, long Applied
 
 public sealed class TaskCommandService(CairnDbContext db, ProjectAccessService access,
     TaskReferenceResolver references, TimeProvider clock, CanonicalUrlBuilder? urls = null,
-    TaskAttachmentService? attachments = null, ProjectWorkflowResolver? workflows = null)
+    TaskAttachmentService? attachments = null, ProjectWorkflowResolver? workflows = null,
+    SearchDocumentWriter? searchDocs = null)
 {
     private ProjectWorkflowResolver Workflows => workflows ?? new ProjectWorkflowResolver(db);
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
 
     public Task<TaskCommandResult> CreateAsync(Guid projectId, RequestSourceAttribution actor, JsonElement body, CancellationToken ct) =>
         TrackingWrite.ExecuteAsync(db, token => ApplyCreateAsync(projectId, actor, body, token), ct);
@@ -109,6 +112,7 @@ public sealed class TaskCommandService(CairnDbContext db, ProjectAccessService a
                 TaskAttachmentService.BindRowsToTask(stagedForCreate, task.Id, task.Version);
         }
 
+        await SearchDocs.UpsertTaskAsync(task, tags.Select(t => t.Tag).ToArray(), ct: token);
         var openTaskDelta = IsOpenCategory(initialState.Category) ? 1L : 0L;
         return Result(projectId, task.Id, task.Version, false, openTaskDelta);
     }
@@ -222,10 +226,12 @@ public sealed class TaskCommandService(CairnDbContext db, ProjectAccessService a
             Record(task, actor, requestId, hash, eventKind, command.Note, command.NoteFormat, eventPointsDelta,
                 changes, refs, attChanges, eventAttachmentIds, 200);
 
+            var eventFlushed = false;
             if (toBindEventAtts.Count > 0)
             {
                 // Flush project_task_events & updated tags before binding event attachments.
                 await db.SaveChangesAsync(token);
+                eventFlushed = true;
                 if (toBindEventAtts.Count > 0)
                     TaskAttachmentService.BindRowsToEvent(toBindEventAtts, task.Id, version);
             }
@@ -233,6 +239,27 @@ public sealed class TaskCommandService(CairnDbContext db, ProjectAccessService a
             {
                 TaskAttachmentService.ApplyPreparedTaskPatch(toAddTaskAtts, toRemoveTaskAtts, task.Id, version);
             }
+
+            string[] effectiveTags;
+            if (command.Fields is { HasTags: true } editedFields)
+            {
+                effectiveTags = (editedFields.Tags ?? []).Select(t => t.Tag).ToArray();
+            }
+            else
+            {
+                effectiveTags = await db.TaskTags.AsNoTracking()
+                    .Where(t => t.TaskId == task.Id)
+                    .OrderBy(t => t.SortOrder).ThenBy(t => t.TagKey)
+                    .Select(t => t.Tag)
+                    .ToArrayAsync(token);
+            }
+            await SearchDocs.UpsertTaskAsync(
+                task,
+                effectiveTags,
+                pendingProgressNote: !eventFlushed && eventKind == "progress" ? command.Note : null,
+                pendingNoteFormat: !eventFlushed && eventKind == "progress" ? command.NoteFormat : null,
+                ct: token,
+                excludeEventVersion: version);
 
             var openTaskDelta = (IsOpenCategory(task.StatusCategory) ? 1L : 0L) - (previousOpen ? 1L : 0L);
             return Result(projectId, task.Id, version, false, openTaskDelta);

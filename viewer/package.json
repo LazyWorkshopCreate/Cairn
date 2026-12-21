@@ -10,6 +10,6 @@
     "pdfjs-dist": "4.10.38"
   },
   "devDependencies": {
-    "vite": "8.3.6"
+    "vite": "8.3.8"
   }
 }

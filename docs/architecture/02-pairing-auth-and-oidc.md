@@ -3,7 +3,7 @@
 ## 1. 核心安全原则
 
 - **默认拒绝（Default-Deny）与最小放行**：全量业务 API 默认要求已认证 `LocalOwner`，彻底移除上游 `SearchController.Search`、`WorkspacesController.Get` 等残留 `[AllowAnonymous]`。全局 `FallbackPolicy` 仅显式放行：无数据的 SPA 静态壳与字体资源、`/v1/auth/config`、一次性配对兑换入口、OIDC 登录/回调入口、独立验签的短期预览/媒体票据端点，以及**经前置隔离中间件剥离管理 Cookie 后**的受控知识分享入口（`/share/{slug}`）与静态站点入口（`/p/{slug}`、`/s/{siteId}/`、独立 `sites.*`）。
-- **公网部署默认零账密、强制配对准入**：一期即支持将 Cairn 直接部署在公网服务器（通过反向代理 TLS 或 HTTPS 暴露），但管理工作台、`/v1/*` API、桌面端同步、CLI 与 `/mcp` **不设 Cairn 账号密码登录框**。客户端需凭一次性配对凭据换取令牌；浏览器可配对，或在 `PersonalOidc` 模式下经预授权的身份提供方登录。未认证浏览器访问公网管理域名仅展示零业务数据的登录和配对引导页；外部访客仅能访问 `LocalOwner` 主动开启且未过期的 `/share/{slug}` 与公开/短链静态站点，且绝无越权触达管理接口或工作台会话的途径。
+- **公网部署默认零账密、强制配对准入**：一期即支持将 Cairn 直接部署在公网服务器（通过反向代理 TLS 或 HTTPS 暴露），但管理工作台、`/v1/*` API、桌面端同步、CLI 与 `/mcp` **不设 Cairn 账号密码登录框**。客户端需凭一次性配对凭据换取令牌；浏览器可配对，或在 `PersonalOidc` 模式下经预授权的身份提供方登录。未认证浏览器访问公网管理域名首页 `/` 默认展示零业务数据的 Cairn 欢迎落地页（`/welcome` 在登录前后均常驻可访问，并提供配对/OIDC 入口），访问 `/login` 或受保护工作台深链则展示零业务数据的登录与配对引导页；外部访客仅能访问 `LocalOwner` 主动开启且未过期的 `/share/{slug}` 与公开/短链静态站点，且绝无越权触达管理接口或工作台会话的途径。
 - **连接级反代防线先于转发头解析**：在 `UseForwardedHeaders` 执行前记录原始 TCP Socket `RemoteIpAddress` 与监听面标识。凡连接来自 `CAIRN_KNOWN_PROXIES`、进入专门的代理监听端口、或请求带有 `Forwarded` / `X-Forwarded-*` / `X-Real-IP` 头，**一律不视为本机直连回环**（即使上游反代省略了转发头也必须识别为代理流量并强制远端鉴权）。
 - **所有远端凭据统一收敛到标准令牌生命周期**：桌面端、CLI、远端浏览器会话、个人 MCP 令牌与 OIDC 均纳入可查询、有期限、支持即时吊销的凭据体系。
 
@@ -15,7 +15,7 @@
 | **桌面客户端（本机 / 局域网 / 公网）** | 凭一次性绑定链接兑换得到的 OpenIddict `device` 引用令牌（`cairn-desktop`）访问；同机完整安装由客户端在用户会话内自领受保护本地引导票据完成配对 | 同左（已有配对持续有效并正常续期；新设备在服务端或已登录浏览器签发配对链接） |
 | **CLI / Skill（本机 / 局域网 / 公网）** | 凭 Setup 指引与一次性授权密钥（`--code-stdin`）兑换得到的 OpenIddict `device` 引用令牌（`cairn-cli`）访问 | 同左，命令与凭据格式零破坏 |
 | **Remote MCP (`/mcp`)** | 仅接受 `cairn-mcp-token`（或 `cairn-mcp`）Bearer 令牌，严格校验 `/mcp` Canonical Resource URI 与 `cairn.read` / `cairn.write` Scope | 同左；任何 `device` 或 `mcp` Bearer 令牌严禁嵌套签发配对码、签发新令牌或修改设备列表 |
-| **其他电脑 / 手机浏览器（含公网未配对访问）** | **默认拒绝匿名访问管理工作台与 `/v1/*`**；未配对访问管理域名首页仅显示零数据的「未配对设备引导页」（支持粘贴一次性配对链接），需通过服务端或已配对端生成的 `/pair-web#k=...` 确认兑换 Host-only `HttpOnly` `cairn_session` Cookie（公网强制 `Secure`） | 展示「使用 OIDC 登录」按钮，跳转标准 OIDC Authorization Code + PKCE；强绑定唯一 `LocalOwner`，身份不匹配返回 `403`；仍可用一次性链接配对 |
+| **其他电脑 / 手机浏览器（含公网未配对访问）** | **默认拒绝匿名访问管理工作台与 `/v1/*`**；未配对访问管理域名首页 `/` 默认显示零数据的 Cairn 欢迎落地页（`/welcome` 常驻可访问，顶部与首屏提供配对入口），访问 `/login` 或工作台深链显示「配对此浏览器」引导页（支持粘贴一次性配对链接），需通过服务端或已配对端生成的 `/pair-web#k=...` 确认兑换 Host-only `HttpOnly` `cairn_session` Cookie（公网强制 `Secure`） | 未登录访问 `/`（或 `/welcome`）在零数据欢迎页首屏直接展示「使用 OIDC 登录」与「配对此浏览器」入口（`/login`、深链或 OIDC 回调错误跳转 `/?oidc_error=...` 直接展示引导页），跳转标准 OIDC Authorization Code + PKCE；强绑定唯一 `LocalOwner`，身份不匹配返回 `403`；仍可用一次性链接配对 |
 | **外部访客：知识库分享链接（`/share/{slug}`）** | **受控只读**：仅限 `active` 且未过期的分享范围（整库 / 目录或父页含子页 / 单篇及正文白名单资产）；设密链接需经限流 `POST /share/{slug}` 校验密码并签发 `Path=/share/{slug}` 的 `cairn_share` Cookie；前置剥离管理 Cookie，无 `/v1/*` 与 `/mcp` 权限 | 同左，独立于工作台 OIDC 登录 |
 | **外部访客：静态站点（`/p/{slug}`、`/s/{siteId}/`、`*.sites.*`）** | **受控只读**：`Private` 站点仅认主人经 `/v1/sites/{siteId}/visit` 换取的 `cairn_site_<siteId>` 会话（外部一律 `404`）；`PublicLinksOnly` 经 `/p/{slug}`（及可选密码校验）签发 `cairn_public_<siteId>` 会话；`Direct Public` 匿名只读。独立站点域彻底屏蔽 `/v1/*`、`/mcp`、`/pair-web`（`404`）；共享域模式剥离管理 Cookie 并强制 `CSP: sandbox` | 同左，独立于工作台 OIDC 登录 |
 

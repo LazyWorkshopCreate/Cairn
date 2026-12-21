@@ -18,18 +18,24 @@ public sealed class ProjectsController(ProjectService projects) : ControllerBase
     [HttpGet("tree"), EnableRateLimiting("task-read")]
     public async Task<IActionResult> Tree(CancellationToken ct)
     {
-        var tree = await projects.TreeAsync(Actor, ct, !Cairn.Server.Identity.McpAuthConstants.HasDeviceAuthMethod(User),
-            includeAgentInstructions: true);
-        var (json, tag) = SyncPayload.Serialize(tree);
-        var etag = new EntityTagHeaderValue(tag, isWeak: true);
+        var ifNoneMatch = Request.GetTypedHeaders().IfNoneMatch;
+        var response = await projects.TreeWithEtagAsync(Actor, ct, !Cairn.Server.Identity.McpAuthConstants.HasDeviceAuthMethod(User),
+            includeAgentInstructions: true,
+            matchesIfNoneMatch: tag =>
+            {
+                var candidateEtag = new EntityTagHeaderValue(tag, isWeak: true);
+                return ifNoneMatch.Any(candidate =>
+                    candidate.Equals(EntityTagHeaderValue.Any) || candidate.Compare(candidateEtag, useStrongComparison: false));
+            });
+        var etag = new EntityTagHeaderValue(response.Etag, isWeak: true);
         Response.GetTypedHeaders().ETag = etag;
-        if (Request.GetTypedHeaders().IfNoneMatch.Any(candidate =>
-            candidate.Equals(EntityTagHeaderValue.Any) || candidate.Compare(etag, useStrongComparison: false)))
+        if (response.NotModified)
         {
             return StatusCode(StatusCodes.Status304NotModified);
         }
 
-        AuditRequestData.RecordResultCount(HttpContext, tree.Nodes.Count(n => n.MyRole > WorkspaceRole.None));
+        var json = SyncPayload.SerializeJson(response.Tree!);
+        AuditRequestData.RecordResultCount(HttpContext, response.Tree!.Nodes.Count(n => n.MyRole > WorkspaceRole.None));
         return Content(json, "application/json; charset=utf-8");
     }
 

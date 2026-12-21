@@ -45,7 +45,7 @@ class PackagingTests(unittest.TestCase):
     def test_shell_syntax(self):
         bash = resolve_bash()
         scripts = [*ROOT.glob("deploy/**/*.sh"), *ROOT.glob("scripts/*.sh"), ROOT / ".github/scripts/check-release-assets.sh"]
-        scripts += [ROOT / name for name in ("deploy/macos/scripts/postinstall", "deploy/linux/postinst", "deploy/linux/prerm")]
+        scripts += [ROOT / name for name in ("deploy/macos/scripts/preinstall", "deploy/macos/scripts/postinstall", "deploy/linux/postinst", "deploy/linux/prerm", "deploy/linux/postrm")]
         for script in scripts:
             with self.subTest(script=script.name):
                 subprocess.run([bash, "-n", script.as_posix()], check=True)
@@ -95,14 +95,53 @@ class PackagingTests(unittest.TestCase):
             self.assertIn("KillSignal=SIGTERM", unit)
             self.assertIn("TimeoutStopSec=90s", unit)
         self.assertIn("adduser --system", read("deploy/linux/postinst"))
+        self.assertIn("/var/backups/cairn", read("deploy/linux/postinst"))
+        self.assertIn("PrivateTmp=false", service)
+        self.assertIn("ReadWritePaths=-/var/backups/cairn", service)
+        self.assertIn("systemctl disable --now cairn-server.service", read("deploy/linux/prerm"))
+        self.assertIn("systemctl daemon-reload", read("deploy/linux/postrm"))
+        self.assertIn("ca-certificates", read("deploy/linux/Dockerfile"))
+        pkg_linux = read("scripts/package_linux_server.sh")
+        self.assertIn("RuntimeDirectory=cairn\nRuntimeDirectoryMode=0700", service)
+        self.assertIn("Environment=TMPDIR=/run/cairn", service)
+        self.assertIn("scripts/package_linux_deb.sh", pkg_linux)
+        self.assertIn("scripts/package_linux_deb.sh", read(".github/workflows/release.yml"))
+        self.assertIn("postrm", pkg_linux)
+
+    @unittest.skipUnless(shutil.which("dpkg-deb") and shutil.which("dpkg"), "requires Debian tools")
+    def test_debian_upgrade_order_for_server_and_desktop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            tree = root / "tree"
+            (tree / "DEBIAN").mkdir(parents=True)
+            previous = None
+            for version in ("0.1.0-rc.1", "0.1.0-rc.2", "0.1.0-rc.10", "0.1.0", "0.1.1-rc.1"):
+                (tree / "DEBIAN/control").write_text(
+                    f"Package: cairn-test\nVersion: {version}\nArchitecture: all\n"
+                    "Maintainer: Cairn contributors\nDescription: package test\n")
+                archive = root / "original.deb"
+                subprocess.run(["dpkg-deb", "--build", tree, archive], check=True, capture_output=True)
+                for source in (tree, archive):
+                    output = root / "result.deb"
+                    subprocess.run([ROOT / "scripts/package_linux_deb.sh", version, source, output],
+                                   check=True, capture_output=True)
+                    actual = subprocess.check_output(["dpkg-deb", "-f", output, "Version"], text=True).strip()
+                    if previous is None:
+                        self.assertEqual(actual, "0.1.0-rc.1")
+                    else:
+                        subprocess.run(["dpkg", "--compare-versions", actual, "gt", previous], check=True)
+                previous = actual
 
     def test_windows_components_and_firewall(self):
         installer = read("deploy/windows/cairn-installer.nsi")
         manager = read("deploy/windows/ManageCairn.ps1")
         for value in ("MUI_PAGE_COMPONENTS", 'InstType "Full (Cairn Server + Cairn Desktop)"',
                       'InstType "Server Only"', 'InstType "Desktop Only"', "RequestExecutionLevel user",
-                      "URL Protocol", "SMSTARTUP", "RemoveService", "RemoveTrayFirewall"):
+                      "URL Protocol", "SMSTARTUP", "RemoveService", "RemoveTrayFirewall", "-Elevate"):
             self.assertIn(value, installer)
+        self.assertNotIn("ExecShellWait", installer)
+        self.assertIn("[switch]$Elevate", manager)
+        self.assertIn("-Verb RunAs -WindowStyle Hidden -Wait -PassThru", manager)
         self.assertGreaterEqual(len(re.findall(r"^Section (?:/o )?\"", installer, re.MULTILINE)), 4)
         for value in (r"NT SERVICE\CairnServer", "icacls.exe", "EffectiveLanEnabled -eq $true",
                       "New-NetFirewallRule", "Remove-NetFirewallRule", "Unregister-ScheduledTask"):
@@ -221,8 +260,11 @@ class PackagingTests(unittest.TestCase):
         for plist in mac.glob("*.plist*"):
             ET.parse(plist)
         postinstall = read("deploy/macos/scripts/postinstall")
-        for value in ("stat -f %u /dev/console", "NFSHomeDirectory", 'gui/$uid', "launchctl bootstrap", 'sudo -u "#$uid"'):
+        preinstall = read("deploy/macos/scripts/preinstall")
+        for value in ("stat -f %u /dev/console", "NFSHomeDirectory", 'gui/$uid', "launchctl bootstrap", "launchctl print", 'sudo -u "#$uid"'):
             self.assertIn(value, postinstall)
+        self.assertIn("launchctl bootout", preinstall)
+        self.assertIn("launchctl print", preinstall)
         signing = read("deploy/macos/scripts/sign_and_notarize_macos.sh")
         self.assertIn("--options runtime", signing)
         notarize = signing.split("notarize() {", 1)[1].split("case ", 1)[0]
@@ -237,6 +279,8 @@ class PackagingTests(unittest.TestCase):
         pkg_script = read("deploy/macos/scripts/build_macos_pkg.sh")
         dmg_script = read("deploy/macos/scripts/build_macos_dmg.sh")
         self.assertIn("--unsigned", pkg_script)
+        self.assertIn('--scripts "$stage/scripts"', pkg_script)
+        self.assertNotIn('--scripts "$root/scripts"', pkg_script)
         self.assertIn("--unsigned", dmg_script)
         workflow = read(".github/workflows/release.yml")
         for format in ("pkg", "dmg"):
@@ -256,6 +300,12 @@ class PackagingTests(unittest.TestCase):
         installer_name = "cairn-desktop-windows-x64.exe"
         self.assertIn(installer_name, workflow)
         self.assertIn(installer_name, read("src/Cairn.Server/Downloads/DownloadsController.cs"))
+        self.assertIn("desktop-linux-arm64", read("src/Cairn.Server/Downloads/DownloadsController.cs"))
+        self.assertIn("cairn-desktop-linux-arm64.deb", read("src/Cairn.Server/Downloads/DownloadsController.cs"))
+        for wf in (ROOT / ".github/workflows").glob("*.yml"):
+            text = wf.read_text(encoding="utf-8")
+            for match in re.finditer(r"uses:\s+dtolnay/rust-toolchain@([^\s#]+)", text):
+                self.assertRegex(match.group(1), r"^[0-9a-f]{40}$", wf.name)
         for path in [*ROOT.glob("deploy/**/*"), *ROOT.glob(".github/**/*")]:
             if path.is_file():
                 content = path.read_bytes()

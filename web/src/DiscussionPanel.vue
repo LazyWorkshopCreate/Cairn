@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, defineComponent, h, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { confirmAction } from './dialog'
 import { errorText } from './desktop/errors'
 import BottomSheet from './mobile/BottomSheet.vue'
+import { AbortableGeneration } from './workbench/requestGuards'
 import {
   anchorStateLabel, createDiscussion, deleteComment, editComment, listDiscussions,
   reanchorThread, replyDiscussion, setThreadState,
@@ -54,7 +55,11 @@ function onThreadKeydown(event: KeyboardEvent, threadId: string): void {
 const threads = ref<DiscussionThread[]>([])
 const filter = ref<'open' | 'resolved' | 'all'>('open')
 const error = ref('')
-const busy = ref(false)
+const reads = new AbortableGeneration()
+const loading = ref(false)
+const sending = ref(false)
+const busy = computed(() => loading.value || sending.value)
+let disposed = false
 const composer = ref('')
 const replyDrafts = new Map<string, string>()
 const replyText = ref('')
@@ -113,64 +118,76 @@ const PanelFrame = defineComponent({
 })
 
 async function load(): Promise<void> {
+  if (disposed) return
+  const { generation, signal } = reads.begin()
+  error.value = ''
   if (props.offline || !props.nodeId || !props.revision) {
     threads.value = []
+    unresolvedCount.value = orphanedCount.value = 0
+    loading.value = false
     return
   }
-  busy.value = true
-  error.value = ''
+  loading.value = true
   try {
     const result = await listDiscussions(
       props.workspaceId,
       props.nodeId,
       props.revision,
       filter.value,
-      props.readonly && props.viewedRevisionId ? { sourceRevisionId: props.viewedRevisionId } : undefined,
+      { signal, sourceRevisionId: props.readonly ? props.viewedRevisionId : undefined },
     )
+    if (!reads.isCurrent(generation)) return
     threads.value = result.items
     unresolvedCount.value = result.unresolvedCount
     orphanedCount.value = result.orphanedCount
     if (result.partial) error.value = '部分批注状态仍在更新，请稍后刷新。'
   } catch (cause) {
+    if (!reads.isCurrent(generation)) return
     threads.value = []
+    unresolvedCount.value = orphanedCount.value = 0
     error.value = errorText(cause, '无法加载讨论。')
-  } finally { busy.value = false }
+  } finally {
+    if (reads.isCurrent(generation)) loading.value = false
+  }
 }
 
-async function run(task: () => Promise<unknown>): Promise<void> {
-  if (busy.value) return
-  busy.value = true
+async function run(task: () => Promise<unknown>): Promise<boolean> {
+  if (disposed || busy.value || props.readonly || props.offline) return false
+  const revision = props.revision
+  const current = () => !disposed && revision === props.revision && !props.readonly && !props.offline
+  sending.value = true
   error.value = ''
   try {
     await task()
-    await load()
+    if (!current()) return false
     emit('changed')
+    await load()
+    return current()
   } catch (cause) {
-    error.value = errorText(cause, '操作失败，请重试。')
-  } finally { busy.value = false }
+    if (current()) error.value = errorText(cause, '操作失败，请重试。')
+    return false
+  } finally { sending.value = false }
 }
 
 async function submitComposer(): Promise<void> {
   const body = composer.value.trim()
   if (!body) return
   const selection = props.pendingSelection
-  await run(async () => {
-    await createDiscussion(props.workspaceId, props.nodeId, props.revision, body,
-      selection ? selection.anchor : null)
-  })
-  composer.value = ''
-  emit('clearSelection')
-  await load()
+  const sent = await run(() => createDiscussion(props.workspaceId, props.nodeId, props.revision, body,
+    selection?.anchor ?? null))
+  if (!sent) return
+  if (composer.value.trim() === body) composer.value = ''
+  if (props.pendingSelection === selection) emit('clearSelection')
 }
 
 async function submitReply(threadId: string): Promise<void> {
   const body = replyText.value.trim()
   if (!body) return
-  await run(() => replyDiscussion(props.workspaceId, props.nodeId, threadId, body))
+  const sent = await run(() => replyDiscussion(props.workspaceId, props.nodeId, threadId, body))
+  if (!sent || replyTarget.value !== threadId || replyText.value.trim() !== body) return
   replyText.value = ''
   replyTarget.value = null
   replyDrafts.delete(threadId)
-  await load()
 }
 
 async function submitEdit(): Promise<void> {
@@ -178,11 +195,11 @@ async function submitEdit(): Promise<void> {
   if (!target) return
   const body = composer.value.trim()
   if (!body) return
-  await run(() => editComment(props.workspaceId, props.nodeId,
+  const sent = await run(() => editComment(props.workspaceId, props.nodeId,
     target.threadId, target.commentId, body, target.version))
+  if (!sent || editTarget.value !== target || composer.value.trim() !== body) return
   composer.value = ''
   editTarget.value = null
-  await load()
 }
 
 function beginEdit(threadId: string, commentId: string, version: number, body: string): void {
@@ -219,9 +236,9 @@ watch(() => props.pendingSelection, async selection => {
   reanchorTarget.value = null
   error.value = ''
   if (!thread) return
-  await run(() => reanchorThread(props.workspaceId, props.nodeId, target,
+  const sent = await run(() => reanchorThread(props.workspaceId, props.nodeId, target,
     props.revision, selection.anchor, thread.version))
-  emit('clearSelection')
+  if (sent && props.pendingSelection === selection) emit('clearSelection')
 })
 watch(
   () => [props.activeThreadId, threads.value.length] as const,
@@ -239,6 +256,10 @@ watch(
 const isReanchoring = computed(() => reanchorTarget.value !== null)
 
 onMounted(load)
+onBeforeUnmount(() => {
+  disposed = true
+  reads.cancel()
+})
 
 defineExpose({ load, startReanchor, isReanchoring })
 </script>
@@ -401,17 +422,17 @@ defineExpose({ load, startReanchor, isReanchoring })
 .discussion-state.state-moved { background: #e8f0fb; color: #2a5b96; }
 .discussion-resolved { color: #5b716b; }
 .discussion-quote { font-size: 12px; color: #304b43; margin: 8px 0; line-height: 1.5; word-break: break-word; }
-.discussion-quote.muted { color: #7c8f89; }
+.discussion-quote.muted { color: var(--muted); }
 .discussion-comments { list-style: none; padding: 0; margin: 0 0 8px; }
 .discussion-comments li { border-top: 1px dashed var(--line, #dbe4e1); padding: 8px 0 4px; }
-.discussion-comments li.is-deleted { color: #8a9793; font-style: italic; }
+.discussion-comments li.is-deleted { color: var(--muted); font-style: italic; }
 .discussion-comment-meta { display: flex; gap: 8px; align-items: center; font-size: 11px; color: #5b716b; }
 .discussion-body { font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; margin: 4px 0; }
 .discussion-comment-actions, .discussion-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.discussion-comment-count { margin-left: auto; font-size: 11px; color: #7c8f89; }
+.discussion-comment-count { margin-left: auto; font-size: 11px; color: var(--muted); }
 .discussion-composer { border-top: 1px solid var(--line, #dbe4e1); padding: 10px 12px; }
 .discussion-panel.is-compact .discussion-composer { padding: 10px 0 0; }
-.discussion-composer textarea, .discussion-reply textarea { width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid var(--line, #dbe4e1); border-radius: 6px; padding: 8px; font: inherit; font-size: var(--ctrl-font, 13px); }
+.discussion-composer textarea, .discussion-reply textarea { width: 100%; box-sizing: border-box; resize: vertical; border: 1px solid var(--control-edge); border-radius: 6px; padding: 8px; font: inherit; font-size: var(--ctrl-font, 13px); }
 .discussion-reply { margin-top: 8px; }
 .discussion-selection { font-size: 12px; color: #304b43; background: #fff8e6; border: 1px solid #e6c86a; border-radius: 6px; padding: 6px 8px; margin: 0 0 8px; }
 .discussion-error { margin: 8px 12px 0; }

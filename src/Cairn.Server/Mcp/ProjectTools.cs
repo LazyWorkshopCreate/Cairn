@@ -45,7 +45,7 @@ public sealed class ProjectTools(ProjectService projects, McpRequestContext ctx)
             workspaceIds, siteIds), ct);
 
     [McpServerTool(Name = "project_update", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Edit project metadata, transfer ownership or update its direct resource links using the observed ifMatch.")]
+    [Description("Edit project metadata or update its direct resource links using the observed ifMatch.")]
     public async Task<object> ProjectUpdate(
         Guid projectId,
         string ifMatch,

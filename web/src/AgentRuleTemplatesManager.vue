@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { ElDialog } from 'element-plus'
 import { ApiError } from './api'
 import { agentRuleTemplateLabels, deleteAgentRuleTemplate, getAgentRuleTemplate, getAgentRuleTemplates,
   resetAgentRuleTemplate, restoreAgentRuleTemplate, saveAgentRuleTemplate, type AgentRuleTemplateKind, type AgentRuleTemplate,
   type AgentRuleTemplateDraft, type DeletedAgentRuleTemplate } from './agentInstructionsApi'
 import AgentRuleTemplateEditor from './AgentRuleTemplateEditor.vue'
+import UiIcon from './shared/UiIcon.vue'
 import { desktopOffline } from './desktop/bridge'
 import { confirmAction } from './dialog'
 import { layoutState } from './mobile/layout'
@@ -15,6 +16,7 @@ import TaskRichPreview from './tasks/TaskRichPreview.vue'
 const emit = defineEmits<{ settingsAccessChanged: [] }>()
 
 const compact = computed(() => layoutState.level === 'compact')
+const offline = computed(() => isDesktopShell() && desktopOffline())
 const kind = ref<AgentRuleTemplateKind | ''>('')
 const category = ref('')
 const state = ref<'all' | 'enabled' | 'disabled'>('all')
@@ -35,6 +37,7 @@ const managementLost = ref(false)
 const notice = ref('')
 const preview = ref<AgentRuleTemplate>()
 const editor = ref<{ draft: AgentRuleTemplateDraft; existing?: AgentRuleTemplate }>()
+let editorTrigger: HTMLElement | null = null
 const restoring = ref(false)
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' })
 
@@ -46,7 +49,8 @@ function queryForFilters() {
   return query
 }
 
-watch([kind, revision], async ([resourceKind], _old, onCleanup) => {
+watch([kind, revision, offline], async ([resourceKind], _old, onCleanup) => {
+  if (offline.value) return
   const request = new AbortController()
   onCleanup(() => request.abort())
   const query = new URLSearchParams({ pageSize: '100', includeDisabled: 'true' })
@@ -76,7 +80,8 @@ watch([kind, revision], async ([resourceKind], _old, onCleanup) => {
   }
 }, { immediate: true })
 
-watch([kind, category, state, search, page, revision], async (_values, _old, onCleanup) => {
+watch([kind, category, state, search, page, revision, offline], async (_values, _old, onCleanup) => {
+  if (offline.value) return
   const request = new AbortController()
   onCleanup(() => request.abort())
   loading.value = true
@@ -148,6 +153,14 @@ function applySearch() {
   revision.value++
 }
 
+function clearFilters() {
+  filterKind('')
+  category.value = ''
+  state.value = 'all'
+  searchText.value = ''
+  applySearch()
+}
+
 function statusLabel(item: AgentRuleTemplate) {
   if (!item.isBuiltIn) return '自定义'
   if (item.hasBaselineUpdate) return '系统内置 · 有新版默认内容'
@@ -167,7 +180,7 @@ function draftFor(item?: AgentRuleTemplate): AgentRuleTemplateDraft {
 }
 
 async function perform(action: () => Promise<void>, success = '') {
-  if (busy.value) return
+  if (busy.value || offline.value) return
   busy.value = true
   actionError.value = ''
   notice.value = ''
@@ -191,10 +204,14 @@ async function perform(action: () => Promise<void>, success = '') {
 }
 
 function startNew() {
+  editorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
   editor.value = { draft: draftFor() }
 }
 
 function openDetail(item: AgentRuleTemplate, mode: 'preview' | 'edit' | 'copy') {
+  if (mode !== 'preview') {
+    editorTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  }
   void perform(async () => {
     const detail = await getAgentRuleTemplate(item.id)
     if (mode === 'preview') {
@@ -236,25 +253,33 @@ function restore(item: DeletedAgentRuleTemplate) {
   void perform(async () => { await restoreAgentRuleTemplate(item) }, '已恢复内置模板。')
 }
 
-function editorSaved() {
+function closeEditor() {
   editor.value = undefined
+  const trigger = editorTrigger
+  editorTrigger = null
+  if (trigger) void nextTick(() => { if (trigger.isConnected) trigger.focus() })
+}
+
+function editorSaved() {
+  closeEditor()
   notice.value = '模板已保存。'
   revision.value++
 }
 </script>
 
 <template>
-  <section class="agent-template-manager" aria-label="规则模板管理">
-    <div class="template-toolbar">
-      <div class="template-kinds" role="group" aria-label="资源类型">
-        <button type="button" class="secondary-button" :aria-pressed="kind === ''" @click="filterKind('')">全部</button>
-        <button v-for="(label, key) in agentRuleTemplateLabels" :key="key" type="button" class="secondary-button"
-          :aria-pressed="kind === key" @click="filterKind(key)">{{ label }}</button>
-      </div>
+  <section v-show="!offline" class="agent-template-manager settings-pane" aria-label="规则模板管理">
+    <div class="settings-heading">
+      <h2>规则模板<span v-if="!loading && !listError"> · {{ total }}</span></h2>
       <div v-if="!managementLost" class="template-actions">
         <button v-if="tombstones.length" type="button" class="secondary-button" @click="restoring = true">恢复已删除内置模板</button>
-        <button type="button" class="primary-button" :disabled="busy" @click="startNew">新建模板</button>
+        <button type="button" class="primary-button" :disabled="busy" @click="startNew"><UiIcon name="add" :size="16" />新建模板</button>
       </div>
+    </div>
+    <div class="template-kinds" role="group" aria-label="资源类型">
+      <button type="button" class="secondary-button" :aria-pressed="kind === ''" @click="filterKind('')">全部</button>
+      <button v-for="(label, key) in agentRuleTemplateLabels" :key="key" type="button" class="secondary-button"
+        :aria-pressed="kind === key" @click="filterKind(key)">{{ label }}</button>
     </div>
     <form class="template-filters" @submit.prevent="applySearch">
       <label>分类<select v-model="category" @change="page = 1">
@@ -264,14 +289,21 @@ function editorSaved() {
         <option value="all">全部状态</option><option value="enabled">已启用</option><option value="disabled">已停用</option>
       </select></label>
       <label class="template-search">关键词<input v-model="searchText" placeholder="搜索模板名称或说明" maxlength="120" /></label>
-      <button type="submit" class="secondary-button">搜索</button>
+      <button type="submit" class="secondary-button"><UiIcon name="search" :size="16" />搜索</button>
     </form>
     <p v-if="actionError || listError" class="template-error" role="alert">{{ actionError || listError }}</p>
+    <button v-if="listError && !managementLost" type="button" class="secondary-button" @click="revision++">重试</button>
     <p v-if="notice" class="muted" role="status">{{ notice }}</p>
     <p v-if="loading" class="muted" role="status">正在读取模板…</p>
-    <p v-else-if="!rows.length && !listError" class="muted">没有符合条件的模板。</p>
+    <div v-else-if="!rows.length && !listError" class="settings-message">
+      <template v-if="search || kind || category || state !== 'all'">
+        没有符合条件的模板。<button type="button" class="text-button" @click="clearFilters">清除筛选</button>
+      </template>
+      <template v-else>还没有规则模板。</template>
+    </div>
     <ul v-else-if="rows.length" class="catalog-rows" aria-label="规则模板列表">
       <li v-for="item in rows" :key="item.id" class="catalog-row">
+        <UiIcon name="rules" :size="20" />
         <div class="catalog-meta">
           <h3>{{ item.name }}</h3>
           <p v-if="item.description">{{ item.description }}</p>
@@ -282,13 +314,13 @@ function editorSaved() {
           <p class="muted">排序 {{ item.sortOrder }} · {{ item.updatedByDisplayName || '系统' }} · {{ dateFormat.format(new Date(item.updatedAt)) }}</p>
         </div>
         <div class="template-actions catalog-actions">
-          <button type="button" class="secondary-button" :disabled="busy" @click="openDetail(item, 'preview')">预览</button>
-          <button type="button" class="secondary-button" :disabled="busy" @click="openDetail(item, 'edit')">编辑</button>
-          <button type="button" class="secondary-button" :disabled="busy" @click="openDetail(item, 'copy')">复制为新模板</button>
-          <button type="button" class="secondary-button" :disabled="busy" @click="toggle(item)">{{ item.isEnabled ? '停用' : '启用' }}</button>
-          <button v-if="item.isBuiltIn && (item.isCustomized || item.hasBaselineUpdate)" type="button" class="secondary-button"
+          <button type="button" class="secondary-button" :disabled="busy" @click="openDetail(item, 'edit')"><UiIcon name="edit" :size="16" />编辑</button>
+          <button type="button" class="text-button" :disabled="busy" @click="openDetail(item, 'preview')">预览</button>
+          <button type="button" class="text-button" :disabled="busy" @click="openDetail(item, 'copy')">复制为新模板</button>
+          <button type="button" class="text-button" :disabled="busy" @click="toggle(item)">{{ item.isEnabled ? '停用' : '启用' }}</button>
+          <button v-if="item.isBuiltIn && (item.isCustomized || item.hasBaselineUpdate)" type="button" class="text-button"
             :disabled="busy" @click="reset(item)">恢复默认</button>
-          <button type="button" class="secondary-button template-error" :disabled="busy" @click="remove(item)">删除</button>
+          <button type="button" class="text-button danger" :disabled="busy" @click="remove(item)">删除</button>
         </div>
       </li>
     </ul>
@@ -298,7 +330,7 @@ function editorSaved() {
       <button type="button" class="secondary-button" :disabled="page * pageSize >= total || loading" @click="page++">下一页</button>
     </nav>
 
-    <AgentRuleTemplateEditor v-if="editor" :initial="editor.draft" :existing="editor.existing" @close="editor = undefined" @saved="editorSaved" />
+    <AgentRuleTemplateEditor v-if="editor" :initial="editor.draft" :existing="editor.existing" :offline="offline" @close="closeEditor" @saved="editorSaved" />
     <ElDialog v-if="preview" :model-value="true" :title="preview.name" width="min(94vw, 760px)" append-to-body
       :fullscreen="compact" :align-center="!compact" :class="compact ? 'mobile-fullscreen-dialog' : 'app-scroll-dialog'"
       @update:model-value="value => { if (!value) preview = undefined }">
@@ -307,13 +339,14 @@ function editorSaved() {
     <ElDialog v-if="restoring" :model-value="true" title="恢复已删除内置模板" width="min(94vw, 700px)" append-to-body
       :fullscreen="compact" :align-center="!compact" :class="compact ? 'mobile-fullscreen-dialog' : 'app-scroll-dialog'"
       @update:model-value="value => { if (!value) restoring = false }">
-      <p v-if="actionError" class="template-error" role="alert">{{ actionError }}</p>
+      <p v-if="offline" class="template-error" role="alert">当前离线，请联网后恢复模板。</p>
+      <p v-else-if="actionError" class="template-error" role="alert">{{ actionError }}</p>
       <p v-if="notice" class="muted" role="status">{{ notice }}</p>
       <p v-if="!tombstones.length" class="muted">没有可恢复的内置模板。</p>
       <ul v-else class="catalog-rows">
         <li v-for="item in tombstones" :key="item.id" class="catalog-row">
           <div class="catalog-meta"><h3>{{ item.name }}</h3><p>{{ agentRuleTemplateLabels[item.resourceKind] }} · {{ item.category }}</p></div>
-          <button type="button" class="secondary-button" :disabled="busy" @click="restore(item)">恢复</button>
+          <button type="button" class="secondary-button" :disabled="busy || offline" @click="restore(item)">恢复</button>
         </li>
       </ul>
     </ElDialog>
@@ -321,31 +354,29 @@ function editorSaved() {
 </template>
 
 <style scoped>
-.agent-template-manager, .catalog-rows { display: grid; gap: 10px; min-width: 0; }
-.agent-template-manager { padding: 14px; }
+.agent-template-manager, .catalog-rows { min-width: 0; }
 .agent-template-manager p, .catalog-meta h3 { margin: 0; }
-.template-toolbar, .template-kinds, .template-actions, .template-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.template-toolbar { justify-content: space-between; }
-.template-kinds button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
-.template-filters { align-items: end; }
-.template-filters label { display: grid; gap: 4px; min-width: 0; }
-.template-filters input, .template-filters select { width: 100%; min-width: 0; }
-.template-search { flex: 1; }
+.template-kinds, .template-actions, .template-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.template-kinds button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 -2px var(--accent); }
+.template-filters { align-items: end; padding-block: 16px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
+.template-filters label { min-width: 0; flex: 1 1 124px; }
+.template-filters .template-search { flex: 2 1 184px; }
 .catalog-rows { list-style: none; margin: 0; padding: 0; }
-.catalog-row { display: flex; justify-content: space-between; align-items: start; gap: 10px; padding: 12px;
-  border: 1px solid var(--control-border); border-radius: var(--control-radius); min-width: 0; }
-.catalog-meta { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.catalog-row { display: flex; align-items: start; gap: 16px; padding: 16px 0; min-width: 0; }
+.catalog-row + .catalog-row { border-top: 1px solid var(--line); }
+.catalog-row > svg { flex: none; color: var(--muted); }
+.catalog-meta { flex: 1; display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; color: var(--ink-2); }
 .catalog-meta h3 { font-size: 14px; font-weight: 650; }
-.template-badges { display: flex; flex-wrap: wrap; gap: 5px; }
-.template-badges span { font-size: 12px; color: var(--muted); border: 1px solid var(--line); padding: 2px 6px;
-  border-radius: var(--control-radius); }
-.catalog-actions { justify-content: end; flex: 0 1 340px; }
-.catalog-actions button { min-height: var(--control-height-compact); height: auto; }
+.catalog-meta .muted { color: var(--muted); font-size: 12px; }
+.template-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+.template-badges span { font-size: 12px; color: #505c69; background: var(--canvas); padding: 2px 6px; border-radius: 4px; }
+.catalog-actions { justify-content: end; flex: 0 1 36%; gap: 4px; }
 .template-error { color: var(--danger); }
-@media (max-width: 760px) {
-  .agent-template-manager { padding: 10px; }
-  .catalog-row { display: grid; grid-template-columns: minmax(0, 1fr); }
-  .catalog-actions { justify-content: start; }
-  .template-search { flex: 1 1 60%; }
-}
+[data-layout="compact"] .catalog-row { display: grid; gap: 8px 12px; grid-template-columns: 20px minmax(0,1fr); }
+[data-layout="compact"] .catalog-meta h3 { font-size: 16px; }
+[data-layout="compact"] .catalog-meta p, [data-layout="compact"] .catalog-actions button { font-size: 14px; }
+[data-layout="compact"] .catalog-actions { grid-column: 2; justify-content: start; }
+[data-layout="compact"] .template-error { grid-column: 1 / -1; }
+[data-layout="compact"] .template-kinds { gap: 4px; }
+[data-layout="compact"] .template-kinds button { padding-inline: 8px; font-size: 14px; }
 </style>

@@ -37,7 +37,7 @@ internal sealed class AuditJournal(
         try
         {
             var directoryExists = Directory.Exists(spoolDirectory);
-            Directory.CreateDirectory(spoolDirectory);
+            Cairn.Server.Hosting.DataDirectory.CreatePrivate(spoolDirectory);
             if (!directoryExists)
                 FlushDirectory(Path.GetDirectoryName(Path.GetFullPath(spoolDirectory))!);
             var phase = entry.CompletedAt is null ? "start" : "finish";
@@ -54,8 +54,13 @@ internal sealed class AuditJournal(
             }
             // Readers only see the final name after the event data has been flushed.
             var temporary = path + ".tmp";
-            using (var file = new FileStream(temporary, FileMode.Create,
-                FileAccess.Write, FileShare.None, bufferSize: 4096, FileOptions.WriteThrough))
+            var streamOptions = new FileStreamOptions
+            {
+                Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None,
+                BufferSize = 4096, Options = FileOptions.WriteThrough
+            };
+            if (!OperatingSystem.IsWindows()) streamOptions.UnixCreateMode = Cairn.Server.Hosting.DataDirectory.FileMode;
+            using (var file = new FileStream(temporary, streamOptions))
             {
                 await JsonSerializer.SerializeAsync(file, entry);
                 file.Flush(flushToDisk: true);

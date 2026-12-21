@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue'
 import { bootstrapLocalServer, cancelPairing, confirmPairing, pendingPairing, preparePairing, type PairingPreview } from './session'
 import { errorText } from './errors'
+import CairnLogo from '../shared/CairnLogo.vue'
 
 const props = defineProps<{ pending: PairingPreview | null; connected: boolean }>()
 const emit = defineEmits<{ pending: [value: PairingPreview | null]; paired: [] }>()
@@ -79,11 +80,12 @@ async function cancel() {
 </script>
 
 <template>
-  <section class="desktop-pairing" aria-label="配对 Cairn 桌面端">
+  <section class="desktop-pairing" :class="{ standalone: !connected }" aria-label="配对 Cairn 桌面端">
+    <CairnLogo v-if="!connected" />
     <div v-if="pending">
       <h2>确认配对</h2>
       <p>服务器 <strong>{{ pending.server }}</strong></p>
-      <label>设备名称<input v-model="deviceName" maxlength="80" :disabled="busy || connected"></label>
+      <label>设备名称<input v-model="deviceName" type="text" maxlength="80" :disabled="busy || connected"></label>
       <p v-if="!validDeviceName" class="form-error" role="alert">设备名称最多 80 个 UTF-16 代码单元。</p>
       <p v-if="connected">请先断开当前授权，再配对此服务器。</p>
       <p v-if="pending.fingerprint">此版本使用系统信任验证 HTTPS。链接中的指纹预留给后续版本。</p>
@@ -98,8 +100,8 @@ async function cancel() {
     </div>
     <div v-else-if="!connected">
       <h2>配对此桌面客户端</h2>
-      <p>从已配对浏览器的个人设置或 <code>cairn-server pair desktop</code> 获取一次性配对链接。</p>
-      <button class="secondary-button" :disabled="busy" @click="connectLocal">连接本机服务端</button>
+      <p>服务端运行在这台电脑上时，可以直接连接。连接其他设备时，请在已配对浏览器的设置里获取一次性配对链接，或运行 <code>cairn-server pair desktop</code>。</p>
+      <button class="secondary-button connect-local" :disabled="busy" @click="connectLocal">连接本机服务端</button>
       <form @submit.prevent="prepare">
         <label>配对链接<input ref="linkInput" v-model="link" type="password" autocomplete="off" spellcheck="false"></label>
         <details>
@@ -115,8 +117,23 @@ async function cancel() {
 </template>
 
 <style scoped>
-.desktop-pairing { max-width: 40rem; margin: 1rem auto; padding: 1rem; }
-form, form label { display: grid; gap: .5rem; }
-details label { margin: .5rem 0; }
-.pairing-actions { display: flex; gap: .5rem; margin-top: 1rem; }
+.desktop-pairing {
+  background: var(--surface); color: var(--ink-2); padding: 16px; line-height: 1.65;
+  max-height: 45dvh; overflow: auto; flex: none; overflow-wrap: anywhere; border-bottom: 1px solid var(--line);
+}
+.desktop-pairing > div, .desktop-pairing > p, .desktop-pairing > svg { display: block; max-width: 432px; margin: auto; }
+.desktop-pairing.standalone { min-height: 100dvh; max-height: none; padding: clamp(26px, 9vh, 96px) 24px 32px; font-size: 15px; border: 0; }
+.standalone > svg { margin: 0 auto 26px max(0px, calc(50% - 216px)); }
+h2 { color: var(--ink); margin: 0 0 16px; font-size: 25px; line-height: 1.35; }
+form { display: grid; gap: 12px; margin-top: 22px; }
+label, summary { font-size: 14px; }
+label { display: block; margin: 0; }
+input:not([type=checkbox]) { display: block; width: 100%; margin-top: 6px; min-height: 44px; font-size: 16px; }
+summary { cursor: pointer; color: var(--accent); min-height: 34px; }
+details label { margin-bottom: 12px; }
+button { min-height: 44px; font-size: 15px; }
+.connect-local { width: 100%; }
+.pairing-actions { display: flex; gap: 12px; margin-top: 20px; }
+.pairing-actions button { flex: 1; }
+.desktop-pairing > .form-error { margin-top: 12px; }
 </style>

@@ -12,8 +12,20 @@ pub(crate) enum Transport {
 }
 
 pub(crate) fn origin(value: &str) -> Result<(Url, Transport)> {
-    let url = Url::parse(value).map_err(|_| failure("服务端地址无效"))?;
-    if !url.username().is_empty()
+    let trimmed = value.trim();
+    if trimmed.chars().any(char::is_control) {
+        return Err(failure("服务端地址无效").into());
+    }
+    let url = Url::parse(trimmed).map_err(|_| failure("服务端地址无效"))?;
+    let root = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    let (authority, path) = root.split_once('/').unwrap_or((root, ""));
+    if authority.contains('@')
+        || !path.is_empty()
+        || trimmed.contains('\\')
+        || !url.username().is_empty()
         || url.password().is_some()
         || url.query().is_some()
         || url.fragment().is_some()
@@ -23,7 +35,16 @@ pub(crate) fn origin(value: &str) -> Result<(Url, Transport)> {
     }
     let kind = match (url.scheme(), url.host_str()) {
         ("https", Some(_)) => Transport::Https,
-        ("http", Some("localhost" | "127.0.0.1" | "[::1]")) => Transport::LoopbackHttp,
+        ("http", Some(host @ ("localhost" | "127.0.0.1" | "[::1]")))
+            if authority.eq_ignore_ascii_case(host)
+                || authority.rsplit_once(':').is_some_and(|(raw, port)| {
+                    !port.is_empty()
+                        && port.bytes().all(|byte| byte.is_ascii_digit())
+                        && raw.eq_ignore_ascii_case(host)
+                }) =>
+        {
+            Transport::LoopbackHttp
+        }
         ("http", Some(host))
             if host.parse::<IpAddr>().is_ok_and(private_ip) || host.ends_with(".local") =>
         {
@@ -66,8 +87,14 @@ pub(crate) fn pinned_addresses(server: &Url, kind: Transport) -> Result<Vec<Sock
 }
 
 fn require_private_addresses(addrs: &[SocketAddr]) -> Result<()> {
-    if addrs.is_empty() || !addrs.iter().all(|address| private_ip(address.ip())) {
-        return Err(failure(".local 服务端必须解析到私网地址").into());
+    if addrs.is_empty()
+        || !addrs.iter().all(|address| {
+            private_ip(address.ip())
+                || matches!(address.ip(), IpAddr::V4(ip) if ip == Ipv4Addr::LOCALHOST)
+                || address.ip() == IpAddr::V6(Ipv6Addr::LOCALHOST)
+        })
+    {
+        return Err(failure(".local 服务端必须解析到私网或回环地址").into());
     }
     Ok(())
 }
@@ -128,9 +155,15 @@ mod tests {
         let private = "192.168.1.5:0".parse().unwrap();
         let public = "8.8.8.8:0".parse().unwrap();
         let tailnet = "100.127.255.254:0".parse().unwrap();
+        let loopback_v4 = "127.0.0.1:0".parse().unwrap();
+        let loopback_v6 = "[::1]:0".parse().unwrap();
         assert!(require_private_addresses(&[]).is_err());
         assert!(require_private_addresses(&[private, public]).is_err());
         assert!(require_private_addresses(&[private, tailnet]).is_ok());
+        assert!(require_private_addresses(&[loopback_v4, loopback_v6]).is_ok());
+        assert!(origin("http://127.1:18760").is_err());
+        assert!(origin("http://localhost:18760/..").is_err());
+        assert!(origin("https://cairn.example/.").is_err());
     }
 
     #[test]

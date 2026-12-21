@@ -124,10 +124,14 @@ enum Command {
     },
     Search {
         query: Option<String>,
-        #[arg(long)]
-        kind: Option<String>,
+        #[arg(long, value_enum, ignore_case = true)]
+        kind: Option<SearchKind>,
         #[arg(long)]
         tag: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=50))]
+        limit: Option<u16>,
+        #[arg(long)]
+        cursor: Option<String>,
     },
     Sites {
         #[command(subcommand)]
@@ -280,6 +284,37 @@ enum UpdateAction {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum SearchKind {
+    Workspace,
+    Project,
+    Requirement,
+    Task,
+    Document,
+    Markdown,
+    Html,
+    Image,
+    Asset,
+    Site,
+}
+
+impl SearchKind {
+    fn as_query(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::Project => "project",
+            Self::Requirement => "requirement",
+            Self::Task => "task",
+            Self::Document => "document",
+            Self::Markdown => "markdown",
+            Self::Html => "html",
+            Self::Image => "image",
+            Self::Asset => "asset",
+            Self::Site => "site",
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum DiffMode {
     Full,
@@ -321,6 +356,9 @@ enum DiscussionsAction {
     List {
         workspace: String,
         node: String,
+        /// Revision GUID whose discussions to list; defaults to the node's current revision.
+        #[arg(long)]
+        revision: Option<String>,
     },
     Get {
         workspace: String,
@@ -739,20 +777,21 @@ async fn run(args: Args, server: Url, command_label: &str, request_id: &str) -> 
             .await?;
             println!("已删除。");
         }
-        Command::Search { query, kind, tag } => {
-            if query.is_none() && tag.is_none() {
-                return Err(failure("请提供关键词或 --tag 标签").into());
-            }
-            let mut url = endpoint(&server, &["v1", "search"])?;
-            if let Some(query) = query {
-                url.query_pairs_mut().append_pair("q", &query);
-            }
-            if let Some(kind) = kind {
-                url.query_pairs_mut().append_pair("type", &kind);
-            }
-            if let Some(tag) = tag {
-                url.query_pairs_mut().append_pair("tag", &tag);
-            }
+        Command::Search {
+            query,
+            kind,
+            tag,
+            limit,
+            cursor,
+        } => {
+            let url = build_search_url(
+                &server,
+                query.as_deref(),
+                kind,
+                tag.as_deref(),
+                limit,
+                cursor.as_deref(),
+            )?;
             print_json(
                 send_authed(&client, &server, |token| {
                     Ok(client.get(url.clone()).bearer_auth(token))
@@ -912,20 +951,29 @@ async fn run(args: Args, server: Url, command_label: &str, request_id: &str) -> 
             .await?
         }
         Command::Discussions { action } => match action {
-            DiscussionsAction::List { workspace, node } => {
-                read_resource(
+            DiscussionsAction::List {
+                workspace,
+                node,
+                revision,
+            } => {
+                let store = build_token_store(&server)?;
+                let rev = resolve_discussions_revision_with_store(
                     &client,
                     &server,
-                    &[
-                        "v1",
-                        "workspaces",
-                        &workspace,
-                        "files",
-                        "nodes",
-                        &node,
-                        "discussions",
-                    ],
-                    None,
+                    &store,
+                    &workspace,
+                    &node,
+                    revision.as_deref(),
+                )
+                .await?;
+                let url = discussions_list_url(&server, &workspace, &node, &rev)?;
+                print_json(
+                    execute_authorized_with_store(&client, &server, &store, |token| {
+                        let client = client.clone();
+                        let url = url.clone();
+                        async move { Ok(client.get(url).bearer_auth(token)) }
+                    })
+                    .await?,
                 )
                 .await?;
             }
@@ -1158,6 +1206,53 @@ async fn read_resource(
     .await
 }
 
+fn discussions_list_url(server: &Url, workspace: &str, node: &str, revision: &str) -> Result<Url> {
+    let mut url = endpoint(
+        server,
+        &[
+            "v1",
+            "workspaces",
+            workspace,
+            "files",
+            "nodes",
+            node,
+            "discussions",
+        ],
+    )?;
+    url.query_pairs_mut()
+        .append_pair("revision", revision.trim());
+    Ok(url)
+}
+
+async fn resolve_discussions_revision_with_store(
+    client: &Client,
+    server: &Url,
+    store: &impl TokenStore,
+    workspace: &str,
+    node: &str,
+    revision: Option<&str>,
+) -> Result<String> {
+    if let Some(value) = revision.map(str::trim).filter(|value| !value.is_empty()) {
+        return Ok(value.to_string());
+    }
+    let meta_url = endpoint(
+        server,
+        &["v1", "workspaces", workspace, "files", "nodes", node],
+    )?;
+    let response = execute_authorized_with_store(client, server, store, |token| {
+        let client = client.clone();
+        let url = meta_url.clone();
+        async move { Ok(client.get(url).bearer_auth(token)) }
+    })
+    .await?;
+    let meta: Value = response.json().await?;
+    meta.get("currentRevisionId")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| failure("该节点当前没有修订版本，请显式传入 --revision").into())
+}
+
 async fn run_request(
     client: &Client,
     stream_client: &Client,
@@ -1363,6 +1458,7 @@ fn file_url(server: &Url, workspace: &str, path: &str) -> Result<Url> {
 fn api_url(server: &Url, path: &str) -> Result<Url> {
     let route = path.split('?').next().unwrap_or_default();
     if !route.starts_with("/v1/")
+        || route.contains("//")
         || route
             .split('/')
             .any(|segment| segment == "." || segment == "..")
@@ -1405,7 +1501,11 @@ fn visitor_link_mutation(method: ApiMethod, url: &Url) -> bool {
     }
     path.make_ascii_lowercase();
     let path = String::from_utf8_lossy(&path);
-    let segments: Vec<_> = path.trim_matches('/').split('/').collect();
+    let segments: Vec<_> = path
+        .trim_matches('/')
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
     matches!(
         (method, segments.as_slice()),
         (ApiMethod::Post, ["v1", "workspaces", _, "shares"])
@@ -3589,6 +3689,51 @@ fn failure(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
 }
 
+fn build_search_url(
+    server: &Url,
+    query: Option<&str>,
+    kind: Option<SearchKind>,
+    tag: Option<&str>,
+    limit: Option<u16>,
+    cursor: Option<&str>,
+) -> Result<Url> {
+    let query = query.map(str::trim).filter(|value| !value.is_empty());
+    let tag = tag.map(str::trim).filter(|value| !value.is_empty());
+    if query.is_none() && tag.is_none() {
+        return Err(failure("请提供关键词或 --tag 标签").into());
+    }
+    let cursor = match cursor {
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(failure("--cursor 不能为空").into());
+            }
+            Some(trimmed)
+        }
+        None => None,
+    };
+    let mut url = endpoint(server, &["v1", "search"])?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        if let Some(query) = query {
+            pairs.append_pair("q", query);
+        }
+        if let Some(kind) = kind {
+            pairs.append_pair("type", kind.as_query());
+        }
+        if let Some(tag) = tag {
+            pairs.append_pair("tag", tag);
+        }
+        if let Some(limit) = limit {
+            pairs.append_pair("limit", &limit.to_string());
+        }
+        if let Some(cursor) = cursor {
+            pairs.append_pair("cursor", cursor);
+        }
+    }
+    Ok(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3633,11 +3778,120 @@ mod tests {
             "https://evil.example/v1/sites",
             "//evil.example/v1/sites",
             "/v1/../connect/token",
+            "/v1/workspaces/ws//shares",
+            "/v1//sites",
             "/v1/sites#fragment",
             "/s/123",
         ] {
             assert!(api_url(&server, path).is_err(), "accepted {path}");
         }
+    }
+
+    #[test]
+    fn search_command_parses_extended_kinds_limit_and_cursor() {
+        for (raw, expected) in [
+            ("workspace", SearchKind::Workspace),
+            ("project", SearchKind::Project),
+            ("requirement", SearchKind::Requirement),
+            ("task", SearchKind::Task),
+            ("document", SearchKind::Document),
+            ("markdown", SearchKind::Markdown),
+            ("html", SearchKind::Html),
+            ("image", SearchKind::Image),
+            ("asset", SearchKind::Asset),
+            ("site", SearchKind::Site),
+            ("TASK", SearchKind::Task),
+            ("Document", SearchKind::Document),
+        ] {
+            let args = Args::try_parse_from([
+                "cairn",
+                "search",
+                "权限",
+                "--kind",
+                raw,
+                "--limit",
+                "20",
+                "--cursor",
+                "cur_abc123",
+            ])
+            .unwrap_or_else(|e| panic!("failed to parse --kind {raw}: {e}"));
+            match args.command {
+                Command::Search {
+                    query,
+                    kind,
+                    tag,
+                    limit,
+                    cursor,
+                } => {
+                    assert_eq!(query.as_deref(), Some("权限"));
+                    assert_eq!(kind, Some(expected));
+                    assert_eq!(tag, None);
+                    assert_eq!(limit, Some(20));
+                    assert_eq!(cursor.as_deref(), Some("cur_abc123"));
+                }
+                _ => panic!("expected Command::Search"),
+            }
+        }
+
+        for valid_limit in ["1", "20", "50"] {
+            let args = Args::try_parse_from(["cairn", "search", "q", "--limit", valid_limit])
+                .unwrap_or_else(|e| panic!("failed to parse --limit {valid_limit}: {e}"));
+            match args.command {
+                Command::Search { limit, .. } => {
+                    assert_eq!(limit, Some(valid_limit.parse().unwrap()));
+                }
+                _ => panic!("expected Command::Search"),
+            }
+        }
+
+        // Invalid kind or out-of-range limit must be rejected by clap.
+        assert!(Args::try_parse_from(["cairn", "search", "q", "--kind", "unknown"]).is_err());
+        assert!(Args::try_parse_from(["cairn", "search", "q", "--limit", "0"]).is_err());
+        assert!(Args::try_parse_from(["cairn", "search", "q", "--limit", "-1"]).is_err());
+        assert!(Args::try_parse_from(["cairn", "search", "q", "--limit", "51"]).is_err());
+    }
+
+    #[test]
+    fn build_search_url_encodes_optional_parameters_and_preserves_backward_compat() {
+        let server = server_url("https://cairn.example.com").unwrap();
+
+        let basic = build_search_url(&server, Some("部署"), None, None, None, None).unwrap();
+        assert_eq!(
+            basic.as_str(),
+            "https://cairn.example.com/v1/search?q=%E9%83%A8%E7%BD%B2"
+        );
+
+        let tag_only = build_search_url(&server, None, None, Some("P0"), None, None).unwrap();
+        assert_eq!(
+            tag_only.as_str(),
+            "https://cairn.example.com/v1/search?tag=P0"
+        );
+
+        let extended = build_search_url(
+            &server,
+            Some("  站点 & 权限=1  "),
+            Some(SearchKind::Requirement),
+            Some("P0/核心"),
+            Some(15),
+            Some("  v1|1.2|3|4|5  "),
+        )
+        .unwrap();
+        let pairs: BTreeMap<String, String> = extended.query_pairs().into_owned().collect();
+        assert_eq!(pairs.get("q").map(String::as_str), Some("站点 & 权限=1"));
+        assert_eq!(pairs.get("type").map(String::as_str), Some("requirement"));
+        assert_eq!(pairs.get("tag").map(String::as_str), Some("P0/核心"));
+        assert_eq!(pairs.get("limit").map(String::as_str), Some("15"));
+        assert_eq!(
+            pairs.get("cursor").map(String::as_str),
+            Some("v1|1.2|3|4|5")
+        );
+        assert!(extended.query().unwrap().contains("v1%7C1.2%7C3%7C4%7C5"));
+        assert!(extended.query().unwrap().contains("%26"));
+
+        assert!(build_search_url(&server, None, None, None, None, None).is_err());
+        assert!(build_search_url(&server, Some("   "), None, Some(" "), None, None).is_err());
+        assert!(build_search_url(&server, Some("q"), None, None, None, Some("")).is_err());
+        assert!(build_search_url(&server, Some("q"), None, None, None, Some("   ")).is_err());
     }
 
     #[test]
@@ -4493,6 +4747,99 @@ mod tests {
         )
         .unwrap();
         assert!(!visitor_link_mutation(ApiMethod::Put, &document));
+
+        let double_slash = Url::parse(&format!(
+            "http://127.0.0.1:18760/v1/workspaces/{id}//shares"
+        ))
+        .unwrap();
+        assert!(visitor_link_mutation(ApiMethod::Post, &double_slash));
+    }
+
+    #[tokio::test]
+    async fn discussions_list_resolves_revision_and_builds_query_url() {
+        let args =
+            Args::try_parse_from(["knowledge", "discussions", "list", "ws-1", "node-1"]).unwrap();
+        assert!(matches!(
+            args.command,
+            Command::Discussions {
+                action: DiscussionsAction::List { revision: None, .. }
+            }
+        ));
+        let explicit = Args::try_parse_from([
+            "knowledge",
+            "discussions",
+            "list",
+            "ws-1",
+            "node-1",
+            "--revision",
+            "rev-override",
+        ])
+        .unwrap();
+        assert!(matches!(
+            explicit.command,
+            Command::Discussions {
+                action: DiscussionsAction::List {
+                    revision: Some(ref rev),
+                    ..
+                }
+            } if rev == "rev-override"
+        ));
+
+        const CURRENT_REV: &str = "01234567-89ab-cdef-0123-456789abcdef";
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = server_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let server_thread = std::thread::spawn(move || {
+            let (mut stream, first, _, _) = accept_data_request(&listener);
+            assert_eq!(
+                first,
+                "GET /v1/workspaces/ws-1/files/nodes/node-1 HTTP/1.1\r\n"
+            );
+            let body = serde_json::json!({ "currentRevisionId": CURRENT_REV }).to_string();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let client = Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let store = MemoryTokenStore::with_token(StoredToken {
+            access_token: "tok-ok".into(),
+            refresh_token: "ref-ok".into(),
+            expires_at: now().unwrap().saturating_add(3600),
+            instance_id: TEST_INSTANCE_ID.into(),
+        });
+        let explicit_rev = resolve_discussions_revision_with_store(
+            &client,
+            &server,
+            &store,
+            "ws-1",
+            "node-1",
+            Some(" rev-manual "),
+        )
+        .await
+        .unwrap();
+        assert_eq!(explicit_rev, "rev-manual");
+
+        let resolved = resolve_discussions_revision_with_store(
+            &client, &server, &store, "ws-1", "node-1", None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved, CURRENT_REV);
+        let list_url = discussions_list_url(&server, "ws-1", "node-1", &resolved).unwrap();
+        assert_eq!(
+            list_url.path(),
+            "/v1/workspaces/ws-1/files/nodes/node-1/discussions"
+        );
+        assert_eq!(
+            list_url.query(),
+            Some(&format!("revision={CURRENT_REV}")[..])
+        );
+        server_thread.join().unwrap();
     }
 
     #[tokio::test]

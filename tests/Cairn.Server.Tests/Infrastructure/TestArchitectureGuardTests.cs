@@ -16,7 +16,8 @@ public sealed class TestArchitectureGuardTests
             "DNT" + "Captcha", "Skia" + "Sharp", "Knowledge" + ".Converter",
             "We" + "com", "Support" + "Portal", "Assis" + "tants", "Agent" + "WriteProof",
             "Cin" + "ema", "Customer" + "Account", "Workspace" + "Member", "Workspace" + "GroupGrant",
-            "Workspace" + "Invitation", "Site" + "Member", "Site" + "GroupGrant"
+            "Workspace" + "Invitation", "Site" + "Member", "Site" + "GroupGrant",
+            "影" + "院", "平台" + "管理员", "门" + "店/" + "影" + "院"
         };
 
         foreach (var folder in new[] { "src", "tests" })
@@ -63,11 +64,27 @@ public sealed class TestArchitectureGuardTests
         var folder = Path.Combine(LiveCairn.RepositoryRoot, "src", "Cairn.Server", "Data", "Migrations");
         var path = Assert.Single(Directory.GetFiles(folder, "*_InitialPersonalSchema.cs"));
         Assert.Single(Directory.GetFiles(folder, "*_InitialPersonalSchema.Designer.cs"));
-        Assert.Equal(3, Directory.GetFiles(folder, "*.cs").Length);
+        var files = Directory.GetFiles(folder, "*.cs").Select(Path.GetFileName).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        Assert.Contains("CairnDbContextModelSnapshot.cs", files);
+        Assert.True(files.Count >= 3, $"Expected at least 3 migration files in {folder}, found {files.Count}.");
+        var migrations = files
+            .Where(name => !name.EndsWith(".Designer.cs", StringComparison.Ordinal)
+                && !string.Equals(name, "CairnDbContextModelSnapshot.cs", StringComparison.Ordinal))
+            .ToArray();
+        Assert.NotEmpty(migrations);
+        foreach (var file in migrations)
+        {
+            var designer = Path.GetFileNameWithoutExtension(file) + ".Designer.cs";
+            Assert.Contains(designer, files);
+        }
+        Assert.Equal(1 + migrations.Length * 2, files.Count);
         var migration = File.ReadAllText(path);
         Assert.Contains("CREATE EXTENSION IF NOT EXISTS pg_trgm", migration);
         Assert.Contains("gin_trgm_ops", migration);
         Assert.Contains("fk_task_references_release_result", migration);
+        Assert.Contains("fk_project_tasks_requirement", migration);
+        Assert.Contains("fk_task_attachments_task", migration);
+        Assert.Contains("fk_task_attachments_requirement", migration);
         Assert.Contains("ux_analytics_dashboard_cards_position", migration);
         Assert.Contains("DEFERRABLE INITIALLY DEFERRED", migration);
         Assert.Contains("task_date_trunc_shanghai", migration);

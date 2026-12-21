@@ -140,7 +140,7 @@ describe('kb-nt-v1 front-end normalization', () => {
     iframe.remove()
   })
 
-  it('normalizes numeric API discussion states and renders highlights/a11y entries', () => {
+  it('keeps accessible annotations stable until an actual document change', async () => {
     expect([0, 1, 2, 3, 99, 'Anchored', 'MOVED', '2'].map(normalizeAnchorState)).toEqual([
       'unanchored',
       'anchored',
@@ -212,7 +212,21 @@ describe('kb-nt-v1 front-end normalization', () => {
     expect(a11yEntry).not.toBeNull()
     expect(layer.scrollToThread('thread-num')).toBe(true)
     expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' })
-    layer.detach()
-    iframe.remove()
+    vi.useFakeTimers()
+    try {
+      // Allow the observer to deliver mutations and the 150 ms debounce to expire.
+      await vi.advanceTimersByTimeAsync(400)
+      expect(a11yEntry?.isConnected).toBe(true)
+      innerDoc.body.append(innerDoc.createElement('p'))
+      await vi.advanceTimersByTimeAsync(400)
+      expect(a11yEntry?.isConnected).toBe(false)
+      const replacement = innerDoc.querySelector('#kb-annotation-a11y [data-thread-id="thread-num"]')
+      await vi.advanceTimersByTimeAsync(400)
+      expect(replacement?.isConnected).toBe(true)
+    } finally {
+      vi.useRealTimers()
+      layer.detach()
+      iframe.remove()
+    }
   })
 })

@@ -332,7 +332,7 @@ public sealed class FileTools(
     }
 
     [McpServerTool(Name = "file_asset_state", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Inspect search indexing status and PDF/PPTX asset conversion status. Use 'file_asset_retry' to retry a failed conversion.")]
+    [Description("Inspect search indexing status and PDF asset metadata for a node.")]
     public async Task<FileAssetStateDto> GetAssetState(
         [Description("Workspace GUID.")] Guid workspaceId,
         [Description("Asset node GUID.")] Guid nodeId,
@@ -475,9 +475,9 @@ public sealed class FileTools(
                         hint: "Pass 'create: true' to create a new file at this path.");
                 }
                 parentNode = await tree.ResolveAsync(workspaceId, segments[..^1], cancellationToken);
-                if (parentNode is null || parentNode.Kind != FileNodeKind.Folder || parentNode.DeletedAt is not null)
+                if (parentNode is null || parentNode.Kind is not (FileNodeKind.Folder or FileNodeKind.Markdown or FileNodeKind.Html) || parentNode.DeletedAt is not null)
                 {
-                    throw McpToolException.NotFound("Parent folder does not exist.", hint: "Create ancestor folders with 'folder_create' first.");
+                    throw McpToolException.NotFound("Parent folder or document does not exist.", hint: "Create ancestor folders with 'folder_create' or create the parent page first.");
                 }
             }
         }
@@ -502,7 +502,7 @@ public sealed class FileTools(
     }
 
     [McpServerTool(Name = "file_put_binary", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Create or overwrite an image, PDF, PPTX, or allowed binary attachment via Base64 (<= 10 MiB decoded) with FileContentValidator & PPTX inspection.")]
+    [Description("Create or overwrite an image, PDF, or allowed binary attachment via Base64 (<= 10 MiB decoded) with FileContentValidator checks (PPTX is stored as download-only attachment).")]
     public async Task<FilePutResultDto> PutBinary(
         [Description("Workspace GUID.")] Guid workspaceId,
         [Description("Workspace-relative file path (e.g. 'assets/diagram.png').")] string path,
@@ -583,9 +583,9 @@ public sealed class FileTools(
                     hint: "Pass 'create: true' to create a new file at this path.");
             }
             parentNode = await tree.ResolveAsync(workspaceId, segments[..^1], cancellationToken);
-            if (parentNode is null || parentNode.Kind != FileNodeKind.Folder || parentNode.DeletedAt is not null)
+            if (parentNode is null || parentNode.Kind is not (FileNodeKind.Folder or FileNodeKind.Markdown or FileNodeKind.Html) || parentNode.DeletedAt is not null)
             {
-                throw McpToolException.NotFound("Parent folder does not exist.", hint: "Create ancestor folders with 'folder_create' first.");
+                throw McpToolException.NotFound("Parent folder or document does not exist.", hint: "Create ancestor folders with 'folder_create' or create the parent page first.");
             }
         }
 
@@ -595,21 +595,15 @@ public sealed class FileTools(
     }
 
     [McpServerTool(Name = "file_share_list", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("List share links configured for a file or folder (workspace admin or owner).")]
+    [Description("List share links configured for a file, folder, or workspace root (omit nodeId or pass root node ID for whole-workspace shares).")]
     public async Task<IReadOnlyList<FileShareDto>> ListShares(
         [Description("Workspace GUID.")] Guid workspaceId,
-        [Description("Node GUID.")] Guid nodeId,
-        CancellationToken cancellationToken)
+        [Description("Optional node GUID; omit to target the workspace root share links.")] Guid? nodeId = null,
+        CancellationToken cancellationToken = default)
     {
-        var (_, role, _, _) = await ctx.RequireActiveNodeAsync(
-            workspaceId, nodeId, null, WorkspaceRole.ReadOnly, allowFolder: true, cancellationToken);
-        if (role < WorkspaceRole.Admin)
-        {
-            throw McpToolException.Forbidden("Only a workspace admin or owner can inspect share links.");
-        }
-
+        var (_, node) = await ResolveShareTargetAsync(workspaceId, nodeId, cancellationToken);
         var links = await db.FileShareLinks.AsNoTracking()
-            .Where(item => item.WorkspaceId == workspaceId && item.FileNodeId == nodeId)
+            .Where(item => item.WorkspaceId == workspaceId && item.FileNodeId == node.Id)
             .OrderByDescending(item => item.CreatedAt)
             .ToListAsync(cancellationToken);
 
@@ -617,23 +611,20 @@ public sealed class FileTools(
     }
 
     [McpServerTool(Name = "file_share_manage", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Create, pause, activate, or disable a share link on a file or folder (workspace admin or owner).")]
+    [Description("Create, pause, activate, or disable a share link on a file, folder, or workspace root (omit nodeId for whole-workspace shares).")]
     public async Task<FileShareDto> ManageShare(
         [Description("Workspace GUID.")] Guid workspaceId,
-        [Description("Node GUID.")] Guid nodeId,
-        [Description("Action: create | pause | activate | disable.")] string action,
+        [Description("Optional node GUID; omit to target the workspace root share links.")] Guid? nodeId = null,
+        [Description("Action: create | pause | activate | disable.")] string action = "",
         [Description("Existing share link GUID (required for pause/activate/disable).")] Guid? shareId = null,
         [Description("Optional access passcode (6-64 chars) when action='create'.")] string? accessCode = null,
         [Description("Optional duration in hours (1-720) when action='create'.")] int? durationHours = null,
-        [Description("Include child/referenced pages (default false) when action='create'.")] bool includeSubpages = false,
+        [Description("Include child/referenced pages (default false; forced true for workspace root) when action='create'.")] bool includeSubpages = false,
         CancellationToken cancellationToken = default)
     {
-        var (_, role, node, _) = await ctx.RequireActiveNodeAsync(
-            workspaceId, nodeId, null, WorkspaceRole.ReadOnly, allowFolder: true, cancellationToken);
-        if (role < WorkspaceRole.Admin)
-        {
-            throw McpToolException.Forbidden("Only a workspace admin or owner can manage share links.");
-        }
+        var (_, node) = await ResolveShareTargetAsync(workspaceId, nodeId, cancellationToken);
+        var targetNodeId = node.Id;
+        var effectiveIncludeSubpages = node.ParentId is null || includeSubpages;
 
         var normalizedAction = action.Trim().ToLowerInvariant();
         var now = clock.GetUtcNow();
@@ -648,7 +639,7 @@ public sealed class FileTools(
             }
 
             Guid[] allowedAssets = [];
-            if (!includeSubpages && node.CurrentRevisionId is { } revId && node.Kind is FileNodeKind.Markdown or FileNodeKind.Html)
+            if (!effectiveIncludeSubpages && node.CurrentRevisionId is { } revId && node.Kind is FileNodeKind.Markdown or FileNodeKind.Html)
             {
                 var blobKey = await db.FileRevisions.AsNoTracking()
                     .Where(item => item.Id == revId)
@@ -663,10 +654,10 @@ public sealed class FileTools(
             var link = new FileShareLink
             {
                 WorkspaceId = workspaceId,
-                FileNodeId = nodeId,
+                FileNodeId = targetNodeId,
                 Slug = SitePublicLinkAccess.NewSlug(),
                 CodeHash = SitePublicLinkAccess.HashCode(accessCode),
-                IncludeSubpages = includeSubpages,
+                IncludeSubpages = effectiveIncludeSubpages,
                 AllowedAssetNodeIds = allowedAssets,
                 CreatedAt = now,
                 ExpiresAt = durationHours is { } hours ? now.AddHours(hours) : null
@@ -679,7 +670,7 @@ public sealed class FileTools(
 
         var targetShareId = shareId ?? throw McpToolException.Validation("'shareId' is required for pause/activate/disable.");
         var existing = await db.FileShareLinks
-            .SingleOrDefaultAsync(item => item.Id == targetShareId && item.WorkspaceId == workspaceId && item.FileNodeId == nodeId, cancellationToken)
+            .SingleOrDefaultAsync(item => item.Id == targetShareId && item.WorkspaceId == workspaceId && item.FileNodeId == targetNodeId, cancellationToken)
             ?? throw McpToolException.NotFound("Share link not found for this node.");
 
         if (existing.DisabledAt is not null)
@@ -845,7 +836,7 @@ public sealed class FileTools(
         throw McpToolException.UnsupportedFormat(
             "unsupported_format",
             $"'{fileName}' is not a Markdown, HTML, or plain-text document.",
-            hint: "Use 'file_put_binary' for images, PDF, PPTX, or binary attachments.");
+            hint: "Use 'file_put_binary' for images, PDF, or binary attachments.");
     }
 
     private static string InferBinaryDeclaredMime(string fileName) =>
@@ -928,7 +919,31 @@ public sealed class FileTools(
         int? SearchExtractedTextLength,
         string? SearchGeneratedSummary);
 
-    public sealed record FileAssetRetryDto(Guid WorkspaceId, Guid NodeId, string State);
+    private async Task<(WorkspaceRole Role, FileNode Node)> ResolveShareTargetAsync(
+        Guid workspaceId, Guid? nodeId, CancellationToken cancellationToken)
+    {
+        if (nodeId is null)
+        {
+            var (_, rootRole) = await ctx.RequireEffectiveWorkspaceAccessAsync(workspaceId, WorkspaceRole.Admin, cancellationToken);
+            var root = await tree.EnsureRootAsync(workspaceId, cancellationToken);
+            ctx.RecordAuditResult("workspace", workspaceId, workspaceId, 1);
+            return (rootRole, root);
+        }
+        var maybeRoot = await db.FileNodes.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == nodeId.Value && item.WorkspaceId == workspaceId
+                && item.ParentId == null && item.DeletedAt == null, cancellationToken);
+        if (maybeRoot is not null)
+        {
+            var (_, rootRole) = await ctx.RequireEffectiveWorkspaceAccessAsync(workspaceId, WorkspaceRole.Admin, cancellationToken);
+            ctx.RecordAuditResult("workspace", workspaceId, workspaceId, 1);
+            return (rootRole, maybeRoot);
+        }
+        var (_, role, node, _) = await ctx.RequireActiveNodeAsync(
+            workspaceId, nodeId, null, WorkspaceRole.ReadOnly, allowFolder: true, cancellationToken);
+        if (role < WorkspaceRole.Admin)
+            throw McpToolException.Forbidden("Only the workspace owner can manage share links.");
+        return (role, node);
+    }
 
     public sealed record FilePutResultDto(
         Guid WorkspaceId,

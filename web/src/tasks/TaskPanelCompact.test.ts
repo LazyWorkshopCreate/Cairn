@@ -61,7 +61,7 @@ function makeTaskListResponse(canCreateTask = true) {
   }
 }
 
-describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns entry (S3)', () => {
+describe('TaskPanel compact compact toolbar, filter BottomSheet draft & columns entry (S3)', () => {
   const apps: App[] = []
   const originalLevel = layoutState.level
 
@@ -113,7 +113,7 @@ describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns 
     return taskListCalls
   }
 
-  it('shows two-row toolbar, exact filter counts for project vs all scope, draft cancel/reset/apply single fetch, and closes on scope change', async () => {
+  it('shows compact toolbar, exact filter counts for project vs all scope, draft cancel/reset/apply single fetch, and closes on scope change', async () => {
     const taskCalls = mockDefaultApi(true)
     const scope = ref(PROJECT_A)
     const meId = ref(ME_ID)
@@ -132,9 +132,9 @@ describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns 
     await flush()
 
     expect(host.querySelector('.task-toolbar.is-compact-bar')).toBeTruthy()
-    expect(host.querySelector('.compact-primary-row .create-btn')?.textContent?.trim()).toBe('新建任务')
+    expect(host.querySelector('.task-toolbar .create-btn')?.textContent?.trim()).toBe('新建任务')
     const filterTrigger = host.querySelector('.filter-sheet-trigger') as HTMLButtonElement
-    expect(filterTrigger.textContent?.trim()).toBe('筛选 · 2')
+    expect(filterTrigger.textContent?.trim()).toBe('筛选')
     expect(taskCalls.length).toBe(1)
 
     // Open filter BottomSheet and mutate draft, then cancel via Escape -> no fetch & count unchanged
@@ -143,7 +143,8 @@ describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns 
     expect(document.body.querySelector('.mobile-sheet-footer')).toBeTruthy()
 
     const statusSelect = document.body.querySelector('select[aria-label="筛选状态"]') as HTMLSelectElement
-    statusSelect.value = 'all'
+    expect(statusSelect.value).toBe('all')
+    statusSelect.value = 'open'
     statusSelect.dispatchEvent(new Event('change'))
     const overdueBtn = Array.from(document.body.querySelectorAll('.sheet-quick-toggles button')).find(b =>
       b.textContent?.includes('仅逾期'),
@@ -155,12 +156,20 @@ describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns 
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flush()
     expect(document.body.querySelector('.mobile-sheet')).toBeNull()
-    expect(filterTrigger.textContent?.trim()).toBe('筛选 · 2')
+    expect(filterTrigger.textContent?.trim()).toBe('筛选')
     expect(taskCalls.length).toBe(1)
 
     // Reopen, toggle multiple filters + 2 tags (tags count as 1 group), apply -> single fetch
     filterTrigger.click()
     await flush()
+    const draftStatus = document.body.querySelector<HTMLSelectElement>('select[aria-label="筛选状态"]')!
+    expect(draftStatus.value).toBe('all')
+    draftStatus.value = 'open'
+    draftStatus.dispatchEvent(new Event('change'))
+    const limitScope = Array.from(document.body.querySelectorAll('.sheet-quick-toggles button')).find(b =>
+      b.textContent?.includes('含子项目'),
+    ) as HTMLButtonElement
+    limitScope.click()
     const overdueBtn2 = Array.from(document.body.querySelectorAll('.sheet-quick-toggles button')).find(b =>
       b.textContent?.includes('仅逾期'),
     ) as HTMLButtonElement
@@ -176,12 +185,12 @@ describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns 
     applyBtn.click()
     await flush()
     expect(taskCalls.length).toBe(2)
-    // open (1) + descendants (1) + overdue (1) + tags (1) = 4
+    // open (1) + project only (1) + overdue (1) + tags (1) = 4
     expect(filterTrigger.textContent?.trim()).toBe('筛选 · 4')
     expect(taskCalls[1]).toContain('overdue=true')
     expect(taskCalls[1]).toContain('tags=')
 
-    // Clear all filters (status=all, descendants=false, overdue=false, clear tags) -> count 0 => "筛选"
+    // Clear all filters (status=all, descendants=true, overdue=false, clear tags) -> count 0 => "筛选"
     filterTrigger.click()
     await flush()
     const statusSel2 = document.body.querySelector('select[aria-label="筛选状态"]') as HTMLSelectElement
@@ -201,10 +210,12 @@ describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns 
     await flush()
     expect(filterTrigger.textContent?.trim()).toBe('筛选')
 
-    // Reopen, click Reset -> restores draft defaults without fetching yet; then Apply -> back to count 2
+    // Reopen, click Reset -> restores draft defaults without fetching yet; then Apply -> back to count 0
     filterTrigger.click()
     await flush()
     const beforeResetCalls = taskCalls.length
+    ;(document.body.querySelector('.sheet-quick-toggles button') as HTMLButtonElement).click()
+    await flush()
     const resetBtn = Array.from(document.body.querySelectorAll('.mobile-sheet-footer button')).find(b =>
       b.textContent?.trim() === '重置',
     ) as HTMLButtonElement
@@ -213,16 +224,19 @@ describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns 
     expect(taskCalls.length).toBe(beforeResetCalls)
     ;(document.body.querySelector('.sheet-apply-btn') as HTMLButtonElement).click()
     await flush()
-    expect(filterTrigger.textContent?.trim()).toBe('筛选 · 2')
+    expect(filterTrigger.textContent?.trim()).toBe('筛选')
 
-    // Switch scope to 'all' while sheet is open -> closes sheet and count drops to 1 (no descendants toggle)
+    // Switch scope while the sheet is open -> discards its draft and hides project-only toggle
     filterTrigger.click()
     await flush()
     expect(document.body.querySelector('.mobile-sheet')).toBeTruthy()
     scope.value = 'all'
     await flush()
     expect(document.body.querySelector('.mobile-sheet')).toBeNull()
-    expect(filterTrigger.textContent?.trim()).toBe('筛选 · 1')
+    expect(filterTrigger.textContent?.trim()).toBe('筛选')
+    filterTrigger.click()
+    await flush()
+    expect(document.body.querySelector('.sheet-quick-toggles')?.textContent).not.toContain('含子项目')
   })
 
   it('moves 列设置 into compact view menu for list view only and hides create button for read-only users', async () => {
@@ -248,9 +262,19 @@ describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns 
     await flush()
     const colItem = host.querySelector('.view-menu-columns-item') as HTMLButtonElement
     expect(colItem).toBeTruthy()
+    viewTrigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+    expect(document.activeElement).toBe(colItem)
+    colItem.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+    expect(document.activeElement).toBe(host.querySelector('.view-menu-item'))
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    await flush()
+    expect(document.activeElement).toBe(viewTrigger)
+    expect(host.querySelector('.view-menu')).toBeNull()
+    viewTrigger.click()
+    await flush()
 
     // Open columns sheet
-    colItem.click()
+    host.querySelector<HTMLButtonElement>('.view-menu-columns-item')!.click()
     await flush()
     expect(document.body.querySelector('.mobile-sheet .columns-list')).toBeTruthy()
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
@@ -260,7 +284,7 @@ describe('TaskPanel compact two-row toolbar, filter BottomSheet draft & columns 
     viewTrigger.click()
     await flush()
     const statusViewBtn = Array.from(host.querySelectorAll('.view-menu-item')).find(b =>
-      b.textContent?.includes('按状态分桶'),
+      b.textContent?.includes('看板'),
     ) as HTMLButtonElement
     statusViewBtn.click()
     await flush()

@@ -8,7 +8,7 @@ export const SIDEBAR_KEYBOARD_STEP = 16
 
 export interface SidebarResizeOptions {
   storageKey: string
-  defaultWidth?: number
+  defaultWidth?: number | ((viewport: number) => number)
   minWidth?: number
   maxWidth?: number
   reserveWidth?: number
@@ -22,7 +22,7 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
 }
 
-function resolveStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
+function resolveStorage(): Storage | null {
   try {
     const candidate = typeof window !== 'undefined' && window.localStorage
       ? window.localStorage
@@ -82,7 +82,7 @@ export function useSidebarResize(options: SidebarResizeOptions) {
   const step = options.step ?? SIDEBAR_KEYBOARD_STEP
 
   const initial = readStoredWidth(options.storageKey)
-  const preferredWidth = ref(clamp(initial ?? defaultWidth, minWidth, maxCeiling))
+  const preferredWidth = ref(initial)
   const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 0)
   const resizing = ref(false)
 
@@ -93,7 +93,10 @@ export function useSidebarResize(options: SidebarResizeOptions) {
     return maxCeiling
   })
 
-  const width = computed(() => clamp(preferredWidth.value, minWidth, maxWidth.value))
+  const width = computed(() => {
+    const fallback = typeof defaultWidth === 'function' ? defaultWidth(viewportWidth.value) : defaultWidth
+    return clamp(preferredWidth.value ?? fallback, minWidth, maxWidth.value)
+  })
 
   let startX = 0
   let startWidth = 0
@@ -185,7 +188,13 @@ export function useSidebarResize(options: SidebarResizeOptions) {
 
   function reset() {
     if (isDisabled()) return
-    setWidth(defaultWidth)
+    if (typeof defaultWidth === 'function') {
+      // 重置后恢复按窗口计算的宽度，不把当前窗口宽度固化为偏好。
+      preferredWidth.value = null
+      try { resolveStorage()?.removeItem(options.storageKey) } catch { /* In-memory reset still applies. */ }
+    } else {
+      setWidth(defaultWidth)
+    }
   }
 
   function onKeyDown(event: KeyboardEvent) {

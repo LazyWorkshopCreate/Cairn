@@ -95,7 +95,7 @@ public sealed class FileRevisionsController(
                 revision.RestoredFromRevisionId,
                 restored != null ? restored.RevisionNumber : null,
                 revision.AuthorUserId,
-                author != null ? author.DisplayName : "未知成员",
+                author != null ? author.DisplayName : "未知作者",
                 revision.SourceKind,
                 revision.SourceClientId,
                 revision.Note,
@@ -180,7 +180,7 @@ public sealed class FileRevisionsController(
             select new
             {
                 Revision = revision,
-                AuthorDisplayName = author != null ? author.DisplayName : "未知成员"
+                AuthorDisplayName = author != null ? author.DisplayName : "未知作者"
             })
             .ToListAsync(cancellationToken);
 

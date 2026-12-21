@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
+import UiIcon from '../shared/UiIcon.vue'
 import { layoutState } from '../mobile/layout'
 import { useSidebarResize } from '../workbench/sidebarResize'
 import ProjectFormDialog from './ProjectFormDialog.vue'
 import type { ProjectFormMode, ProjectNode } from './projectUi'
 
 const props = defineProps<{
+  integrated?: boolean
   scope: string
   nodes: ProjectNode[]
   canCreateTopLevel: boolean
@@ -21,16 +23,18 @@ const emit = defineEmits<{
 
 const hidden = ref(false)
 const drawer = ref(false)
+const panel = ref<HTMLElement>()
+const switcher = ref<HTMLButtonElement>()
 const closed = ref(new Set<string>())
 const active = computed(() => props.nodes.find(p => p.id === props.scope))
 const compact = computed(() => layoutState.level === 'compact')
-const shown = computed(() => (compact.value ? drawer.value : !hidden.value))
+const shown = computed(() => (compact.value ? drawer.value : props.integrated || !hidden.value))
 const sidebarResize = useSidebarResize({
   storageKey: 'cairn.sidebarWidth.tasks',
-  disabled: () => compact.value || !shown.value,
+  disabled: () => props.integrated || compact.value || !shown.value,
 })
 const sidebarStyle = computed(() =>
-  !compact.value && shown.value ? { width: `${sidebarResize.width.value}px` } : undefined,
+  !props.integrated && !compact.value && shown.value ? { width: `${sidebarResize.width.value}px` } : undefined,
 )
 const dialog = ref<{ mode: ProjectFormMode; project?: ProjectNode; parent?: ProjectNode }>()
 
@@ -73,8 +77,28 @@ function canCreateChildFor(project: ProjectNode): boolean {
   return Boolean(project.canCreateChild ?? project.canManage)
 }
 
-function select(id: string) {
+function closeDrawer() {
+  if (!drawer.value) return
   drawer.value = false
+  switcher.value?.focus()
+}
+
+watch([compact, dialog], () => { drawer.value = false })
+watch(drawer, (open, _, onCleanup) => {
+  if (!open) return
+  const dismiss = (event: Event) => {
+    if (event.target instanceof Node && !panel.value?.contains(event.target)) drawer.value = false
+  }
+  document.addEventListener('pointerdown', dismiss)
+  document.addEventListener('focusin', dismiss)
+  onCleanup(() => {
+    document.removeEventListener('pointerdown', dismiss)
+    document.removeEventListener('focusin', dismiss)
+  })
+})
+
+function select(id: string) {
+  closeDrawer()
   emit('select', id)
 }
 
@@ -155,34 +179,38 @@ watch(
   { immediate: true },
 )
 
-defineExpose({ openProject, openCreateSubproject })
+function openCreateProject() {
+  if (props.canCreateTopLevel) dialog.value = { mode: 'create' }
+}
+
+function closeDialog() {
+  dialog.value = undefined
+  if (compact.value) void nextTick(() => switcher.value?.focus())
+}
+
+defineExpose({ openProject, openCreateSubproject, openCreateProject })
 </script>
 
 <template>
-  <aside class="project-sidebar" :class="{ collapsed: !shown, 'is-compact': compact }" :style="sidebarStyle">
+  <aside ref="panel" class="project-sidebar" @keydown.esc="closeDrawer" :class="{ collapsed: !shown, 'is-compact': compact, integrated }" :style="sidebarStyle">
     <div v-if="compact" class="tree-head compact-head">
       <button
         type="button"
-        class="secondary-button switcher"
+        ref="switcher"
+        class="switcher"
+        :aria-label="`切换项目：${active?.name || '全部项目'}`"
+        :title="active?.name || '全部项目'"
         :aria-expanded="shown"
         @click="drawer = !drawer"
       >
         <span class="switcher-name">{{ active?.name || '全部项目' }}</span>
         <span v-if="activeCount !== undefined" class="switcher-count">{{ activeCount }}</span>
-        <span class="switcher-caret" aria-hidden="true">{{ shown ? '▴' : '▾' }}</span>
-      </button>
-      <button
-        v-if="shown && canCreateTopLevel"
-        type="button"
-        class="secondary-button compact-create"
-        @click="dialog = { mode: 'create' }"
-      >
-        新建顶层项目
+        <UiIcon name="down" class="switcher-caret" :size="15" />
       </button>
     </div>
 
     <div v-else class="tree-head desktop-head">
-      <span v-if="shown" class="tree-heading">项目导航</span>
+      <span v-if="shown" class="tree-heading">项目</span>
       <div class="tree-tools">
         <button
           v-if="shown && canCreateTopLevel"
@@ -190,13 +218,14 @@ defineExpose({ openProject, openCreateSubproject })
           class="tree-icon-btn"
           title="新建顶层项目"
           aria-label="新建顶层项目"
-          @click="dialog = { mode: 'create' }"
+          @click="openCreateProject"
         >
           <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <path d="M8 3.2V12.8M3.2 8H12.8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
           </svg>
         </button>
         <button
+          v-if="!integrated"
           type="button"
           class="tree-icon-btn"
           :title="shown ? '收起项目树' : '展开项目树'"
@@ -204,15 +233,15 @@ defineExpose({ openProject, openCreateSubproject })
           :aria-expanded="shown"
           @click="hidden = !hidden"
         >
-          <svg viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect x="2" y="2.5" width="12" height="11" rx="1.6" stroke="currentColor" stroke-width="1.35" />
-            <path d="M6 2.5V13.5" stroke="currentColor" stroke-width="1.35" />
-          </svg>
+          <UiIcon name="sidebar" />
         </button>
       </div>
     </div>
 
     <nav v-if="shown" class="tree-nav" aria-label="项目树">
+      <button v-if="compact && canCreateTopLevel" type="button" class="root-row compact-create" @click="openCreateProject">
+        <UiIcon name="add" /> 新建顶层项目
+      </button>
       <button
         type="button"
         class="root-row"
@@ -220,14 +249,10 @@ defineExpose({ openProject, openCreateSubproject })
         :aria-current="scope === 'all' ? 'page' : undefined"
         @click="select('all')"
       >
-        <svg class="root-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M2.5 4.2H13.5M2.5 8H13.5M2.5 11.8H13.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-        </svg>
+        <UiIcon class="root-icon" name="layers" :size="17" />
         <span class="row-label">全部项目</span>
         <span v-if="typeof totalOpenTaskCount === 'number'" class="row-count">{{ totalOpenTaskCount }}</span>
       </button>
-
-      <div class="tree-divider" aria-hidden="true" />
 
       <div
         v-for="r in rows"
@@ -260,9 +285,7 @@ defineExpose({ openProject, openCreateSubproject })
             />
           </svg>
         </button>
-        <span v-else class="leaf-slot" aria-hidden="true">
-          <span class="leaf-dot" />
-        </span>
+
 
         <button
           type="button"
@@ -271,16 +294,8 @@ defineExpose({ openProject, openCreateSubproject })
           :aria-current="scope === r.node.id ? 'page' : undefined"
           @click="select(r.node.id)"
         >
-          <svg
-            v-if="isNameOnly(r.node)"
-            class="node-lock-icon"
-            viewBox="0 0 16 16"
-            fill="none"
-            aria-hidden="true"
-          >
-            <rect x="3.5" y="7" width="9" height="6.5" rx="1.4" stroke="currentColor" stroke-width="1.35" />
-            <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-          </svg>
+          <UiIcon v-if="isNameOnly(r.node)" class="node-lock-icon" name="lock" :size="16" />
+          <UiIcon v-else name="folder" :size="17" />
           <span class="label-text">{{ r.node.name }}</span>
         </button>
 
@@ -301,10 +316,11 @@ defineExpose({ openProject, openCreateSubproject })
           </svg>
         </button>
       </div>
+      <slot />
     </nav>
 
     <div
-      v-if="shown && !compact"
+      v-if="shown && !compact && !integrated"
       class="project-sidebar-resizer"
       :class="{ 'is-resizing': sidebarResize.resizing.value }"
       role="separator"
@@ -329,7 +345,7 @@ defineExpose({ openProject, openCreateSubproject })
       @mode="action"
       @changed="emit('changed')"
       @denied="emit('permission-error')"
-      @close="dialog = undefined"
+      @close="closeDialog"
     />
   </aside>
 </template>
@@ -383,382 +399,142 @@ defineExpose({ openProject, openCreateSubproject })
   align-items: center;
 }
 
-.project-sidebar.is-compact {
+.project-sidebar.integrated {
   width: 100%;
-  border-right: 0;
-  border-bottom: 1px solid var(--line);
+  min-height: 0;
+  flex: 1;
+  border: 0;
+  background: transparent;
 }
-
-.tree-head {
+.tree-head, .tree-tools, .switcher, .root-row, .node, .label {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.desktop-head {
-  min-height: 40px;
-  padding: 6px 8px 6px 12px;
-  border-bottom: 1px solid var(--line-soft);
-}
-
-.project-sidebar.collapsed:not(.is-compact) .desktop-head {
-  width: 100%;
-  padding: 6px 4px;
-  justify-content: center;
-}
-
-.tree-heading {
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  white-space: nowrap;
-}
-
-.tree-tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.tree-icon-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  min-height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--muted);
-}
-
-.tree-icon-btn svg {
-  width: 14px;
-  height: 14px;
-}
-
-.tree-icon-btn:hover {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.compact-head {
-  padding: 8px 12px;
-  flex-wrap: wrap;
-}
-
-.switcher {
-  flex: 1;
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
   gap: 8px;
+}
+.desktop-head {
   justify-content: space-between;
-  min-height: var(--tap-min, 44px);
+  padding: 12px 14px 8px 20px;
+  min-height: 52px;
 }
-
-.switcher-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.switcher-count {
-  margin-left: auto;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: 12px;
-  font-variant-numeric: tabular-nums;
-}
-
-.switcher-caret {
-  color: var(--muted);
+.project-sidebar.collapsed:not(.is-compact) .desktop-head { padding-inline: 4px; justify-content: center; }
+.tree-heading { color: var(--task-quiet, #58645f); font-size: 12px; font-weight: 500; }
+.tree-icon-btn, .branch, .node-create-btn {
+  display: grid;
+  place-items: center;
   flex: none;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  padding: 0;
+  background: transparent;
+  color: #58645f;
 }
-
-.compact-create {
-  min-height: var(--tap-min, 44px);
-}
-
+.tree-icon-btn svg, .node-create-btn svg { width: 17px; height: 17px; }
+.tree-icon-btn:hover, .branch:hover, .node-create-btn:hover { color: var(--accent); background: var(--line); }
 .tree-nav {
   flex: 1;
   min-height: 0;
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: auto;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 2px;
-  padding: 8px 7px 14px;
+  padding: 0 12px 16px;
 }
-
-.project-sidebar.is-compact .tree-nav {
-  max-height: 50dvh;
-  padding: 6px 10px 12px;
-}
-
-.root-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 30px;
-  padding: 4px 8px;
+.root-row, .node {
+  min-width: 0;
+  min-height: 34px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 6px;
+  border-radius: var(--control-radius);
+  font-size: 13px;
   background: transparent;
-  color: var(--ink);
-  font-size: 12.5px;
-  font-weight: 600;
+  color: var(--ink-2);
   text-align: left;
 }
-
-.root-row:hover {
-  background: #f0f2f2;
-}
-
-.root-row.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.root-icon {
-  width: 14px;
-  height: 14px;
-  flex: none;
-  color: var(--muted);
-}
-
-.root-row.active .root-icon {
-  color: var(--accent);
-}
-
-.row-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tree-divider {
-  height: 1px;
-  margin: 5px 6px;
-  background: var(--line-soft);
-}
-
 .node {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-  min-width: 0;
-  min-height: 29px;
-  padding: 1px 6px 1px calc(4px + min(var(--depth), 5) * 14px);
-  border-radius: 6px;
-  color: var(--ink-2);
-  transition: background-color 0.12s ease;
+  gap: 2px;
+  padding-left: calc(10px + min(var(--depth), 3) * 16px);
 }
-
-.node:hover {
-  background: #f0f2f2;
-}
-
-.node.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.branch {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  min-height: 20px;
-  padding: 0;
-  flex: none;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-}
-
-.branch-chevron {
-  width: 12px;
-  height: 12px;
-  display: block;
-  flex: none;
-  transition: transform 0.14s ease;
-}
-
-.branch-chevron.expanded {
-  transform: rotate(90deg);
-}
-
-.branch:hover {
-  background: rgba(11, 107, 95, 0.08);
-  color: var(--accent);
-}
-
-.leaf-slot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  flex: none;
-}
-
-.leaf-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: #c5ccd3;
-}
-
-.node.active .leaf-dot {
-  background: var(--accent);
-}
-
+.node:has(.branch) { padding-left: calc(2px + min(var(--depth), 3) * 16px); }
 .label {
-  display: inline-flex;
-  align-items: center;
   flex: 1;
   min-width: 0;
-  min-height: 26px;
-  padding: 0 2px;
+  min-height: 34px;
+  padding: 0;
   border: 0;
   background: transparent;
   color: inherit;
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.3;
   text-align: left;
 }
-
-.label-text {
-  display: block;
+.label svg, .root-icon { flex: none; color: #58645f; }
+.active .label svg, .active .root-icon { color: currentColor; }
+.label-text, .row-label, .switcher-name {
+  flex: 1;
   min-width: 0;
-  overflow: hidden;
   text-overflow: ellipsis;
+  overflow: hidden;
   white-space: nowrap;
 }
-
-.node.active .label {
-  font-weight: 650;
-}
-
-.node.is-name-only {
-  color: var(--muted);
-}
-
-.node.is-name-only .label {
-  opacity: 0.78;
-}
-
-.node-lock-icon {
-  width: 12px;
-  height: 12px;
-  margin-right: 4px;
-  flex: none;
-  opacity: 0.78;
-}
-
-.node-create-btn {
-  display: inline-grid;
-  place-items: center;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  min-height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--muted);
-  opacity: 0;
-  transition: opacity 0.12s ease, background-color 0.12s ease, color 0.12s ease;
-}
-
-.node-create-btn svg {
-  width: 12px;
-  height: 12px;
-}
-
-.node:hover .node-create-btn,
-.node:focus-within .node-create-btn,
-.node.active .node-create-btn,
-.node-create-btn:focus-visible {
-  opacity: 1;
-}
-
-.node-create-btn:hover {
-  background: rgba(11, 107, 95, 0.1);
+.node:hover, .root-row:hover { background: var(--line-soft); }
+.node.active, .root-row.active {
+  background: #e6f0ee;
   color: var(--accent);
+  font-weight: 650;
+  box-shadow: inset 2px 0 var(--accent);
 }
-
-.project-sidebar.is-compact .node-create-btn {
-  opacity: 1;
-  width: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
-  min-height: var(--tap-min, 44px);
-}
-
-.row-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  flex: none;
-  min-width: 18px;
-  text-align: right;
-  font-size: 11.5px;
-  font-weight: 550;
-  line-height: 1;
-  color: var(--muted);
+.is-name-only { color: #58645f; }
+.branch-chevron { width: 14px; height: 14px; }
+.branch-chevron.expanded, .switcher[aria-expanded="true"] .switcher-caret { transform: rotate(90deg); }
+.node-create-btn { width: 26px; height: 26px; }
+.row-count, .switcher-count {
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
+  color: #58645f;
 }
-
-.node.active .row-count,
-.root-row.active .row-count {
-  color: var(--accent);
-  font-weight: 650;
-}
-
-.project-sidebar.is-compact .root-row,
-.project-sidebar.is-compact .node {
-  min-height: var(--tap-min, 44px);
-}
-
-.project-sidebar.is-compact .label {
-  min-height: var(--tap-min, 44px);
-  font-size: 15px;
-}
-
-.project-sidebar.is-compact .branch {
-  width: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
-  min-height: var(--tap-min, 44px);
-}
-
-.project-sidebar.is-compact .branch-chevron {
-  width: 14px;
-  height: 14px;
-}
-
-.project-sidebar.is-compact .row-count {
-  font-size: 13px;
-  padding-right: 4px;
-}
-
-@media (max-width: 760px) {
-  .project-sidebar-resizer {
-    display: none;
+@media (hover: hover) {
+  .project-sidebar:not(.is-compact) .node:not(:hover, :focus-within) .node-create-btn {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
   }
+  .project-sidebar:not(.is-compact) .node:has(.node-create-btn):is(:hover, :focus-within) .row-count { display: none; }
 }
+.project-sidebar.is-compact {
+  flex: 1;
+  position: static;
+  border: 0;
+  background: transparent;
+}
+.switcher {
+  max-width: 100%;
+  min-height: var(--tap-min);
+  border: 0;
+  border-radius: var(--control-radius);
+  padding: 0;
+  background: transparent;
+  font-size: 16px;
+  font-weight: 650;
+  text-align: left;
+  color: var(--ink);
+}
+.switcher-caret { flex: none; color: var(--muted); }
+.switcher[aria-expanded="true"] .switcher-caret { transform: rotate(180deg); }
+.project-sidebar.is-compact .tree-nav {
+  position: absolute;
+  inset: 100% 0 auto;
+  z-index: 6;
+  max-height: min(64dvh, var(--app-height, 100dvh) - 76px);
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+  box-shadow: var(--refined-shadow-pop);
+}
+.is-compact :is(.root-row, .label, .node-create-btn, .branch) {
+  min-height: var(--tap-min);
+  min-width: var(--tap-min);
+  font-size: 16px;
+}
+.is-compact .compact-create { color: var(--accent); }
 </style>

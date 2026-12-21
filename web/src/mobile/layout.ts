@@ -115,7 +115,11 @@ function readViewport() {
   layoutState.width = width
   layoutState.height = height
   layoutState.coarsePointer = coarsePointer
-  layoutState.level = resolveLayoutLevel(width, height, coarsePointer)
+  layoutState.level = resolveLayoutLevel(
+    width,
+    coarsePointer && isEditableFocused() ? stableLayoutHeight : height,
+    coarsePointer,
+  )
   applyLayoutAttributes()
   updateKeyboardState()
   syncAppHeight()

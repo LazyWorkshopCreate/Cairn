@@ -4,7 +4,7 @@ import { ElDialog } from 'element-plus'
 import { api, ApiError } from '../api'
 import { confirmAction } from '../dialog'
 import { layoutState } from '../mobile/layout'
-import { focusFormControl, formField, FormFieldError, fieldName } from '../shared/formValidation'
+import { focusFormControl, formField, FormFieldError, fieldName, moveTabFocus } from '../shared/formValidation'
 import AttachmentPreviewModal from '../shared/AttachmentPreviewModal.vue'
 import { fromTaskAttachment, type PreviewAttachmentItem } from '../shared/attachmentPreview'
 import TaskAttachmentsSection from './TaskAttachmentsSection.vue'
@@ -49,7 +49,9 @@ const props = defineProps<{
   projects: Choice[]
   source?: SourceDoc | null
   verifiedDetail?: Detail
+  suggestedTransition?: Status
   defaultRequirementId?: string | null
+  defaultRequirementTitle?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -94,7 +96,7 @@ const fields = ref({
 const pointsDeltaInput = ref('')
 const note = ref('')
 const noteFormat = ref<RichTextFormat>('markdown')
-const target = ref<Status | ''>(nextStatuses(original?.status ?? 'todo')[0] ?? '')
+const target = ref<Status | ''>(props.suggestedTransition ?? nextStatuses(original?.status ?? 'todo')[0] ?? '')
 const add = ref<PendingReference[]>(
   props.source
     ? [{ input: { kind: 'document', workspaceId: props.source.workspaceId, nodeId: props.source.nodeId }, label: props.source.name }]
@@ -151,7 +153,11 @@ const latestStatusCategory = computed(
 const latestStatusColor = computed(
   () => latest.value?.statusColor ?? original?.statusColor ?? hydratedDetail.value?.statusColor,
 )
+const needsTransitionDetail = computed(() =>
+  props.mode === 'transition' && original && !('references' in original) && !hydratedDetail.value && !latest.value,
+)
 const transitionOptions = computed<AllowedTransition[]>(() => {
+  if (needsTransitionDetail.value) return []
   const fromDetail = latest.value?.allowedTransitions
     ?? (original && 'allowedTransitions' in original ? original.allowedTransitions : undefined)
     ?? hydratedDetail.value?.allowedTransitions
@@ -174,9 +180,9 @@ const closedForEditing = computed(
 watch(
   transitionOptions,
   options => {
-    if (props.mode !== 'transition') return
+    if (props.mode !== 'transition' || needsTransitionDetail.value) return
     if (!options.some(o => o.to === target.value)) {
-      target.value = options[0]?.to ?? ''
+      target.value = props.suggestedTransition || latest.value ? '' : options[0]?.to ?? ''
     }
   },
   { immediate: true },
@@ -184,6 +190,7 @@ watch(
 type FormTab = 'basic' | 'schedule' | 'description' | 'resources'
 const tab = ref<FormTab>('basic')
 const tabs: Record<FormTab, string> = { basic: '基本信息', schedule: '安排与点数', description: '任务说明', resources: '附件与关联' }
+const tabKeys = Object.keys(tabs) as FormTab[]
 const editorForm = ref<HTMLFormElement>()
 const blankForm = computed(() => props.mode === 'create' || props.mode === 'edit')
 const isActivityForm = computed(() => props.mode === 'progress' || props.mode === 'transition')
@@ -196,8 +203,25 @@ const currentSpentPoints = computed(
 const currentEstimatedPoints = computed(
   () => latest.value?.estimatedPoints ?? hydratedDetail.value?.estimatedPoints ?? original?.estimatedPoints ?? null,
 )
+const settlement = computed(() => {
+  if (props.mode !== 'transition' || !selectedTransition.value) return ''
+  const next = selectedTransition.value.category
+  if (next === 'done' && currentEstimatedPoints.value != null && currentEstimatedPoints.value > currentSpentPoints.value) {
+    return '完成时将补记 ' + formatPoints(currentEstimatedPoints.value - currentSpentPoints.value) + ' 点，累计消耗 ' + formatPoints(currentEstimatedPoints.value) + ' 点。'
+  }
+  if (['done', 'canceled'].includes(latestStatusCategory.value) && ['todo', 'in_progress'].includes(next) && currentSpentPoints.value > 0) {
+    return '重新打开会保留已消耗的 ' + formatPoints(currentSpentPoints.value) + ' 点。需要冲正时，请在追加进展中填写负数点数。'
+  }
+  return ''
+})
 const progressPointPresets: readonly number[] = [0.5, 1, 2, 3, 5]
 const requirementOptions = ref<RequirementSummary[]>([])
+// The selected requirement can be outside the first page of choices.
+const initialRequirementTitle = computed(() => {
+  if (!initial.requirementId || fields.value.requirementId !== initial.requirementId) return ''
+  if (requirementOptions.value.some(req => req.requirementId === initial.requirementId)) return ''
+  return original?.requirementTitle || props.defaultRequirementTitle
+})
 let reqLoadSeq = 0
 watch(
   project,
@@ -215,7 +239,7 @@ watch(
   { immediate: true },
 )
 
-const dialogWidth = computed(() => (blankForm.value ? 'min(94vw, 1344px)' : 'min(94vw, 760px)'))
+const dialogWidth = computed(() => (blankForm.value ? 'min(94vw, 720px)' : 'min(94vw, 620px)'))
 const dialogClass = computed(() => {
   if (compact.value) return 'mobile-fullscreen-dialog'
   return blankForm.value
@@ -223,13 +247,21 @@ const dialogClass = computed(() => {
     : 'app-scroll-dialog task-form-dialog-medium'
 })
 
+const availableProjects = computed(() => (props.source ? projects.value : props.projects))
+const hasNoWritableProjects = computed(() => props.mode === 'create' && !findingTargets.value && availableProjects.value.length === 0)
 const canSubmit = computed(
   () =>
-    (props.source ? projects.value : props.projects).some(p => p.id === project.value)
+    (props.mode === 'create'
+      ? availableProjects.value.length > 0
+      : availableProjects.value.some(p => p.id === project.value))
     && !findingTargets.value
     && !busy.value
     && !uploadingAttachments.value
     && !conflict.value
+    && !needsTransitionDetail.value
+    && (!original || !('canWrite' in original) || original.canWrite)
+    && (!props.verifiedDetail || props.verifiedDetail.canWrite)
+    && (!hydratedDetail.value || hydratedDetail.value.canWrite)
     && (!latest.value || latest.value.canWrite)
     && (uncertain.value || (!closedForEditing.value && (props.mode !== 'transition' || !!target.value))),
 )
@@ -306,13 +338,16 @@ if (props.mode !== 'create' && original && !('references' in original)) {
       if (e instanceof ApiError && [401, 403, 404].includes(e.status)) {
         error.value = taskError(e)
         emit('denied')
+      } else if (props.mode === 'transition') {
+        error.value = '无法读取可用状态，请重试。'
       }
     })
 }
 
-// Changing project during create clears staged attachments bound to previous project.
+// Requirements and staged attachments are bound to their original project.
 watch(project, (nextProject, prevProject) => {
   if (props.mode !== 'create' || !prevProject || nextProject === prevProject) return
+  fields.value.requirementId = ''
   editAttachmentsSection.value?.invalidatePendingUploads()
   eventAttachmentsSection.value?.invalidatePendingUploads()
   const stale = [...stagedAttachments.value, ...stagedEventAttachments.value]
@@ -478,6 +513,7 @@ async function showTaskFieldError(field: string) {
 }
 
 async function submit() {
+  error.value = ''
   if (!uncertain.value) {
     const invalid = Array.from(editorForm.value?.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea') ?? [])
       .find(control => control.willValidate && !control.validity.valid)
@@ -489,7 +525,6 @@ async function submit() {
     }
   }
   if (!canSubmit.value) return
-  error.value = ''
   try {
     savedIntent = uncertain.value && savedIntent ? savedIntent : build()
   } catch (e) {
@@ -611,13 +646,17 @@ function forwardAttachmentPaste(event: ClipboardEvent) {
       @submit.prevent="submit"
       @paste="forwardAttachmentPaste"
     >
-      <div v-if="blankForm" role="tablist" aria-label="任务设置" class="site-dialog-tabs">
+      <div v-if="blankForm" role="tablist" aria-label="任务设置" class="site-dialog-tabs"
+        @keydown="moveTabFocus($event, tabKeys, tab, next => { tab = next })">
         <button v-for="(label, value) in tabs" :key="value" type="button" role="tab"
+          :id="`task-tab-${value}`" :aria-controls="`task-panel-${value}`"
+          :tabindex="tab === value ? 0 : -1"
           :aria-selected="tab === value" :class="{ active: tab === value }" @click="tab = value">{{ label }}</button>
       </div>
+      <p v-if="hasNoWritableProjects" class="form-hint" role="status">当前没有可写入的项目，无法创建任务。</p>
       <fieldset :disabled="busy || uncertain">
         <template v-if="blankForm">
-          <div v-show="tab === 'basic'" class="meta-row-1" data-form-tab="basic">
+          <div v-show="tab === 'basic'" id="task-panel-basic" role="tabpanel" aria-labelledby="task-tab-basic" class="meta-row-1" data-form-tab="basic">
             <label v-if="mode === 'create'" class="field-project">
               <span>所属项目 <em class="req">*</em></span>
               <select v-model="project" data-field="projectId" required>
@@ -638,7 +677,7 @@ function forwardAttachmentPaste(event: ClipboardEvent) {
             </label>
           </div>
 
-          <div v-show="tab === 'schedule'" class="meta-row-2" data-form-tab="schedule">
+          <div v-show="tab === 'schedule'" id="task-panel-schedule" role="tabpanel" aria-labelledby="task-tab-schedule" class="meta-row-2" data-form-tab="schedule">
             <div class="field-assignee">
               <label>安排<select v-model="fields.assigneeId" data-field="assigneeId"><option value="">待安排</option><option :value="meId">已安排给自己</option></select></label>
             </div>
@@ -669,7 +708,8 @@ function forwardAttachmentPaste(event: ClipboardEvent) {
               <input
                 v-model="fields.estimatedPoints" data-field="estimatedPoints"
                 type="number"
-                step="0.5"
+                inputmode="decimal"
+                step="any"
                 min="0"
                 max="10000"
                 placeholder="未预估"
@@ -705,6 +745,7 @@ function forwardAttachmentPaste(event: ClipboardEvent) {
               <span>所属需求（可选）</span>
               <select v-model="fields.requirementId" data-field="requirementId" :disabled="busy || uncertain">
                 <option value="">无（独立任务）</option>
+                <option v-if="initialRequirementTitle" :value="initial.requirementId">{{ initialRequirementTitle }}</option>
                 <option
                   v-for="req in requirementOptions"
                   :key="req.requirementId"
@@ -716,7 +757,7 @@ function forwardAttachmentPaste(event: ClipboardEvent) {
             </label>
           </div>
 
-          <div v-show="tab === 'description'" class="editor-field" data-form-tab="description" data-field="description">
+          <div v-show="tab === 'description'" id="task-panel-description" role="tabpanel" aria-labelledby="task-tab-description" class="editor-field" data-form-tab="description" data-field="description">
             <span class="field-label">任务说明</span>
             <TaskRichEditor
               v-model="fields.description"
@@ -764,11 +805,18 @@ function forwardAttachmentPaste(event: ClipboardEvent) {
 
           <label v-if="mode === 'transition'" class="transition-target">
             <span>目标状态 <em class="req">*</em></span>
-            <select v-model="target" required>
+            <select v-model="target" :disabled="needsTransitionDetail || !transitionOptions.length" required>
               <option value="" disabled>请选择目标状态</option>
               <option v-for="opt in transitionOptions" :key="opt.to" :value="opt.to">{{ opt.name }}</option>
             </select>
           </label>
+
+          <template v-if="mode === 'transition'">
+            <p v-if="needsTransitionDetail && !error" role="status">正在读取可用状态…</p>
+            <p v-else-if="!error && !transitionOptions.length" class="form-hint">当前工作流没有可用的状态变更。</p>
+            <p v-else-if="!error && suggestedTransition && !target" class="form-hint">无法直接移至该状态，请选择可用状态。</p>
+            <p v-if="settlement" class="form-hint" role="status">{{ settlement }}</p>
+          </template>
 
           <div v-if="mode === 'progress'" class="points-row progress-points-row">
             <label class="field-points">
@@ -776,7 +824,8 @@ function forwardAttachmentPaste(event: ClipboardEvent) {
               <input
                 v-model="pointsDeltaInput"
                 type="number"
-                step="0.5"
+                inputmode="decimal"
+                step="any"
                 min="-10000"
                 max="10000"
                 placeholder="例如 2 或 -1"
@@ -897,6 +946,7 @@ function forwardAttachmentPaste(event: ClipboardEvent) {
 
     <template #footer>
       <div class="actions">
+        <button v-if="needsTransitionDetail && error" type="button" class="secondary-button" :disabled="busy" @click="reread">重试读取</button>
         <button v-if="conflict" type="button" class="secondary-button" :disabled="busy" @click="reread">
           读取最新版本以核对
         </button>
@@ -911,6 +961,15 @@ function forwardAttachmentPaste(event: ClipboardEvent) {
 </template>
 
 <style scoped>
+:global(.el-dialog.app-scroll-dialog.task-form-dialog-wide),
+:global(.el-dialog.app-scroll-dialog.task-form-dialog-medium),
+:global(.el-dialog.app-scroll-dialog.task-detail-dialog) {
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0 0 0 auto;
+  border-radius: 0;
+}
+.form-hint { margin: 0; }
 .task-form {
   display: grid;
   gap: 14px;
@@ -927,14 +986,14 @@ fieldset {
 
 .meta-row-1 {
   display: grid;
-  grid-template-columns: minmax(190px, 240px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
 
 .meta-row-2 {
   display: grid;
-  grid-template-columns: minmax(150px, 190px) minmax(140px, 165px) minmax(140px, 165px) minmax(200px, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   align-items: start;
 }
@@ -1034,8 +1093,20 @@ input {
 .status-in_progress .status-dot { background: var(--accent); }
 .status-done { background: #ecfdf3; color: #15803d; }
 .status-done .status-dot { background: #16a34a; }
-.status-canceled { background: #f4f4f5; color: #71717a; }
-.status-canceled .status-dot { background: #a1a1aa; }
+.status-canceled,
+.status-color-gray { background: #f4f4f5; color: #52525b; }
+.status-canceled .status-dot,
+.status-color-gray .status-dot { background: #a1a1aa; }
+.status-color-blue { background: var(--accent-soft); color: var(--accent); }
+.status-color-blue .status-dot { background: var(--accent); }
+.status-color-amber { background: #fef3c7; color: #b45309; }
+.status-color-amber .status-dot { background: #d97706; }
+.status-color-purple { background: #f3e8ff; color: #7e22ce; }
+.status-color-purple .status-dot { background: #9333ea; }
+.status-color-green { background: #ecfdf3; color: #15803d; }
+.status-color-green .status-dot { background: #16a34a; }
+.status-color-red { background: #fef2f2; color: var(--danger); }
+.status-color-red .status-dot { background: var(--danger); }
 
 .transition-target {
   max-width: 280px;
@@ -1136,6 +1207,16 @@ input {
 
 .task-form.is-compact .transition-target {
   max-width: none;
+}
+
+.task-form.is-compact .pt-chip {
+  min-height: var(--tap-min, 44px);
+}
+
+.task-form.is-compact .field-requirement select {
+  min-height: var(--tap-min, 44px);
+  height: auto;
+  font-size: var(--mobile-font-body, 16px);
 }
 
 @media (max-width: 960px) {

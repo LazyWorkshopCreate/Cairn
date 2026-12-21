@@ -44,6 +44,7 @@ public sealed class DownloadsController(IConfiguration configuration, CairnDbCon
         ("desktop-macos-arm64", "macOS · Apple Silicon", "cairn-desktop-macos-arm64.dmg", "application/x-apple-diskimage"),
         ("desktop-macos-x64", "macOS · Intel", "cairn-desktop-macos-x64.dmg", "application/x-apple-diskimage"),
         ("desktop-linux-x64", "Ubuntu / Debian · x64 (.deb)", "cairn-desktop-linux-x64.deb", "application/vnd.debian.binary-package"),
+        ("desktop-linux-arm64", "Ubuntu / Debian · arm64 (.deb)", "cairn-desktop-linux-arm64.deb", "application/vnd.debian.binary-package"),
         ("skill-windows-x64", "cairn · Windows x64", "cairn-skill-windows-x64.zip", "application/zip"),
         ("skill-macos-arm64", "cairn · macOS Apple Silicon", "cairn-skill-macos-arm64.zip", "application/zip"),
         ("skill-macos-x64", "cairn · macOS Intel", "cairn-skill-macos-x64.zip", "application/zip"),

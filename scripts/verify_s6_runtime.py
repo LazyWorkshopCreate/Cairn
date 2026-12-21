@@ -3,7 +3,6 @@
 import argparse
 import contextlib
 import fcntl
-import hashlib
 import http.client
 import json
 import os
@@ -73,15 +72,14 @@ def launch(binary, data, env=None):
                 raise RuntimeError(f"Cairn exited with {process.returncode}\n{log.read_text()[-4000:]}")
             assert not (data / "pgdata/postmaster.pid").exists()
             assert not (data / "pgsock").exists()
-            assert not control_socket(data).exists()
+            assert not (data / "cairn-server.sock").exists()
+            assert not (data / "cairn-server.sock.path").exists()
 
 
 def control_socket(data):
     direct = data / "cairn-server.sock"
-    if len(os.fsencode(direct)) < 100:
-        return direct
-    digest = hashlib.sha256(os.fsencode(data)).hexdigest()[:32]
-    return Path(f"/tmp/cairn-server-{digest}.sock")
+    pointer = data / "cairn-server.sock.path"
+    return Path(pointer.read_text().strip()) if pointer.exists() else direct
 
 
 def settings_version(data):
@@ -105,7 +103,7 @@ def wait_for(condition, process, message, delay=0.05):
 
 def ready(process, data, previous):
     def check():
-        if settings_version(data) in (None, previous) or not control_socket(data).exists():
+        if settings_version(data) in (None, previous) or not control_socket(data).is_socket():
             return None
         candidate = json.loads((data / "server.json").read_text())
         port = candidate["port"]
@@ -163,6 +161,7 @@ def verify(binary, non18, packages, old_libpq):
     with tempfile.TemporaryDirectory(prefix="cairn-s6-runtime-") as scratch:
         root = Path(scratch)
         verify_concurrent(binary, root)
+        verify_postmaster_recovery(binary, root / "orphan")
         verify_external(binary, root, non18)
         source = root / "source"
         restored = root / "restored"
@@ -281,15 +280,54 @@ def verify(binary, non18, packages, old_libpq):
 
 
         long_directory = root / ("long-" * 18) / "data"
-        with server(binary, long_directory) as long_path:
+        runtime = root / "r"
+        runtime.mkdir(mode=0o700)
+        with server(binary, long_directory, environment(long_directory) | {"TMPDIR": str(runtime)}) as long_path:
+            pointer = long_directory / "cairn-server.sock.path"
+            assert stat.S_IMODE(pointer.stat().st_mode) == 0o600
+            ipc = control_socket(long_directory)
+            assert ipc.is_socket() and ipc.parent.parent == runtime
+            assert stat.S_IMODE(ipc.parent.stat().st_mode) == 0o700
             pid = (long_directory / "pgdata/postmaster.pid").read_text().splitlines()
             short_socket = Path(pid[4])
             assert long_path["port"] == DEFAULT_PORT
-            assert short_socket.parent == Path("/tmp") and short_socket.name.startswith("cairn-pg-")
+            assert short_socket.parent == runtime and short_socket.name.startswith("cairn-pg-")
             assert stat.S_IMODE(short_socket.stat().st_mode) == 0o700
             grant(binary, long_directory, DEFAULT_PORT, "cli")
-        assert not short_socket.exists()
+        assert not short_socket.exists() and not ipc.parent.exists()
         print("PASS default listener, short PostgreSQL socket and local control with a long data path")
+
+
+def verify_postmaster_recovery(binary, data):
+    with server(binary, data) as original:
+        pass
+    cluster = data / "pgdata"
+    pidfile = cluster / "postmaster.pid"
+    with subprocess.Popen(["sleep", "60"]) as unrelated:
+        try:
+            pidfile.write_text(f"{unrelated.pid}\n{cluster}\n{int(time.time())}\n5432\n{data / 'pgsock'}\n")
+            rejected = subprocess.run([binary], env=environment(data), capture_output=True, timeout=15)
+            assert rejected.returncode and b"Cannot verify embedded PostgreSQL process identity" in rejected.stderr
+            assert unrelated.poll() is None
+        finally:
+            unrelated.terminate()
+            pidfile.unlink(missing_ok=True)
+    # Simulate a surviving postmaster without killing the test runner's parent processes.
+    socket_dir = data / "pgsock"
+    socket_dir.mkdir(mode=0o700)
+    with subprocess.Popen([PGTOOLS / "postgres", "-D", cluster, "-h", "", "-k", socket_dir],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as orphan:
+        try:
+            wait_for(lambda: pidfile.exists() and "ready" in pidfile.read_text(), orphan,
+                     "Orphan PostgreSQL fixture failed to start")
+            with server(binary, data) as restarted:
+                assert restarted == original
+                assert orphan.wait(timeout=5) == 0
+                assert int(pidfile.read_text().splitlines()[0]) != orphan.pid
+        finally:
+            if orphan.poll() is None:
+                orphan.terminate()
+    print("PASS stale PID rejected without signaling another process and verified postmaster recovered")
 
 
 def verify_concurrent(binary, root):

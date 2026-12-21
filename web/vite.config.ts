@@ -65,12 +65,24 @@ export default defineConfig({
   },
   server: {
     watch: usePolling ? { usePolling: true } : undefined,
+    fs: {
+      allow: [
+        fileURLToPath(new URL('.', import.meta.url)),
+        fileURLToPath(new URL('../landing/assets', import.meta.url)),
+      ],
+    },
     proxy: {
       '/v1': proxyTarget,
       '/share': proxyTarget,
       '/connect': proxyTarget,
       '/.well-known': proxyTarget,
-      '/mcp': proxyTarget
+      '/mcp': proxyTarget,
+      '/_viewer': proxyTarget,
+      '/pair-web': proxyTarget,
+      '/s/': proxyTarget,
+      '/p/': proxyTarget,
+      '/downloads': proxyTarget,
+      '/agent-setup.md': proxyTarget,
     }
   }
 })

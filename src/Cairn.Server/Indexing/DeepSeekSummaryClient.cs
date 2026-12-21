@@ -31,7 +31,11 @@ public sealed class DeepSeekSummaryException(
     public string? FinishReason { get; } = finishReason;
 }
 
-public sealed class DeepSeekSummaryClient(IHttpClientFactory clients, IConfiguration configuration, ModelCallAttemptRecorder recorder)
+public sealed class DeepSeekSummaryClient(
+    IHttpClientFactory clients,
+    IConfiguration configuration,
+    ModelCallAttemptRecorder recorder,
+    DeepSeekRateGate? rateGate = null)
 {
     // Earlier projections could carry metadata from a different version. Workers rebuild them on policy mismatch.
     public const string PolicyVersion = "deepseek-flash-summary-v3";
@@ -93,19 +97,28 @@ public sealed class DeepSeekSummaryClient(IHttpClientFactory clients, IConfigura
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
+        if (rateGate is not null && !rateGate.TryAcquire(out var waitDelay))
+            throw new DeepSeekRateDeferredException(waitDelay);
+
         var inputBytes = (await request.Content.ReadAsByteArrayAsync(cancellationToken)).Length;
         var client = clients.CreateClient("DeepSeek");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(client.Timeout);
         return await recorder.SendAsync(context, "deepseek", RequestedModel, client, request,
-            (response, metadata) => ReadAsync(response, metadata, rawScan, requireExplicitClearance, deadline.Token),
+            (response, metadata) => ReadAsync(response, metadata, rawScan, requireExplicitClearance, rateGate, deadline.Token),
             cancellationToken, deadline.Token, inputBytes);
     }
 
     private static async Task<GeneratedMetadata> ReadAsync(HttpResponseMessage response, ModelCallResponse metadata,
-        RawSecurityScanResult? rawScan, bool requireExplicitClearance, CancellationToken ct)
+        RawSecurityScanResult? rawScan, bool requireExplicitClearance, DeepSeekRateGate? rateGate, CancellationToken ct)
     {
-        if (response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500)
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            var retryAfter = ResolveRetryAfter(response);
+            rateGate?.RecordRateLimited(retryAfter);
+            throw new HttpRequestException("DeepSeek is temporarily unavailable.", null, response.StatusCode);
+        }
+        if ((int)response.StatusCode >= 500)
         {
             throw new HttpRequestException("DeepSeek is temporarily unavailable.", null, response.StatusCode);
         }
@@ -191,8 +204,22 @@ public sealed class DeepSeekSummaryClient(IHttpClientFactory clients, IConfigura
                 finishReason: choice.FinishReason);
         }
         metadata.Succeeded = true;
+        rateGate?.RecordSuccess();
         return new GeneratedMetadata(summary, tags,
             metadata.Model ?? RequestedModel, completion.SystemFingerprint, PolicyVersion, usage, security);
+    }
+
+    private static TimeSpan? ResolveRetryAfter(HttpResponseMessage response)
+    {
+        var header = response.Headers.RetryAfter;
+        if (header is null) return null;
+        if (header.Delta is { } delta && delta > TimeSpan.Zero) return delta;
+        if (header.Date is { } date)
+        {
+            var diff = date - DateTimeOffset.UtcNow;
+            if (diff > TimeSpan.Zero) return diff;
+        }
+        return null;
     }
 
     private static (string? RiskLevel, List<string>? Categories, List<SecurityFinding>? Findings) ParseLlmSecurity(JsonElement root)

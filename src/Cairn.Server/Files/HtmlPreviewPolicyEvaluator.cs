@@ -73,7 +73,7 @@ public sealed class HtmlPreviewPolicyEvaluator(
                 workspaceId, node.Id, revision.Id, false, scanState, riskLevel,
                 categories, findings, HasRelativeAssets: false, ResolvedAssetCount: 0, UnresolvedAssetCount: 0,
                 RecommendedChannel: ChannelSanitizedOnly, ViewerAvailable: viewerAvailable,
-                FallbackReason: false ? "restricted" : "scan_failed",
+                FallbackReason: "scan_failed",
                 RawHtml: null, DocumentPath: documentPath);
         }
 

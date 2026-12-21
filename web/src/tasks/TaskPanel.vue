@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ElDialog } from 'element-plus'
 import { api, ApiError, onSessionExpired } from '../api'
 import BottomSheet from '../mobile/BottomSheet.vue'
 import { layoutState } from '../mobile/layout'
+import { isAbortError } from '../shared/searchHighlight'
+import UiIcon from '../shared/UiIcon.vue'
+import TaskCreateButton from './TaskCreateButton.vue'
 import TaskColumnsPopover from './TaskColumnsPopover.vue'
 import TaskDetailDialog from './TaskDetailDialog.vue'
 import TaskFormDialog from './TaskFormDialog.vue'
@@ -23,6 +27,8 @@ import {
   search,
   setCachedTaskListPreferences,
   statusNames,
+  statusLabel,
+  type TaskStatusCount,
   taskError,
   taskPath,
   windowFor,
@@ -41,6 +47,7 @@ import {
 
 const props = defineProps<{
   scope: string
+  statusCounts?: TaskStatusCount[]
   meId: string
   writableProjects: Choice[]
   detail?: TaskKey | null
@@ -61,7 +68,8 @@ const emit = defineEmits<{
   'tasks-changed': []
 }>()
 
-const views = { list: '列表', status: '按状态分桶', gantt: '甘特图' } as const
+const views = { list: '列表', status: '看板', gantt: '甘特图' } as const
+const viewIcons = { list: 'list', status: 'board', gantt: 'gantt' } as const
 type ViewKind = keyof typeof views
 
 const compact = computed(() => layoutState.level === 'compact')
@@ -70,7 +78,7 @@ const viewMenuOpen = ref(false)
 const viewMenuRoot = ref<HTMLElement>()
 
 const mineOnly = ref(false)
-const status = ref('open')
+const status = defineModel<string>('status', { default: 'all' })
 const assignee = ref('')
 const descendants = ref(true)
 const overdue = ref(false)
@@ -82,13 +90,6 @@ const q = ref('')
 
 // Tag multi-select filter (1..5 AND)
 const selectedTags = ref<string[]>([])
-const tagPopoverOpen = ref(false)
-const tagPopoverRoot = ref<HTMLElement>()
-const tagQuery = ref('')
-const tagSuggestions = ref<TagSuggestion[]>([])
-const tagLoading = ref(false)
-const tagHint = ref('')
-let tagReqSeq = 0
 
 // List pagination & user-persisted columns (isolated by meId)
 const initialPreferences = (props.meId ? getCachedTaskListPreferences(props.meId) : undefined) ?? defaultTaskListPreferences()
@@ -109,7 +110,7 @@ const loading = ref(false)
 const paging = ref(false)
 const error = ref('')
 const notice = ref('')
-const form = ref<{ mode: Mode; row?: Row | Detail; source?: SourceDoc } | null>(null)
+const form = ref<{ mode: Mode; row?: Row | Detail; source?: SourceDoc; target?: Status } | null>(null)
 const revision = ref(0)
 
 const writableIds = computed(() => props.writableProjects.map(p => p.id))
@@ -167,24 +168,27 @@ const listTotalPages = computed(() =>
   page.value?.totalPages ?? Math.max(1, Math.ceil(listTotalCount.value / pageSize.value)),
 )
 
-const tagButtonLabel = computed(() => {
-  if (!selectedTags.value.length) return '标签：全部'
-  if (selectedTags.value.length === 1) return `标签：#${selectedTags.value[0]}`
-  return `标签：${selectedTags.value.length} 项`
+const statusOptions = computed<Record<string, string>>(() =>
+  props.statusCounts?.length
+    ? Object.fromEntries(props.statusCounts.map(item => [item.status, statusLabel(item.status, item.statusName)]))
+    : statusNames,
+)
+const activeFilters = computed(() => {
+  const labels: string[] = []
+  if (status.value !== 'all') labels.push(status.value === 'open' ? '未结事项' : statusOptions.value[status.value] || status.value)
+  if (props.scope !== 'all' && !descendants.value) labels.push('仅本项目')
+  if (requirementFilter.value) {
+    const requirement = requirementChoices.value.find(req => req.requirementId === requirementFilter.value)
+    labels.push(requirementFilter.value === '__ungrouped__' ? '独立任务' : requirement?.title ?? '指定需求')
+  }
+  if (assignee.value) labels.push('已安排给自己')
+  if (selectedTags.value.length) labels.push(selectedTags.value.map(tag => '#' + tag).join('、'))
+  if (mineOnly.value) labels.push('我负责的')
+  if (overdue.value) labels.push('仅逾期')
+  if (needsReassignment.value) labels.push('需改派')
+  return labels
 })
-
-const activeFilterCount = computed(() => {
-  let count = 0
-  if (status.value !== 'all') count++
-  if (props.scope !== 'all' && descendants.value) count++
-  if (requirementFilter.value) count++
-  if (assignee.value) count++
-  if (selectedTags.value.length > 0) count++
-  if (mineOnly.value) count++
-  if (overdue.value) count++
-  if (needsReassignment.value) count++
-  return count
-})
+const activeFilterCount = computed(() => activeFilters.value.length)
 
 interface FilterDraft {
   status: string
@@ -212,6 +216,7 @@ function snapshotFilters(): FilterDraft {
 
 const filterSheetOpen = ref(false)
 const columnsSheetOpen = ref(false)
+const viewTrigger = ref<HTMLButtonElement>()
 const filterDraft = ref<FilterDraft>(snapshotFilters())
 const draftTagQuery = ref('')
 const draftTagSuggestions = ref<TagSuggestion[]>([])
@@ -244,7 +249,6 @@ function openFilterSheet() {
   draftTagHint.value = ''
   filterSheetOpen.value = true
   void ensureRequirementChoices()
-  void fetchDraftTagSuggestions()
 }
 
 function closeFilterSheet() {
@@ -253,7 +257,7 @@ function closeFilterSheet() {
 
 function resetFilterDraft() {
   filterDraft.value = {
-    status: 'open',
+    status: 'all',
     requirementFilter: '',
     assignee: '',
     selectedTags: [],
@@ -278,6 +282,21 @@ function applyFilterDraft() {
   needsReassignment.value = d.needsReassignment
   filterSheetOpen.value = false
 }
+
+function clearFilters(nextStatus = 'all') {
+  resetFilterDraft()
+  filterDraft.value.status = nextStatus
+  applyFilterDraft()
+  keyword.value = ''
+  q.value = ''
+}
+
+function showStatus(nextStatus: string) {
+  clearFilters(nextStatus)
+  selectView('list')
+}
+
+defineExpose({ showStatus, reload })
 
 function isDraftTagSelected(tag: string) {
   const key = normalizeTagKey(tag)
@@ -322,20 +341,32 @@ function openColumnsSheet() {
   columnsSheetOpen.value = true
 }
 
+function closeColumnsSheet() {
+  columnsSheetOpen.value = false
+  if (compact.value) void nextTick(() => viewTrigger.value?.focus())
+}
+
 watch(
-  [draftTagQuery, () => filterDraft.value.descendants],
-  (_, __, onCleanup) => {
-    if (!filterSheetOpen.value) return
-    const id = setTimeout(() => {
+  [filterSheetOpen, draftTagQuery, () => filterDraft.value.descendants],
+  ([open], [wasOpen], onCleanup) => {
+    draftTagReqSeq++
+    if (!open) {
+      draftTagSuggestions.value = []
+      draftTagLoading.value = false
+      return
+    }
+    if (!wasOpen) {
       void fetchDraftTagSuggestions()
-    }, 180)
+      return
+    }
+    const id = setTimeout(() => void fetchDraftTagSuggestions(), 180)
     onCleanup(() => clearTimeout(id))
   },
 )
 
 watch(compact, next => {
+  viewMenuOpen.value = false
   if (!next) {
-    filterSheetOpen.value = false
     columnsSheetOpen.value = false
   }
 })
@@ -345,6 +376,8 @@ watch(view, next => {
 })
 
 let seq = 0
+let reloadController: AbortController | null = null
+let moreController: AbortController | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
 let mounted = false
 let loadedQuery = ''
@@ -354,7 +387,7 @@ let paged = false
 watch(keyword, (value, _, onCleanup) => {
   const id = setTimeout(() => {
     q.value = value.trim()
-  }, 220)
+  }, 200)
   onCleanup(() => clearTimeout(id))
 })
 
@@ -392,6 +425,10 @@ function isDenied(e: unknown) {
 }
 
 async function reload(silent = false) {
+  reloadController?.abort()
+  reloadController = null
+  moreController?.abort()
+  moreController = null
   const request = ++seq
   if (props.overlayOnly) {
     loadedQuery = ''
@@ -399,6 +436,8 @@ async function reload(silent = false) {
     paging.value = false
     return
   }
+  const controller = new AbortController()
+  reloadController = controller
   const requestedQuery = query.value
   if (!silent) {
     page.value = null
@@ -409,8 +448,8 @@ async function reload(silent = false) {
   paging.value = false
   clearTimeout(timer)
   try {
-    const first = await api<Result>(requestedQuery)
-    if (request !== seq) return
+    const first = await api<Result>(requestedQuery, { signal: controller.signal })
+    if (request !== seq || controller.signal.aborted) return
     page.value = first
     if (view.value === 'list' && typeof first.page === 'number' && first.page >= 1) {
       currentPage.value = first.page
@@ -419,7 +458,7 @@ async function reload(silent = false) {
     refreshedAt = Date.now()
     schedule(first.nextBusinessDayAt)
   } catch (e) {
-    if (request === seq) {
+    if (request === seq && !controller.signal.aborted && !isAbortError(e)) {
       error.value = taskError(e)
       if (isDenied(e)) {
         page.value = null
@@ -427,7 +466,10 @@ async function reload(silent = false) {
       }
     }
   } finally {
-    if (request === seq) loading.value = false
+    if (request === seq) {
+      loading.value = false
+      if (reloadController === controller) reloadController = null
+    }
   }
 }
 
@@ -556,82 +598,21 @@ function onPageSizeChange(nextSize: TaskPageSize) {
   void reload()
 }
 
-// Tag filter interactions
-async function fetchTagSuggestions() {
-  const req = ++tagReqSeq
-  tagLoading.value = true
-  try {
-    const items = await readTaskTags(props.scope, {
-      q: tagQuery.value.trim() || undefined,
-      includeDescendants: props.scope === 'all' || descendants.value,
-      limit: 30,
-    })
-    if (req !== tagReqSeq) return
-    tagSuggestions.value = items
-  } catch {
-    if (req === tagReqSeq) tagSuggestions.value = []
-  } finally {
-    if (req === tagReqSeq) tagLoading.value = false
-  }
-}
-
-function toggleTagPopover() {
-  tagPopoverOpen.value = !tagPopoverOpen.value
-  tagHint.value = ''
-  if (tagPopoverOpen.value) {
-    void fetchTagSuggestions()
-  }
-}
-
-watch(tagQuery, (_, __, onCleanup) => {
-  if (!tagPopoverOpen.value) return
-  const id = setTimeout(() => {
-    void fetchTagSuggestions()
-  }, 180)
-  onCleanup(() => clearTimeout(id))
-})
-
-function isTagSelected(tag: string) {
-  const key = normalizeTagKey(tag)
-  return selectedTags.value.some(item => normalizeTagKey(item) === key)
-}
-
-function toggleTag(raw: string) {
-  tagHint.value = ''
-  const clean = normalizeTagInput(raw)
-  const key = normalizeTagKey(clean)
-  if (!clean || !key) return
-  const existingIdx = selectedTags.value.findIndex(item => normalizeTagKey(item) === key)
-  if (existingIdx >= 0) {
-    selectedTags.value = selectedTags.value.filter((_, idx) => idx !== existingIdx)
-    return
-  }
-  if (selectedTags.value.length >= 5) {
-    tagHint.value = '最多同时筛选 5 个标签。'
-    return
-  }
-  if (Array.from(clean).length > 32 || /[\r\n,]/.test(clean)) {
-    tagHint.value = '标签长度须为 1–32 个字符，且不能包含逗号或换行。'
-    return
-  }
-  selectedTags.value = [...selectedTags.value, clean]
-}
-
-function submitCustomTag() {
-  const clean = normalizeTagInput(tagQuery.value)
-  if (!clean) return
-  toggleTag(clean)
-  if (!tagHint.value) tagQuery.value = ''
-}
-
-function clearTags() {
-  selectedTags.value = []
-  tagHint.value = ''
-}
-
 function selectView(nextView: ViewKind) {
   view.value = nextView
   viewMenuOpen.value = false
+  viewMenuRoot.value?.querySelector('button')?.focus()
+}
+
+function moveInMenu(event: KeyboardEvent) {
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  const items = Array.from(viewMenuRoot.value?.querySelectorAll<HTMLButtonElement>('.view-menu-item') ?? [])
+  const index = items.findIndex(item => item === document.activeElement)
+  if (event.key === 'Home') items[0]?.focus()
+  else if (event.key === 'End') items.at(-1)?.focus()
+  else if (event.key === 'ArrowUp') items[index > 0 ? index - 1 : items.length - 1]?.focus()
+  else items[(index + 1) % items.length]?.focus()
 }
 
 function onDocumentClick(event: MouseEvent) {
@@ -640,20 +621,13 @@ function onDocumentClick(event: MouseEvent) {
   if (viewMenuOpen.value && viewMenuRoot.value && !viewMenuRoot.value.contains(target)) {
     viewMenuOpen.value = false
   }
-  if (tagPopoverOpen.value && tagPopoverRoot.value && !tagPopoverRoot.value.contains(target)) {
-    tagPopoverOpen.value = false
-  }
 }
 
 function onDocumentKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape') {
-    if (viewMenuOpen.value) {
-      viewMenuOpen.value = false
-      event.stopPropagation()
-    } else if (tagPopoverOpen.value) {
-      tagPopoverOpen.value = false
-      event.stopPropagation()
-    }
+  if (event.key === 'Escape' && viewMenuOpen.value) {
+    viewMenuOpen.value = false
+    event.stopPropagation()
+    viewMenuRoot.value?.querySelector('button')?.focus()
   }
 }
 
@@ -700,9 +674,10 @@ watch(
     assignee.value = ''
     requirementFilter.value = ''
     requirementChoices.value = []
+    reqChoicesSeq++
     reqChoicesLoadedFor = ''
     selectedTags.value = []
-    tagSuggestions.value = []
+    draftTagReqSeq++
     draftTagSuggestions.value = []
     notice.value = ''
   },
@@ -723,6 +698,10 @@ watch(
   () => props.permissionRevision,
   () => {
     revision.value++
+    filterSheetOpen.value = false
+    requirementChoices.value = []
+    reqChoicesLoadedFor = ''
+    reqChoicesSeq++
     page.value = null
     seq++
     void reload()
@@ -732,7 +711,19 @@ watch(
 watch(
   () => props.overlayOnly,
   hidden => {
-    if (hidden) return
+    if (hidden) {
+      filterSheetOpen.value = false
+      viewMenuOpen.value = false
+      columnsSheetOpen.value = false
+      reloadController?.abort()
+      reloadController = null
+      moreController?.abort()
+      moreController = null
+      seq++
+      loading.value = false
+      paging.value = false
+      return
+    }
     if (!page.value || loadedQuery !== query.value) void reload()
     else regain()
   },
@@ -760,8 +751,8 @@ function open(row: TaskKey) {
   emit('open-task', row.projectId, row.taskId)
 }
 
-function operate(mode: Mode, row: Row | Detail) {
-  form.value = { mode, row }
+function operate(mode: Mode, row: Row | Detail, target?: Status) {
+  form.value = { mode, row, target }
 }
 
 function closeForm() {
@@ -807,13 +798,17 @@ async function more(bucket?: Status) {
   const cursor = bucket ? previous?.nextCursor : current.nextCursor
   if (!cursor) return
   const request = seq
+  moreController?.abort()
+  const controller = new AbortController()
+  moreController = controller
   error.value = ''
   paging.value = true
   try {
     const result = await api<Result>(
       query.value + '&' + new URLSearchParams({ cursor, ...(bucket ? { bucketStatus: bucket } : {}) }),
+      { signal: controller.signal },
     )
-    if (request !== seq) return
+    if (request !== seq || controller.signal.aborted) return
     if (bucket && previous) {
       const updated = result.buckets?.find(b => b.status === bucket)
       if (updated) {
@@ -838,7 +833,7 @@ async function more(bucket?: Status) {
     current.canCreateTask = result.canCreateTask
     schedule(result.nextBusinessDayAt)
   } catch (e) {
-    if (request !== seq) return
+    if (request !== seq || controller.signal.aborted || isAbortError(e)) return
     if (isDenied(e)) {
       page.value = null
       permissionError()
@@ -850,7 +845,10 @@ async function more(bucket?: Status) {
       error.value = taskError(e)
     }
   } finally {
-    if (request === seq) paging.value = false
+    if (request === seq) {
+      paging.value = false
+      if (moreController === controller) moreController = null
+    }
   }
 }
 
@@ -878,6 +876,10 @@ onUnmounted(() => {
   mounted = false
   seq++
   prefsSeq++
+  reloadController?.abort()
+  reloadController = null
+  moreController?.abort()
+  moreController = null
   clearTimeout(timer)
   clearTimeout(prefsSaveTimer)
   unsubscribeSession?.()
@@ -891,286 +893,56 @@ onUnmounted(() => {
 <template>
   <section class="task-panel" :class="{ 'is-compact': compact }" aria-label="任务追踪">
     <template v-if="!overlayOnly">
-      <div v-if="compact" class="task-toolbar is-compact-bar" role="toolbar" aria-label="任务筛选与视图工具栏">
-        <div class="compact-primary-row">
-          <button
-            v-if="createAllowed"
-            type="button"
-            class="primary-button create-btn"
-            @click="form = { mode: 'create' }"
-          >
-            新建任务
+      <div class="task-toolbar" :class="{ 'is-compact-bar': compact }" role="toolbar" aria-label="任务筛选与视图工具栏">
+        <TaskCreateButton v-if="createAllowed" label="新建任务" @click="form = { mode: 'create' }" />
+        <div v-if="compact" ref="viewMenuRoot" class="view-switcher"
+          @keydown="viewMenuOpen && moveInMenu($event)"
+          @focusout="!viewMenuRoot?.contains($event.relatedTarget as Node) && (viewMenuOpen = false)">
+          <button ref="viewTrigger" type="button" class="view-trigger" :aria-expanded="viewMenuOpen" aria-haspopup="menu"
+            @click="viewMenuOpen = !viewMenuOpen">
+            <UiIcon :name="viewIcons[view]" :size="16" />
+            {{ views[view] }}
+            <UiIcon name="down" :size="13" />
           </button>
-
-          <button
-            type="button"
-            class="filter-pill-btn filter-sheet-trigger"
-            :class="{ active: activeFilterCount > 0 || filterSheetOpen }"
-            :aria-expanded="filterSheetOpen"
-            aria-haspopup="dialog"
-            @click="openFilterSheet"
-          >
+          <div v-if="viewMenuOpen" class="view-menu" role="menu" aria-label="任务视图">
+            <button v-for="(name, key) in views" :key="key" type="button" role="menuitemradio"
+              class="view-menu-item" :aria-checked="view === key" @click="selectView(key)">
+              <UiIcon :name="viewIcons[key]" :size="17" />
+              {{ name }}
+              <UiIcon v-if="view === key" class="view-check" name="check" :size="16" />
+            </button>
+            <button v-if="view === 'list'" type="button" role="menuitem"
+              class="view-menu-item view-menu-columns-item" @click="openColumnsSheet">
+              <UiIcon name="settings" :size="17" /> 列设置
+            </button>
+          </div>
+        </div>
+        <div v-else class="view-segment" role="group" aria-label="任务布局">
+          <button v-for="(name, key) in views" :key="key" type="button"
+            :aria-pressed="view === key" @click="selectView(key)">
+            <UiIcon :name="viewIcons[key]" :size="16" /> {{ name }}
+          </button>
+        </div>
+        <div class="task-controls">
+          <div class="toolbar-search">
+            <UiIcon name="search" :size="16" />
+            <input v-model="keyword" type="search" aria-label="标题关键词" placeholder="搜索任务" />
+          </div>
+          <button type="button" class="filter-sheet-trigger"
+            :class="{ active: activeFilterCount || filterSheetOpen }"
+            :aria-expanded="filterSheetOpen" aria-haspopup="dialog" @click="openFilterSheet">
+            <UiIcon name="filter" :size="16" />
             <span>{{ activeFilterCount > 0 ? `筛选 · ${activeFilterCount}` : '筛选' }}</span>
           </button>
-
-          <div ref="viewMenuRoot" class="view-switcher">
-            <button
-              type="button"
-              class="filter-pill-btn view-trigger"
-              :class="{ active: viewMenuOpen }"
-              :aria-expanded="viewMenuOpen"
-              aria-haspopup="menu"
-              @click="viewMenuOpen = !viewMenuOpen"
-            >
-              <span>视图 · {{ views[view] }}</span>
-              <span class="caret" aria-hidden="true">▾</span>
-            </button>
-
-            <div v-if="viewMenuOpen" class="view-menu" role="menu" aria-label="任务视图">
-              <button
-                v-for="(name, key) in views"
-                :key="key"
-                type="button"
-                role="menuitemradio"
-                class="view-menu-item"
-                :class="{ active: view === key }"
-                :aria-checked="view === key"
-                @click="selectView(key)"
-              >
-                <span>{{ name }}</span>
-                <span v-if="view === key" class="view-check" aria-hidden="true">✓</span>
-              </button>
-              <template v-if="view === 'list'">
-                <div class="view-menu-divider" role="separator" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  class="view-menu-item view-menu-columns-item"
-                  @click="openColumnsSheet"
-                >
-                  <span>列设置</span>
-                </button>
-              </template>
-            </div>
-          </div>
-        </div>
-
-        <div class="compact-search-row">
-          <div class="toolbar-search">
-            <svg class="search-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="7.2" cy="7.2" r="4.8" stroke="currentColor" stroke-width="1.4" />
-              <path d="M10.9 10.9L13.8 13.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-            </svg>
-            <input
-              v-model="keyword"
-              type="search"
-              aria-label="标题关键词"
-              placeholder="搜索任务标题…"
-            />
-          </div>
+          <TaskColumnsPopover v-if="view === 'list' && !compact"
+            :columns="columns" :saving="prefsSaving" @change="onColumnsChange" @reset="onColumnsReset" />
         </div>
       </div>
-
-      <div v-else class="task-toolbar" role="toolbar" aria-label="任务筛选与视图工具栏">
-        <div class="toolbar-left">
-          <button
-            v-if="createAllowed"
-            type="button"
-            class="primary-button create-btn"
-            @click="form = { mode: 'create' }"
-          >
-            新建任务
-          </button>
-
-          <select
-            v-model="status"
-            class="filter-select"
-            :class="{ active: status !== 'all' }"
-            aria-label="状态"
-          >
-            <option value="open">状态：未结事项</option>
-            <option value="all">状态：全部状态</option>
-            <option v-for="(s, k) in statusNames" :key="k" :value="k">状态：{{ s }}</option>
-          </select>
-
-          <select
-            v-if="scope !== 'all' || requirementChoices.length"
-            v-model="requirementFilter"
-            class="filter-select"
-            :class="{ active: requirementFilter !== '' }"
-            aria-label="按需求筛选"
-            @focus="ensureRequirementChoices"
-            @mousedown="ensureRequirementChoices"
-          >
-            <option value="">需求：全部</option>
-            <option value="__ungrouped__">需求：未归属</option>
-            <option v-for="req in requirementChoices" :key="req.requirementId" :value="req.requirementId">
-              需求：{{ req.title }}
-            </option>
-          </select>
-
-          <select v-model="assignee" aria-label="按安排筛选" class="filter-select"><option value="">全部安排</option><option :value="meId">已安排给自己</option></select>
-
-          <div ref="tagPopoverRoot" class="tag-filter-wrap">
-            <button
-              type="button"
-              class="filter-pill-btn"
-              :class="{ active: selectedTags.length > 0 || tagPopoverOpen }"
-              :aria-expanded="tagPopoverOpen"
-              aria-haspopup="dialog"
-              @click="toggleTagPopover"
-            >
-              <span>{{ tagButtonLabel }}</span>
-              <span class="caret" aria-hidden="true">▾</span>
-            </button>
-
-            <div
-              v-if="tagPopoverOpen"
-              class="tag-popover"
-              role="dialog"
-              aria-label="按标签筛选"
-            >
-              <div class="tag-popover-search">
-                <input
-                  v-model="tagQuery"
-                  type="search"
-                  aria-label="搜索或输入标签"
-                  placeholder="搜索或输入标签回车…"
-                  @keydown.enter.prevent="submitCustomTag"
-                />
-                <button
-                  v-if="selectedTags.length"
-                  type="button"
-                  class="tag-clear-btn"
-                  @click="clearTags"
-                >
-                  清除
-                </button>
-              </div>
-
-              <div v-if="selectedTags.length" class="tag-selected-list">
-                <button
-                  v-for="tag in selectedTags"
-                  :key="tag"
-                  type="button"
-                  class="tag-selected-chip"
-                  @click="toggleTag(tag)"
-                >
-                  <span># {{ tag }}</span>
-                  <span aria-hidden="true">×</span>
-                </button>
-              </div>
-
-              <p v-if="tagHint" class="tag-hint" role="alert">{{ tagHint }}</p>
-
-              <p v-if="tagLoading" class="tag-empty">正在读取标签…</p>
-              <ul v-else-if="tagSuggestions.length" class="tag-option-list">
-                <li v-for="item in tagSuggestions" :key="item.tag">
-                  <button
-                    type="button"
-                    class="tag-option-btn"
-                    :class="{ selected: isTagSelected(item.tag) }"
-                    :aria-pressed="isTagSelected(item.tag)"
-                    @click="toggleTag(item.tag)"
-                  >
-                    <span class="tag-option-name"># {{ item.tag }}</span>
-                    <span class="tag-option-count">{{ item.count }}</span>
-                  </button>
-                </li>
-              </ul>
-              <p v-else class="tag-empty">暂无匹配标签</p>
-            </div>
-          </div>
-
-          <div class="quick-toggles" role="group" aria-label="快捷筛选">
-            <button
-              v-if="scope !== 'all'"
-              type="button"
-              class="toggle-pill"
-              :aria-pressed="descendants"
-              @click="descendants = !descendants"
-            >
-              含子项目
-            </button>
-            <button
-              type="button"
-              class="toggle-pill"
-              :aria-pressed="mineOnly"
-              @click="mineOnly = !mineOnly"
-            >
-              我负责的
-            </button>
-            <button
-              type="button"
-              class="toggle-pill"
-              :aria-pressed="overdue"
-              @click="overdue = !overdue"
-            >
-              仅逾期
-            </button>
-            <button
-              type="button"
-              class="toggle-pill"
-              :aria-pressed="needsReassignment"
-              @click="needsReassignment = !needsReassignment"
-            >
-              需改派
-            </button>
-          </div>
-        </div>
-
-        <div class="toolbar-right">
-          <div class="toolbar-search">
-            <svg class="search-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="7.2" cy="7.2" r="4.8" stroke="currentColor" stroke-width="1.4" />
-              <path d="M10.9 10.9L13.8 13.8" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-            </svg>
-            <input
-              v-model="keyword"
-              type="search"
-              aria-label="标题关键词"
-              placeholder="搜索任务标题…"
-            />
-          </div>
-
-          <div ref="viewMenuRoot" class="view-switcher">
-            <button
-              type="button"
-              class="filter-pill-btn view-trigger"
-              :class="{ active: viewMenuOpen }"
-              :aria-expanded="viewMenuOpen"
-              aria-haspopup="menu"
-              @click="viewMenuOpen = !viewMenuOpen"
-            >
-              <span>视图：{{ views[view] }}</span>
-              <span class="caret" aria-hidden="true">▾</span>
-            </button>
-
-            <div v-if="viewMenuOpen" class="view-menu" role="menu" aria-label="任务视图">
-              <button
-                v-for="(name, key) in views"
-                :key="key"
-                type="button"
-                role="menuitemradio"
-                class="view-menu-item"
-                :class="{ active: view === key }"
-                :aria-checked="view === key"
-                @click="selectView(key)"
-              >
-                <span>{{ name }}</span>
-                <span v-if="view === key" class="view-check" aria-hidden="true">✓</span>
-              </button>
-            </div>
-          </div>
-
-          <TaskColumnsPopover
-            v-if="view === 'list'"
-            :columns="columns"
-            :saving="prefsSaving"
-            @change="onColumnsChange"
-            @reset="onColumnsReset"
-          />
-        </div>
+      <div v-if="activeFilterCount" class="active-filters">
+        <span v-for="(label, index) in activeFilters" :key="index">{{ label }}</span>
+        <button type="button" class="text-button" @click="clearFilters()">
+          <UiIcon name="close" :size="15" /> 清除筛选
+        </button>
       </div>
 
       <p v-if="notice" class="panel-notice" role="status">{{ notice }}</p>
@@ -1184,16 +956,19 @@ onUnmounted(() => {
         <TaskStatusBoard
           v-if="view === 'status'"
           :buckets="page.buckets || []"
+          :scope="scope" :me-id="meId"
           :writable-project-ids="writableIds"
           :busy="paging"
+          :mixed-workflows="page.bucketMode === 'category'"
           @open="open"
-          @transition="r => operate('transition', r)"
+          @transition="(row, target) => operate('transition', row, target)"
           @more="more"
         />
         <TaskGanttView
           v-else-if="view === 'gantt' && page.from && page.to"
           :rows="page.items || []"
           :groups="page.groups || []"
+          :scope="scope" :me-id="meId"
           :group-by="ganttGroupBy"
           :from="page.from"
           :to="page.to"
@@ -1209,11 +984,21 @@ onUnmounted(() => {
           <TaskListView
             v-if="page.items?.length"
             :rows="page.items"
+            :scope="scope" :me-id="meId"
+            :writable-project-ids="writableIds"
+            @transition="row => operate('transition', row)"
             :columns="columns"
             @open="open"
             @open-requirement="(p, r) => emit('open-requirement', p, r)"
           />
-          <p v-else class="empty">当前筛选范围内没有任务。</p>
+          <div v-else class="empty">
+            <UiIcon name="tasks" :size="30" />
+            <template v-if="activeFilterCount || q">
+              <p>未找到符合条件的任务</p>
+              <button v-if="!activeFilterCount" type="button" class="secondary-button" @click="clearFilters()">清除筛选</button>
+            </template>
+            <p v-else>{{ scope === 'all' ? '还没有任务' : '这个项目还没有任务' }}</p>
+          </div>
           <TaskPaginationBar
             v-if="listTotalCount > 0"
             :total-count="listTotalCount"
@@ -1237,14 +1022,13 @@ onUnmounted(() => {
         </button>
       </template>
 
-      <BottomSheet
-        :open="filterSheetOpen"
+      <component :is="compact ? BottomSheet : ElDialog" v-if="filterSheetOpen"
         title="筛选任务"
-        snap="half"
-        expandable
-        @close="closeFilterSheet"
-      >
-        <div class="filter-sheet-form">
+        v-bind="compact
+          ? { open: true, snap: 'half', expandable: true }
+          : { modelValue: true, alignCenter: true, appendToBody: true, width: 'min(92vw, 460px)', class: 'app-scroll-dialog' }"
+        @close="closeFilterSheet">
+        <div class="filter-sheet-form" :class="{ 'is-compact': compact }">
           <label class="filter-sheet-field">
             <span class="filter-sheet-label">状态</span>
             <select
@@ -1255,7 +1039,7 @@ onUnmounted(() => {
             >
               <option value="open">未结事项</option>
               <option value="all">全部状态</option>
-              <option v-for="(s, k) in statusNames" :key="k" :value="k">{{ s }}</option>
+              <option v-for="(s, k) in statusOptions" :key="k" :value="k">{{ s }}</option>
             </select>
           </label>
 
@@ -1374,6 +1158,7 @@ onUnmounted(() => {
         </div>
 
         <template #footer>
+          <button v-if="!compact" type="button" class="secondary-button sheet-footer-btn" @click="closeFilterSheet">取消</button>
           <button type="button" class="secondary-button sheet-footer-btn" @click="resetFilterDraft">
             重置
           </button>
@@ -1381,13 +1166,13 @@ onUnmounted(() => {
             应用筛选
           </button>
         </template>
-      </BottomSheet>
+      </component>
 
       <BottomSheet
         :open="columnsSheetOpen"
         title="自定义显示列"
         snap="auto"
-        @close="columnsSheetOpen = false"
+        @close="closeColumnsSheet"
       >
         <TaskColumnsPopover
           inline
@@ -1417,6 +1202,7 @@ onUnmounted(() => {
       v-if="form"
       :mode="form.mode"
       :task="form.row"
+      :suggested-transition="form.target"
       :verified-detail="formVerification"
       :scope="scope"
       :source="form.source"
@@ -1430,303 +1216,81 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.task-panel {
-  min-width: 0;
-  display: grid;
-  align-content: start;
-  gap: 12px;
-}
-
-.task-toolbar {
+.task-panel { min-width: 0; container-type: inline-size; }
+.task-toolbar, .task-controls, .view-segment, .toolbar-search, .active-filters,
+.view-trigger, .filter-sheet-trigger, .view-segment button, .view-menu-item, .active-filters button {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.toolbar-left,
-.toolbar-right,
-.quick-toggles {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.toolbar-right {
-  margin-left: auto;
-}
-
-.create-btn {
-  min-height: var(--ctrl-h, 30px);
-  height: var(--ctrl-h, 30px);
-  padding: 0 11px;
-  font-size: var(--ctrl-font, 12.5px);
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.filter-select {
-  min-height: var(--ctrl-h, 30px);
-  height: var(--ctrl-h, 30px);
-  padding: 0 24px 0 8px;
-  border: 1px solid var(--control-border);
-  border-radius: var(--control-radius);
-  background-color: var(--surface);
-  color: var(--ink-2);
-  font-size: var(--ctrl-font, 12px);
-  font-weight: 550;
-  max-width: 180px;
-}
-
-.filter-select.active {
-  border-color: #b6d3cf;
-  background-color: var(--accent-soft);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%230b6b5f' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  color: var(--accent);
-}
-
-.filter-pill-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-height: var(--ctrl-h, 30px);
-  height: var(--ctrl-h, 30px);
-  padding: 0 9px;
-  border: 1px solid var(--control-border);
-  border-radius: var(--control-radius);
-  background: var(--surface);
-  color: var(--ink-2);
-  font-size: var(--ctrl-font, 12px);
-  font-weight: 550;
-  white-space: nowrap;
-}
-
-.filter-pill-btn:hover {
-  border-color: var(--line-strong);
-  background: var(--canvas);
-}
-
-.filter-pill-btn.active {
-  border-color: #b6d3cf;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.caret {
-  font-size: 10px;
-  opacity: 0.7;
-}
-
-.toggle-pill {
-  display: inline-flex;
-  align-items: center;
-  min-height: var(--ctrl-h, 30px);
-  height: var(--ctrl-h, 30px);
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: var(--control-radius);
-  background: var(--canvas);
-  color: var(--ink-2);
-  font-size: var(--ctrl-font, 12px);
-  font-weight: 550;
-  white-space: nowrap;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.toggle-pill:hover {
-  border-color: var(--line-strong);
-}
-
-.toggle-pill[aria-pressed='true'] {
-  border-color: #b6d3cf;
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-
-.toolbar-search {
-  display: inline-flex;
   align-items: center;
   gap: 6px;
-  min-height: var(--ctrl-h, 30px);
-  height: var(--ctrl-h, 30px);
-  padding: 0 8px;
-  border: 1px solid var(--control-border);
-  border-radius: var(--control-radius);
-  background: var(--surface);
-  color: var(--muted);
-  width: 152px;
 }
-
-.toolbar-search:focus-within {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(11, 107, 95, 0.14);
-}
-
-.search-icon {
-  width: 13px;
-  height: 13px;
+.task-toolbar { gap: 12px; margin-bottom: 18px; }
+.task-controls { margin-left: auto; gap: 10px; min-width: 0; }
+.view-segment {
   flex: none;
+  padding: 3px;
+  gap: 2px;
+  background: var(--canvas);
+  border-radius: 8px;
 }
-
+.view-trigger, .view-segment button, .view-menu-item, .filter-sheet-trigger {
+  flex: none;
+  border: 0;
+  border-radius: var(--control-radius);
+  min-height: 28px;
+  padding: 0 10px;
+  background: transparent;
+  color: var(--task-quiet, #5a6572);
+  white-space: nowrap;
+}
+.view-segment button:hover, .view-menu-item:hover, .filter-sheet-trigger:hover {
+  color: var(--ink);
+  background: var(--line-soft);
+}
+.view-segment button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--accent);
+  font-weight: 650;
+  box-shadow: 0 1px 3px #16181d24;
+}
+.toolbar-search {
+  border-radius: var(--control-radius);
+  color: var(--task-quiet, #5a6572);
+  min-width: 0;
+  width: 204px;
+  position: relative;
+}
+.toolbar-search svg { position: absolute; left: 10px; pointer-events: none; }
 .toolbar-search input {
   width: 100%;
   min-width: 0;
-  height: 100%;
-  min-height: 0;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  color: var(--ink);
-  font-size: var(--ctrl-font, 12px);
+  min-height: 34px;
+  padding: 0 6px 0 33px;
+  border-color: var(--control-edge, #758781);
+  font-size: 13px;
 }
-
-.toolbar-search input:focus-visible {
-  outline: none;
-}
-
-.tag-filter-wrap,
-.view-switcher {
-  position: relative;
-}
-
-.tag-popover {
-  position: absolute;
-  top: calc(100% + 6px);
-  left: 0;
-  z-index: 40;
-  width: 268px;
-  max-width: min(300px, calc(100vw - 24px));
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-  box-shadow: var(--refined-shadow-pop);
-  display: grid;
-  gap: 8px;
-}
-
-.tag-popover-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.tag-popover-search input {
-  flex: 1;
-  min-width: 0;
-  min-height: var(--ctrl-h, 30px);
-  font-size: var(--ctrl-font, 12px);
-}
-
-.tag-clear-btn {
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 600;
-  padding: 4px 6px;
-  min-height: 28px;
-  border-radius: 4px;
-  white-space: nowrap;
-}
-
-.tag-clear-btn:hover {
-  background: var(--accent-soft);
-}
-
-.tag-selected-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
-.tag-selected-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-height: 24px;
-  padding: 1px 8px;
-  border: 1px solid #c7d9fa;
-  border-radius: 999px;
-  background: #eef4ff;
-  color: #2f5fb3;
-  font-size: 11.5px;
-  font-weight: 550;
-}
-
-.tag-hint {
-  margin: 0;
-  color: var(--danger);
-  font-size: 11.5px;
-}
-
-.tag-option-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 2px;
-  max-height: 210px;
-  overflow-y: auto;
-}
-
-.tag-option-btn {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  min-height: 28px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
+.toolbar-search input::placeholder { color: var(--task-quiet, #5a6572); }
+.filter-sheet-trigger {
+  border: 1px solid var(--control-border);
   color: var(--ink-2);
-  font-size: 12px;
-  text-align: left;
+  min-height: 34px;
+  padding: 0 10px;
 }
-
-.tag-option-btn:hover {
-  background: var(--canvas);
-}
-
-.tag-option-btn.selected {
+.filter-sheet-trigger.active, .view-menu-item[aria-checked="true"], .toggle-pill[aria-pressed="true"],
+.tag-option-btn.selected, .tag-selected-chip, .active-filters span {
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 600;
 }
-
-.tag-option-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tag-option-count {
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-
-.tag-empty {
-  margin: 0;
-  padding: 8px 4px;
-  color: var(--muted);
-  font-size: 12px;
-  text-align: center;
-}
-
+.active-filters { flex-wrap: wrap; gap: 8px; margin: -6px 0 12px; }
+.active-filters span { max-width: 100%; overflow-wrap: anywhere; font-size: 12px; font-weight: 500; padding: 3px 7px; border-radius: 5px; }
+.active-filters button { font-size: 12px; padding: 0 6px; min-height: 28px; }
+.view-switcher { position: relative; }
 .view-menu {
   position: absolute;
-  top: calc(100% + 6px);
-  right: 0;
-  z-index: 40;
-  min-width: 148px;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 5;
+  min-width: 152px;
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -1735,236 +1299,85 @@ onUnmounted(() => {
   display: grid;
   gap: 2px;
 }
-
-.view-menu-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  min-height: 30px;
-  padding: 4px 10px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: 12.5px;
-  text-align: left;
-}
-
-.view-menu-item:hover {
-  background: var(--canvas);
-}
-
-.view-menu-item.active {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 650;
-}
-
-.view-check {
-  font-size: 12px;
-}
-
-.panel-notice {
-  margin: 0;
+.view-check { margin-left: auto; }
+.panel-notice, .panel-error {
+  margin: 0 0 12px;
   padding: 8px 12px;
-  border-radius: var(--control-radius);
   background: var(--accent-wash);
   color: var(--accent);
-  font-size: 12.5px;
-}
-
-.panel-error {
-  margin: 0;
-  padding: 8px 12px;
   border-radius: var(--control-radius);
-  background: #fbeceb;
-  color: var(--danger);
-  font-size: 12.5px;
 }
-
+.panel-error { background: #fbeceb; color: #8c2424; }
 .empty {
-  margin: 0;
-  color: var(--muted);
-  padding: 20px 4px;
-  font-size: 13px;
-}
-
-.more {
-  justify-self: center;
-}
-
-.task-panel.is-compact {
+  display: grid;
+  place-items: center;
+  justify-content: center;
   gap: 10px;
+  padding-block: clamp(32px, 10dvh, 96px);
+  color: var(--muted);
 }
-
-.task-toolbar.is-compact-bar {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.compact-primary-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.compact-primary-row .create-btn {
-  padding: 0 12px;
-}
-
-.compact-primary-row .filter-sheet-trigger,
-.compact-primary-row .view-trigger {
-  padding: 0 10px;
-}
-
-.compact-primary-row .view-switcher {
-  margin-left: auto;
-}
-
-.compact-search-row {
-  display: flex;
-  width: 100%;
-}
-
-.compact-search-row .toolbar-search {
-  flex: 1 1 auto;
-  width: 100%;
-  min-height: var(--tap-min, 44px);
-  height: var(--tap-min, 44px);
-}
-
-.view-menu-divider {
-  height: 1px;
-  margin: 4px 2px;
-  background: var(--line);
-}
-
-.filter-sheet-form {
-  display: flex;
-  flex-direction: column;
+.empty p { margin: 0; color: var(--ink-2); }
+.more { margin-top: 12px; }
+.filter-sheet-form, .filter-sheet-field, .tag-option-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
-  padding: 4px 0 8px;
-}
-
-.filter-sheet-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
   margin: 0;
 }
-
-.filter-sheet-label-row {
+.filter-sheet-field { gap: 6px; }
+.filter-sheet-label-row, .sheet-quick-toggles, .tag-selected-list, .tag-option-btn {
   display: flex;
+  gap: 6px;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
 }
-
-.filter-sheet-label {
-  font-size: 13px;
-  font-weight: 600;
+.sheet-quick-toggles, .tag-selected-list { flex-wrap: wrap; }
+.filter-sheet-label-row, .tag-option-btn { justify-content: space-between; }
+.filter-sheet-label { font-size: 13px; color: var(--ink-2); font-weight: 600; }
+.filter-sheet-form :is(input, select) { width: 100%; min-height: 34px; border-color: var(--control-edge, #758781); }
+.toggle-pill, .tag-clear-btn, .tag-option-btn, .tag-selected-chip {
+  padding: 4px 9px;
+  border-radius: var(--control-radius);
+  border: 0;
+  background: transparent;
   color: var(--ink-2);
+  text-align: left;
+  min-height: 30px;
 }
-
-.sheet-select {
-  width: 100%;
-  max-width: none;
-  min-height: var(--tap-min, 44px);
-  height: auto;
-  font-size: var(--mobile-font-body, 16px);
-}
-
-.sheet-quick-toggles {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.sheet-quick-toggles .toggle-pill {
-  min-height: var(--tap-min, 44px);
-  height: auto;
-  padding: 0 12px;
-  font-size: 14px;
-}
-
-.sheet-tag-list {
-  max-height: 180px;
-}
-
-.filter-sheet-form .tag-popover-search input {
-  min-height: var(--tap-min, 44px);
-  font-size: var(--mobile-font-body, 16px);
-  padding: 0 10px;
-}
-
-.filter-sheet-form .tag-option-btn,
-.filter-sheet-form .tag-selected-chip,
-.filter-sheet-form .tag-clear-btn {
+.toggle-pill { border: 1px solid var(--control-border); }
+.tag-clear-btn { color: var(--accent); }
+.tag-option-btn { width: 100%; overflow-wrap: anywhere; }
+.tag-option-btn:hover, .toggle-pill:hover { background: var(--canvas); }
+.tag-option-list { list-style: none; padding: 0; gap: 2px; max-height: 180px; overflow-y: auto; }
+.tag-selected-chip { overflow-wrap: anywhere; }
+.tag-empty, .tag-hint { margin: 0; color: var(--muted); font-size: 12px; }
+.tag-hint { color: var(--danger); }
+.sheet-footer-btn + .sheet-footer-btn { margin-left: 8px; }
+.sheet-apply-btn { flex: 1; }
+.task-panel.is-compact .task-toolbar { gap: 8px; margin-bottom: 10px; }
+.is-compact .task-controls { flex: 1; gap: 8px; }
+.is-compact .toolbar-search { width: auto; flex: 1; }
+.is-compact :is(.view-trigger, .view-menu-item, .filter-sheet-trigger, .active-filters button, .more) {
   min-height: var(--tap-min, 44px);
   font-size: 14px;
 }
-
-.sheet-footer-btn {
+.is-compact .view-trigger { padding-inline: 4px; gap: 3px; color: var(--ink); }
+.is-compact .filter-sheet-trigger { padding-inline: 7px; gap: 3px; }
+.is-compact .toolbar-search input, .filter-sheet-form.is-compact :is(input, select) {
   min-height: var(--tap-min, 44px);
-  font-size: 15px;
-  font-weight: 600;
-  padding: 0 16px;
-}
-
-.sheet-apply-btn {
-  flex: 1;
-}
-
-.task-panel.is-compact .toolbar-right {
-  margin-left: 0;
-  width: 100%;
-}
-
-.task-panel.is-compact .toolbar-search {
-  flex: 1 1 180px;
-  width: auto;
-  min-height: var(--tap-min, 44px);
-}
-
-.task-panel.is-compact .toolbar-search input {
-  font-size: var(--mobile-font-body, 16px);
-  min-height: 36px;
-}
-
-.task-panel.is-compact .create-btn,
-.task-panel.is-compact .filter-select,
-.task-panel.is-compact .filter-pill-btn,
-.task-panel.is-compact .toggle-pill,
-.task-panel.is-compact .view-menu-item,
-.task-panel.is-compact .tag-option-btn,
-.task-panel.is-compact .tag-selected-chip,
-.task-panel.is-compact .tag-clear-btn {
-  min-height: var(--tap-min, 44px);
-  height: auto;
-  font-size: 14px;
-}
-
-.task-panel.is-compact .tag-selected-chip {
-  padding: 0 12px;
-}
-
-.task-panel.is-compact .filter-select,
-.task-panel.is-compact .tag-popover-search input {
   font-size: var(--mobile-font-body, 16px);
 }
-
-.task-panel.is-compact .tag-popover {
-  position: fixed;
-  left: 12px;
-  right: 12px;
-  top: auto;
-  bottom: calc(12px + var(--safe-bottom, 0px));
-  width: auto;
-  max-width: none;
+.filter-sheet-form.is-compact button, .filter-sheet-form.is-compact .tag-selected-chip {
+  min-height: var(--tap-min, 44px);
+  font-size: var(--mobile-font-support, 14px);
+}
+@container (max-width: 580px) {
+  .task-panel:not(.is-compact) .task-toolbar { flex-wrap: wrap; }
+  .task-panel:not(.is-compact) .task-controls { width: 100%; }
+  .task-panel:not(.is-compact) .toolbar-search { flex: 1; }
+}
+@container (max-width: 315px) {
+  .view-trigger svg:first-child, .filter-sheet-trigger svg { display: none; }
+  .is-compact .toolbar-search input { padding-left: 28px; }
+  .toolbar-search svg { left: 6px; }
 }
 </style>

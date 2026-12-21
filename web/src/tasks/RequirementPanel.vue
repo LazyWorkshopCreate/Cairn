@@ -1,6 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { api, ApiError } from '../api'
+import UiIcon from '../shared/UiIcon.vue'
+import TaskStatusMark from './TaskStatusMark.vue'
+import TaskCreateButton from './TaskCreateButton.vue'
 import { layoutState } from '../mobile/layout'
+import { isAbortError } from '../shared/searchHighlight'
 import RequirementDetailDialog from './RequirementDetailDialog.vue'
 import RequirementFormDialog from './RequirementFormDialog.vue'
 import TaskFormDialog from './TaskFormDialog.vue'
@@ -13,12 +18,18 @@ import {
   type RequirementDetail,
   type RequirementKey,
   type RequirementListResult,
+  type RequirementSummary,
 } from './requirementsApi'
 import {
   avatarChar,
   avatarTone,
   formatPoints,
+  search,
+  statusLabel,
   taskError,
+  taskPath,
+  type Result,
+  type Row,
   type Choice,
   type TaskPageSize,
 } from './tasksApi'
@@ -37,6 +48,7 @@ const emit = defineEmits<{
   'close-requirement': []
   'open-task': [projectId: string, taskId: string]
   'tasks-changed': []
+  'permission-error': []
 }>()
 
 const compact = computed(() => layoutState.level === 'compact')
@@ -54,7 +66,7 @@ const error = ref('')
 const detailRevision = ref(0)
 
 const formState = ref<{ mode: 'create' | 'edit'; requirement?: RequirementDetail } | null>(null)
-const splitTaskFor = ref<RequirementDetail | null>(null)
+const splitTaskFor = ref<RequirementSummary | null>(null)
 
 const writableIds = computed(() => props.writableProjects.map(p => p.id))
 const canCreate = computed(() =>
@@ -71,7 +83,7 @@ watch(keyword, (value, _, onCleanup) => {
       page.value = 1
       q.value = trimmed
     }
-  }, 220)
+  }, 200)
   onCleanup(() => clearTimeout(id))
 })
 
@@ -97,8 +109,16 @@ function onPageSizeChange(next: TaskPageSize) {
 }
 
 let seq = 0
+let loadController: AbortController | null = null
 async function load() {
-  if (props.overlayOnly) return
+  if (props.overlayOnly) {
+    loadController?.abort()
+    loadController = null
+    return
+  }
+  loadController?.abort()
+  const controller = new AbortController()
+  loadController = controller
   const stamp = ++seq
   loading.value = true
   error.value = ''
@@ -110,20 +130,37 @@ async function load() {
       includeDescendants: props.scope === 'all' || descendants.value,
       page: page.value,
       pageSize: pageSize.value,
-    })
-    if (stamp !== seq) return
+    }, controller.signal)
+    if (stamp !== seq || controller.signal.aborted) return
     data.value = res
   } catch (cause) {
-    if (stamp !== seq) return
+    if (stamp !== seq || controller.signal.aborted || isAbortError(cause)) return
     error.value = taskError(cause)
+    if (cause instanceof ApiError && [401, 403, 404].includes(cause.status)) {
+      data.value = null
+      children.value = new Map()
+      formState.value = null
+      splitTaskFor.value = null
+      emit('permission-error')
+    }
   } finally {
-    if (stamp === seq) loading.value = false
+    if (stamp === seq) {
+      loading.value = false
+      if (loadController === controller) loadController = null
+    }
   }
 }
 
+onUnmounted(() => {
+  seq += 1
+  loadController?.abort()
+  loadController = null
+})
+
 watch(
-  () => props.scope,
+  [() => props.scope, () => props.permissionRevision],
   () => {
+    data.value = null
     page.value = 1
     formState.value = null
     splitTaskFor.value = null
@@ -166,6 +203,36 @@ watch(
   { immediate: true },
 )
 
+// Bound the preview to one page per scope, regardless of how many requirements are visible.
+// The complete child list and permission-checked actions remain available in the detail view.
+const children = ref(new Map<string, Row[]>())
+const hasChildren = computed(() => data.value?.items.some(row => row.taskCount > 0))
+watch(
+  [hasChildren, () => props.scope, descendants, () => props.overlayOnly, () => props.permissionRevision, detailRevision],
+  async (_, __, onCleanup) => {
+    children.value = new Map()
+    if (!hasChildren.value || props.overlayOnly) return
+    const controller = new AbortController()
+    onCleanup(() => controller.abort())
+    try {
+      const response = await api<Result>(taskPath(props.scope) + search({
+        status: 'all', page: 1, pageSize: 100, includeDescendants: props.scope === 'all' || descendants.value,
+      }), { networkOnly: true, signal: controller.signal })
+      if (controller.signal.aborted) return
+      const groups = new Map<string, Row[]>()
+      for (const task of response.items ?? []) {
+        if (!task.requirementId) continue
+        const rows = groups.get(task.requirementId) ?? []
+        if (rows.length < 5) rows.push(task)
+        groups.set(task.requirementId, rows)
+      }
+      children.value = groups
+    } catch {
+      // Keep the explicit “查看全部” fallback when the optional preview is unavailable.
+    }
+  },
+)
+
 function openCreate() {
   formState.value = { mode: 'create' }
 }
@@ -181,16 +248,20 @@ function onFormSaved(key: RequirementKey) {
   emit('open-requirement', key.projectId, key.requirementId)
 }
 
-function onChildTaskCreated() {
-  splitTaskFor.value = null
+function refresh() {
   detailRevision.value++
   void load()
-  emit('tasks-changed')
+}
+
+defineExpose({ refresh })
+
+function onChildTaskCreated() {
+  splitTaskFor.value = null
+  onDetailChanged()
 }
 
 function onDetailChanged() {
-  detailRevision.value++
-  void load()
+  refresh()
   emit('tasks-changed')
 }
 
@@ -201,14 +272,7 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
   <section v-show="!overlayOnly" class="req-panel" :class="{ 'is-compact': compact }" aria-label="需求列表">
     <div class="req-toolbar" role="toolbar" aria-label="需求筛选工具栏">
       <div class="toolbar-left">
-        <button
-          v-if="canCreate"
-          type="button"
-          class="primary-button create-btn"
-          @click="openCreate"
-        >
-          新建需求
-        </button>
+        <TaskCreateButton v-if="canCreate && !overlayOnly" label="新建需求" @click="openCreate" />
 
         <select
           v-model="status"
@@ -275,95 +339,55 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
     <p v-else-if="data && !data.items.length" class="empty">当前筛选范围内没有需求。</p>
 
     <template v-else-if="data">
-      <div class="req-table-wrap" :class="{ 'is-compact': compact }">
-        <table class="req-table">
-          <thead>
-            <tr>
-              <th class="col-title">需求名称</th>
-              <th>所属项目</th>
-              <th>状态</th>
-              <th>优先级</th>
-              <th>负责人</th>
-              <th>任务进度</th>
-              <th>工作量汇总</th>
-              <th>目标日期</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="r in data.items" :key="r.requirementId" class="req-row">
-              <td class="cell-title">
-                <div class="title-line">
-                  <button
-                    type="button"
-                    class="title-link req-title-btn"
-                    @click="emit('open-requirement', r.projectId, r.requirementId)"
-                  >
-                    {{ r.title }}
-                  </button>
-                  <template v-if="r.tags?.length">
-                    <span v-for="tag in r.tags" :key="tag" class="tag-pill"># {{ tag }}</span>
-                  </template>
-                </div>
-              </td>
-              <td data-label="所属项目">
-                <span class="project-pill">{{ r.projectName }}</span>
-              </td>
-              <td data-label="状态">
-                <span class="status-pill" :class="'st-' + r.status">
-                  <span class="status-dot" aria-hidden="true" />
-                  {{ REQUIREMENT_STATUS_LABELS[r.status] }}
-                </span>
-              </td>
-              <td data-label="优先级">
-                <span class="priority-pill" :class="'pr-' + r.priority">
-                  {{ REQUIREMENT_PRIORITY_LABELS[r.priority] }}
-                </span>
-              </td>
-              <td data-label="负责人">
-                <div v-if="requirementOwners(r).length" class="requirement-owners">
-                  <div v-for="owner in requirementOwners(r)" :key="owner.id" class="assignee-cell">
-                    <span class="avatar-dot" :class="avatarTone(owner.id)" aria-hidden="true">
-                      {{ avatarChar(owner.displayName) }}
-                    </span>
-                    <span class="assignee-name">{{ owner.displayName }}</span>
-                  </div>
-                </div>
-                <span v-else class="date-text muted">未分配</span>
-              </td>
-              <td data-label="任务进度">
-                <div class="progress-cell">
-                  <div class="progress-head">
-                    <span class="date-text">
-                      {{ r.doneTaskCount }} / {{ Math.max(0, r.taskCount - r.canceledTaskCount) }}（{{ r.completionPercent }}%）
-                    </span>
-                    <span v-if="r.overdueTaskCount > 0" class="warn-pill warn-red">
-                      逾期 {{ r.overdueTaskCount }}
-                    </span>
-                  </div>
-                  <div class="mini-bar">
-                    <div class="mini-fill" :style="{ width: r.completionPercent + '%' }" />
-                  </div>
-                </div>
-              </td>
-              <td data-label="工作量汇总">
-                <span
-                  class="date-text"
-                  :class="{
-                    muted: !r.estimatedPoints && !r.spentPoints,
-                    overdue: r.estimatedPoints > 0 && r.spentPoints > r.estimatedPoints,
-                  }"
-                >
-                  {{ formatPoints(r.spentPoints) }} / {{ formatPoints(r.estimatedPoints) }} 点
-                </span>
-              </td>
-              <td data-label="目标日期">
-                <span class="date-text" :class="{ muted: !r.targetDate }">
-                  {{ r.targetDate || '—' }}
-                </span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
+      <div class="req-list">
+        <article v-for="r in data.items" :key="r.requirementId" class="req-row">
+          <div class="title-line">
+            <button type="button" class="title-link req-title-btn"
+              @click="emit('open-requirement', r.projectId, r.requirementId)">
+              {{ r.title }}
+            </button>
+            <span v-for="tag in r.tags" :key="tag" class="tag-pill"># {{ tag }}</span>
+          </div>
+          <div class="summary">
+            <span class="status-pill" :class="'st-' + r.status">
+              <span class="status-dot" aria-hidden="true" />{{ REQUIREMENT_STATUS_LABELS[r.status] }}
+            </span>
+            <span class="priority-pill" :class="'pr-' + r.priority">{{ REQUIREMENT_PRIORITY_LABELS[r.priority] }}优先级</span>
+            <span v-if="r.projectId !== scope">{{ r.projectName }}</span>
+            <div v-for="owner in requirementOwners(r)" :key="owner.id" class="assignee-cell">
+              <span class="avatar-dot" :class="avatarTone(owner.id)" aria-hidden="true">
+                {{ avatarChar(owner.displayName) }}
+              </span>
+              <span class="assignee-name">{{ owner.displayName }}</span>
+            </div>
+            <span v-if="!requirementOwners(r).length">未分配</span>
+            <span v-if="r.targetDate">目标 {{ r.targetDate }}</span>
+            <span :class="{ overdue: r.estimatedPoints > 0 && r.spentPoints > r.estimatedPoints }">
+              消耗 {{ formatPoints(r.spentPoints) }} / {{ formatPoints(r.estimatedPoints) }} 点
+            </span>
+            <span v-if="r.overdueTaskCount > 0" class="overdue">逾期 {{ r.overdueTaskCount }}</span>
+          </div>
+          <div class="progress-cell">
+            <progress :value="r.completionPercent" max="100" :aria-label="r.title + '完成进度'" />
+            <span>已完成 {{ r.doneTaskCount }} / {{ Math.max(0, r.taskCount - r.canceledTaskCount) }}（{{ r.completionPercent }}%）</span>
+            <button v-if="writableIds.includes(r.projectId)" type="button" class="add-child" @click="splitTaskFor = r">
+              <UiIcon name="add" :size="16" /> 添加子任务
+            </button>
+          </div>
+          <div v-if="r.taskCount" class="child-list">
+            <button v-for="task in children.get(r.requirementId)" :key="task.taskId" type="button"
+              class="child-link" @click="emit('open-task', task.projectId, task.taskId)">
+              <TaskStatusMark :category="task.statusCategory ?? task.status" :color="task.statusColor" />
+              <span class="sr-only">{{ statusLabel(task.status, task.statusName) }}</span>
+              <span>{{ task.title }}</span>
+              <span v-if="task.estimatedPoints != null" class="estimate">{{ formatPoints(task.estimatedPoints) }} 点</span>
+            </button>
+            <button v-if="r.taskCount > (children.get(r.requirementId)?.length ?? 0)"
+              type="button" class="text-button" @click="emit('open-requirement', r.projectId, r.requirementId)">
+              查看全部 {{ r.taskCount }} 项子任务
+            </button>
+          </div>
+        </article>
       </div>
 
       <TaskPaginationBar
@@ -390,6 +414,7 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
     @create-child-task="splitTaskFor = $event"
     @open-task="(p, t) => emit('open-task', p, t)"
     @changed="onDetailChanged"
+    @denied="emit('permission-error')"
   />
 
   <RequirementFormDialog
@@ -401,6 +426,7 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
     :requirement="formState.requirement"
     @close="formState = null"
     @saved="onFormSaved"
+    @denied="emit('permission-error')"
   />
 
   <TaskFormDialog
@@ -410,6 +436,7 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
     :me-id="meId"
     :projects="writableProjects"
     :default-requirement-id="splitTaskFor.requirementId"
+    :default-requirement-title="splitTaskFor.title"
     @close="splitTaskFor = null"
     @saved="onChildTaskCreated"
   />
@@ -419,6 +446,7 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
 .req-panel {
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-content: start;
   gap: 12px;
 }
@@ -442,15 +470,6 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
 
 .toolbar-right {
   margin-left: auto;
-}
-
-.create-btn {
-  min-height: var(--ctrl-h, 30px);
-  height: var(--ctrl-h, 30px);
-  padding: 0 12px;
-  font-size: var(--ctrl-font, 12.5px);
-  font-weight: 600;
-  white-space: nowrap;
 }
 
 .filter-select {
@@ -506,7 +525,7 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
   min-height: var(--ctrl-h, 30px);
   height: var(--ctrl-h, 30px);
   padding: 0 9px;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--control-edge);
   border-radius: var(--control-radius);
   background: var(--surface);
   color: var(--muted);
@@ -515,7 +534,8 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
 
 .toolbar-search:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(11, 107, 95, 0.14);
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
 }
 
 .search-icon {
@@ -556,184 +576,72 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
   font-size: 13px;
 }
 
-.req-table-wrap {
-  width: 100%;
-  overflow-x: auto;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-}
-
-.req-table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-  font-size: 13px;
-}
-
-.req-table thead th {
-  padding: 9px 12px;
-  border-bottom: 1px solid var(--line);
-  background: var(--sidebar);
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.req-table tbody td {
-  padding: 11px 12px;
-  border-bottom: 1px solid var(--line-soft);
-  vertical-align: middle;
-}
-
-.req-table tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-.req-row:hover {
-  background: #fafcfb;
-}
-
-.col-title,
-.cell-title {
-  min-width: 260px;
-}
-
-.title-line {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 6px;
-}
-
-.title-link {
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.35;
-  text-align: left;
-  padding: 0;
-  min-height: 24px;
+.req-list {
+  max-width: 920px;
   overflow-wrap: anywhere;
 }
-
-.title-link:hover {
-  color: var(--accent);
+.req-row {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--line);
 }
-
-.tag-pill {
-  display: inline-flex;
+.title-line, .progress-cell, .summary, .assignee-cell, .status-pill, .add-child, .child-link {
+  display: flex;
   align-items: center;
-  padding: 1px 7px;
-  border-radius: 5px;
-  background: #eef4ff;
-  color: #2f5fb3;
-  font-size: 11px;
-  font-weight: 550;
-  line-height: 1.5;
-  white-space: nowrap;
+  gap: 8px;
 }
-
-.project-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 6px;
-  background: #f3f4f6;
-  color: var(--ink-2);
-  font-size: 11.5px;
-  font-weight: 550;
-  white-space: nowrap;
+.title-line, .progress-cell, .summary {
+  flex-wrap: wrap;
 }
-
-.status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 600;
-  white-space: nowrap;
+.title-link, .child-link, .add-child {
+  background: transparent;
+  border: 0;
+  color: var(--ink);
+  text-align: left;
+  padding: 0;
+  min-height: 34px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
-
+.title-link {
+  font-size: 16px;
+  font-weight: 650;
+}
+.title-link:hover, .child-link:hover { color: var(--accent); }
+.summary, .progress-cell, .tag-pill, .estimate {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.summary {
+  margin: 7px 0;
+  column-gap: 16px;
+}
+.assignee-cell, .status-pill { gap: 5px; }
 .status-dot {
-  width: 6px;
+  height: 7px;
+  width: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+.st-active, .st-completed { color: var(--accent); }
+.pr-high { color: #93590b; }
+.pr-urgent, .overdue { color: var(--danger); }
+.progress-cell { min-height: 34px; }
+.progress-cell progress {
   height: 6px;
-  border-radius: 999px;
-  flex: none;
+  width: 110px;
+  accent-color: var(--accent);
 }
-
-.st-draft {
-  background: #f3f4f6;
-  color: #4b5563;
+.add-child, .estimate { margin-left: auto; flex: none; }
+.add-child { color: var(--accent); gap: 5px; }
+.child-link {
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: var(--control-radius);
 }
-.st-draft .status-dot {
-  background: #9ca3af;
-}
-
-.st-active {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.st-active .status-dot {
-  background: var(--accent);
-}
-
-.st-completed {
-  background: #ecfdf3;
-  color: #15803d;
-}
-.st-completed .status-dot {
-  background: #16a34a;
-}
-
-.st-canceled {
-  background: #f4f4f5;
-  color: #52525b;
-}
-.st-canceled .status-dot {
-  background: #a1a1aa;
-}
-
-.priority-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 7px;
-  border-radius: 5px;
-  font-size: 11.5px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.pr-low {
-  background: #f3f4f6;
-  color: #4b5563;
-}
-.pr-medium {
-  background: #eef4ff;
-  color: #2f5fb3;
-}
-.pr-high {
-  background: #fef3c7;
-  color: #b45309;
-}
-.pr-urgent {
-  background: #fef2f2;
-  color: var(--danger);
-}
-
-.requirement-owners { display: flex; flex-wrap: wrap; gap: 4px 8px; }
-
-.assignee-cell {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  white-space: nowrap;
-}
+.child-link:hover, .add-child:hover { background: var(--canvas); }
+.req-panel.is-compact .req-row button { min-height: var(--tap-min, 44px); }
+.req-panel.is-compact progress { width: 64px; }
 
 .avatar-dot {
   display: inline-grid;
@@ -752,70 +660,6 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
 .tone-amber { background: #fef3c7; color: #b45309; }
 .tone-emerald { background: #dcfce7; color: #15803d; }
 
-.assignee-name {
-  color: var(--ink);
-  font-size: 12.5px;
-}
-
-.progress-cell {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  min-width: 120px;
-}
-
-.progress-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  white-space: nowrap;
-}
-
-.mini-bar {
-  height: 5px;
-  border-radius: 999px;
-  background: #edf1f2;
-  overflow: hidden;
-}
-
-.mini-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: var(--accent);
-  transition: width 0.2s ease;
-}
-
-.date-text {
-  color: var(--ink-2);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.date-text.muted {
-  color: var(--muted);
-}
-
-.date-text.overdue {
-  color: var(--danger);
-  font-weight: 650;
-}
-
-.warn-pill {
-  display: inline-flex;
-  align-items: center;
-  padding: 1px 6px;
-  border-radius: 5px;
-  font-size: 11px;
-  font-weight: 600;
-  white-space: nowrap;
-}
-
-.warn-red {
-  background: #fef2f2;
-  color: var(--danger);
-}
-
 .req-panel.is-compact .toolbar-right {
   margin-left: 0;
   width: 100%;
@@ -832,7 +676,6 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
   min-height: 36px;
 }
 
-.req-panel.is-compact .create-btn,
 .req-panel.is-compact .filter-select,
 .req-panel.is-compact .toggle-pill {
   min-height: var(--tap-min, 44px);
@@ -844,99 +687,4 @@ const totalPages = computed(() => Math.max(1, Math.ceil((data.value?.totalCount 
   font-size: var(--mobile-font-body, 16px);
 }
 
-.req-table-wrap.is-compact {
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  overflow: visible;
-}
-
-.req-table-wrap.is-compact .req-table,
-.req-table-wrap.is-compact .req-table tbody {
-  display: grid;
-  gap: 10px;
-}
-
-.req-table-wrap.is-compact .req-table thead {
-  display: none;
-}
-
-.req-table-wrap.is-compact .req-row {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 10px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface);
-}
-
-.req-table-wrap.is-compact .req-table tbody td {
-  padding: 0;
-  border: 0;
-  min-width: 0;
-}
-
-.req-table-wrap.is-compact .cell-title {
-  grid-column: 1 / -1;
-  min-width: 0;
-}
-
-.req-table-wrap.is-compact .title-link {
-  min-height: var(--tap-min, 44px);
-  display: inline-flex;
-  align-items: center;
-  font-size: 15px;
-}
-
-.req-table-wrap.is-compact td[data-label] {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.req-table-wrap.is-compact td[data-label]::before {
-  content: attr(data-label);
-  color: var(--muted);
-  font-size: 11px;
-}
-
-@media (max-width: 760px) {
-  .req-table-wrap {
-    border: 0;
-    background: transparent;
-    overflow: visible;
-  }
-
-  .req-table thead {
-    display: none;
-  }
-
-  .req-table,
-  .req-table tbody {
-    display: grid;
-    gap: 10px;
-  }
-
-  .req-row {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px 10px;
-    padding: 12px;
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    background: var(--surface);
-  }
-
-  .req-table tbody td {
-    padding: 0;
-    border: 0;
-    min-width: 0;
-  }
-
-  .cell-title {
-    grid-column: 1 / -1;
-    min-width: 0;
-  }
-}
 </style>

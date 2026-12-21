@@ -9,7 +9,7 @@
     <a href="#快速开始">快速开始</a> ·
     <a href="#核心能力">核心能力</a> ·
     <a href="#目录结构">目录结构</a> ·
-    <a href="docs/releases/v0.1.0-rc.1.md">发布说明</a> ·
+    <a href="docs/releases/v0.1.0-rc.2.md">发布说明</a> ·
     <a href="CONTRIBUTING.md">贡献指南</a> ·
     <a href="README.md">English</a>
   </p>
@@ -22,14 +22,14 @@
 **Cairn**（意为“路标石堆”）是一个完全去除了多用户、企业组织与客服门户负担的**个人版知识库、静态站点发布与任务管理工作台**：既可以装在个人电脑本地开箱即用，也可以部署在局域网主机、NAS 或**公网云端 Linux 服务器**上，工作台与管理 API 始终严格要求配对后访问，同时支持受控的**知识库三级外部分享**与**静态站点（`Sites`）独立托管**。
 
 - **彻底单用户化**：剥离成员/用户组权限矩阵、邀请、移交、客服工单、客户影院、企微助手与企业风控；所有数据表与界面专为唯一 `LocalOwner` 服务。
-- **本地优先与公网强配对**：仅经校验的本机回环直连浏览器提供免密引导；任何非回环桌面端、CLI、远端或公网浏览器都必须经过一次性密钥配对或 `PersonalOidc` 单 Owner 登录，公网未配对访客仅见零数据引导页。
+- **本地优先与公网强配对**：仅经校验的本机回环直连浏览器提供免密引导；任何非回环桌面端、CLI、远端或公网浏览器都必须经过一次性密钥配对或 `PersonalOidc` 单 Owner 登录，未登录访客默认展示零数据中英双语产品落地页（`/` 与 `/welcome`）并提供独立 `/login` 入口。
 - **全套隔离标识**：默认监听 `18760` 端口，Bundle ID 为 `io.cairn.desktop`，深链接协议为 `cairn://`，系统密钥库服务为 `cairn-desktop` / `cairn-cli`，便于与本机其他工作区工具干净共存。
 
 ## 核心能力
 
 1. **知识库与三级安全分享（`/share/{slug}`）**
    - 多个人空间（`DefaultWorkspaceId` 可新建/切换/归档）、64 层目录树（`TreeVersion` 并发保护）、CodeMirror 6、Markdown + Mermaid + KaTeX、历史版本/Diff/恢复、划词批注。
-   - PostgreSQL `simple` 词法 + `pg_trgm` 模糊检索（无 `DEEPSEEK_API_KEY` 时保留本地确定性安全扫描与分块写入）、资源级 Agent 规则与模板。
+   - 合并侧栏工作台与可选「文件树 / 摘要列表」双浏览模式、移动端完整适配，以及基于 CJK Bigram 分词、`search_documents` 统一投影、快慢双轨索引与桌面端离线 FTS5 降级的全局搜索（`Ctrl/⌘ K`，无 `DEEPSEEK_API_KEY` 时保留本地确定性安全扫描）、资源级 Agent 规则与模板。
    - 四类 HTTP 响应级工作台预览沙箱（文本 `nosniff`、附件禁用 `.svg`/可执行文件并强制 `sandbox; default-src 'none'`、媒体 `Range`、自托管 `/_viewer/pdf/` PDF.js `MessageChannel` 隔离与 HTML 沙箱；`.pptx` 走附件下载）。
    - **整库 / 目录或父页含子页 / 单篇文档三级 `/share/{slug}` 外部分享**（可选 PBKDF2 访问码、有效期、暂停/启用/禁用，渲染于无脚本 `<iframe srcdoc>`）。
 2. **静态 HTML 站点（`Sites`）**
@@ -62,9 +62,9 @@
 sha256sum --check SHA256SUMS --ignore-missing
 ```
 
-各平台产物清单、默认端口（`http://127.0.0.1:18760`）与升级说明见 [v0.1.0-rc.1 发布说明](docs/releases/v0.1.0-rc.1.md) 和 [03 · 跨平台打包与平台方案](docs/architecture/03-packaging-and-platforms.md)。
+各平台产物清单、默认端口（`http://127.0.0.1:18760`）与升级说明见 [v0.1.0-rc.2 发布说明](docs/releases/v0.1.0-rc.2.md) 和 [03 · 跨平台打包与平台方案](docs/architecture/03-packaging-and-platforms.md)。
 
-> **RC 签名提示**：当前 `v0.1.0-rc.1` 候选版本尚未配置商业代码签名证书——Windows `.exe` 安装包未签名，macOS `.pkg` / `.dmg` 采用 ad-hoc 签名且未公证。安装与运行前请务必通过 `SHA256SUMS` 校验下载文件。
+> **RC 签名提示**：当前 `v0.1.0-rc.2` 候选版本尚未配置商业代码签名证书——Windows `.exe` 安装包未签名，macOS `.pkg` / `.dmg` 采用 ad-hoc 签名且未公证。安装与运行前请务必通过 `SHA256SUMS` 校验下载文件。
 
 ### 2. Docker Compose 快速部署
 
@@ -87,6 +87,7 @@ Cairn/
 ├── cli/                   # Rust `cairn` CLI
 ├── skills/cairn/          # Agent Skill（SKILL.md / API.md / references）
 ├── deploy/                # Windows NSIS / macOS .pkg & .dmg / Linux systemd、Compose 与公网反代模板
+├── landing/               # 中英双语静态产品落地页（零构建，自包含资产）
 ├── scripts/               # 打包、Skill 构建与文档断链校验脚本
 └── docs/                  # 架构设计、协作指南、发布说明与迁移路线
 ```
@@ -97,7 +98,9 @@ Cairn/
 - [贡献指南](CONTRIBUTING.md)
 - [Coding Agent 协作与文档治理指南](docs/guides/coding-agent-guide.md)
 - [公开仓库同步规则与来源](docs/guides/public-repository-sync.md)
+- [v0.1.0-rc.2 发布说明](docs/releases/v0.1.0-rc.2.md)
 - [v0.1.0-rc.1 发布说明](docs/releases/v0.1.0-rc.1.md)
+- [Cairn 视觉识别与图标规范](docs/guides/visual-identity/README.md) · [工作台交互设计稿与布局对比](docs/guides/visual-identity/workbench/README.md)
 - [01 · 产品边界、模块裁剪与共存隔离规范](docs/architecture/01-overview-and-boundaries.md)
 - [02 · 认证模型、一次性配对协议与 OIDC 登录](docs/architecture/02-pairing-auth-and-oidc.md)
 - [03 · 跨平台打包、便携 PostgreSQL 与预览/站点/分享隔离方案](docs/architecture/03-packaging-and-platforms.md)

@@ -114,8 +114,9 @@ export function listRequirements(
     page?: number
     pageSize?: number
   } = {},
+  signal?: AbortSignal,
 ) {
-  return api<RequirementListResult>(requirementPath(scope) + search(params), { networkOnly: true })
+  return api<RequirementListResult>(requirementPath(scope) + search(params), { networkOnly: true, signal })
 }
 
 export function readRequirement(key: RequirementKey) {

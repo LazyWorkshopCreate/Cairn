@@ -13,7 +13,7 @@ namespace Cairn.Server.Sites;
 [ApiController]
 public sealed class SitePreviewController(CairnDbContext db, SiteAccessService access,
     SiteBrowserAccess browserAccess, IImmutableBlobStore blobs, CanonicalUrlBuilder urls,
-    TimeProvider clock) : ControllerBase
+    CanonicalOriginResolver origins, TimeProvider clock) : ControllerBase
 {
     [Authorize]
     [HttpPost("v1/sites/{siteId:guid}/releases/{releaseId:guid}/preview")]
@@ -23,7 +23,8 @@ public sealed class SitePreviewController(CairnDbContext db, SiteAccessService a
     {
         var userId = Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
         var (site, role) = await access.ResolveAsync(siteId, userId, cancellationToken);
-        if (site is null || role != WorkspaceRole.Owner || urls.Origin.Length == 0) return NotFound();
+        var origin = origins.ForRequest(Request) ?? urls.Origin;
+        if (site is null || role != WorkspaceRole.Owner || origin.Length == 0) return NotFound();
         var target = releaseId ?? site.CurrentReleaseId;
         if (target is not { } release || !await db.SiteReleases.AnyAsync(
                 item => item.Id == release && item.SiteId == siteId, cancellationToken))
@@ -41,13 +42,14 @@ public sealed class SitePreviewController(CairnDbContext db, SiteAccessService a
             ExpiresAt = expires
         });
         await db.SaveChangesAsync(cancellationToken);
+        var opaque = BrowserCookiePolicy.CanUseOpaqueSubresourceCookie(Request);
         Response.Cookies.Append(PreviewCookieName(siteId), token, new CookieOptions
         {
             HttpOnly = true,
             // Opaque-origin frames send cross-site subresource requests. Browsers also allow
-            // Secure cookies on the verified loopback origin.
-            Secure = true,
-            SameSite = SameSiteMode.None,
+            // Secure cookies on the verified loopback origin; non-loopback LAN HTTP falls back.
+            Secure = opaque,
+            SameSite = opaque ? SameSiteMode.None : SameSiteMode.Lax,
             Path = path,
             Expires = expires
         });
@@ -67,7 +69,8 @@ public sealed class SitePreviewController(CairnDbContext db, SiteAccessService a
         if (userId is null) return NotFound();
         AuditRequestData.RecordActor(HttpContext, userId.Value, "site");
         var (site, role) = await access.ResolveAsync(siteId, userId, cancellationToken);
-        if (site is null || role != WorkspaceRole.Owner || urls.Origin.Length == 0) return NotFound();
+        var origin = origins.ForRequest(Request) ?? urls.Origin;
+        if (site is null || role != WorkspaceRole.Owner || origin.Length == 0) return NotFound();
         AuditRequestData.RecordSite(HttpContext, siteId);
         var directoryCandidate = !string.IsNullOrEmpty(path) && !path.EndsWith('/');
         if (string.IsNullOrEmpty(path) || path.EndsWith('/')) path = (path ?? string.Empty) + "index.html";
@@ -90,8 +93,8 @@ public sealed class SitePreviewController(CairnDbContext db, SiteAccessService a
         Response.Headers["Referrer-Policy"] = "no-referrer";
         if (asset.ContentType.StartsWith("text/html", StringComparison.OrdinalIgnoreCase))
         {
-            var root = urls.Build(PreviewPath(siteId, releaseId));
-            Response.Headers.ContentSecurityPolicy = SiteCspPolicy.BuildLegacyApexHeader(root, urls.Origin);
+            var root = origin + PreviewPath(siteId, releaseId);
+            Response.Headers.ContentSecurityPolicy = SiteCspPolicy.BuildLegacyApexHeader(root, origin);
         }
         return File(stream, asset.ContentType);
     }

@@ -171,6 +171,7 @@ export const labels: Record<string, string> = {
   softwareVersions: '软件版本',
   releaseAttempts: '发布结果',
   taskCount: '任务数',
+  openTaskCount: '未结任务数',
   overdueTaskCount: '逾期任务数',
   estimatedPoints: '预估点数',
   spentPoints: '已消耗点数',

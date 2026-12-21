@@ -1,14 +1,59 @@
+/* 网页和桌面共用同一份静态预览样式。预览文档自行加载，无需访问工作台 DOM。 */
 html { background: #fff; }
 html.theme-dark { background: #0d1117; }
 @media (prefers-color-scheme: dark) { html.theme-system { background: #0d1117; } }
 body { margin: 0; }
-.knowledge-preview { box-sizing: border-box; max-width: 900px; min-height: 100vh; margin: 0 auto; padding: 28px 36px 72px; overflow-wrap: anywhere; }
-.markdown-body { font-family: Inter, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; font-size: 14px; line-height: 1.65; }
-.markdown-body h1 { font-size: 1.65em; }
-.markdown-body h2 { font-size: 1.35em; }
-.markdown-body h3 { font-size: 1.16em; }
-.markdown-body p, .markdown-body ul, .markdown-body ol { margin-bottom: 12px; }
-.markdown-body img, .markdown-body video { max-width: 100%; height: auto; }
+.knowledge-preview {
+  box-sizing: border-box;
+  max-width: 868px;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 44px 36px 72px;
+  overflow-wrap: anywhere;
+}
+.preview-wide .knowledge-preview { max-width: none; }
+.markdown-body {
+  font-family: Inter, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.65;
+}
+.markdown-body h1, .markdown-body h2, .markdown-body h3 {
+  margin: 1.5em 0 .65em;
+  padding-bottom: 0;
+  border: 0;
+  line-height: 1.4;
+  scroll-margin-top: 28px;
+}
+.markdown-body h1 { font-size: 2em; letter-spacing: -.025em; }
+.markdown-body h2 { font-size: 1.32em; }
+.markdown-body h3 { font-size: 1.15em; }
+.markdown-body p, .markdown-body ul, .markdown-body ol { margin-bottom: 18px; }
+.markdown-body img, .markdown-body video { max-width: 100%; height: auto; border-radius: 6px; }
+.markdown-body .task-list-item { list-style: disc; }
+.markdown-body a { text-decoration: underline; text-underline-offset: .18em; }
+html.theme-light .markdown-body a { color: #0b6b5f; }
+.markdown-body table { display: table; width: 100%; font-size: 14px; text-align: left; }
+.markdown-body table :is(th, td) {
+  border: 0;
+  border-bottom: 1px solid var(--borderColor-muted, #d5dade);
+  padding: 10px 14px;
+}
+.markdown-body table th { background: var(--bgColor-muted, #f7f8f8); }
+.markdown-body table tr:nth-child(2n) { background: transparent; }
+.markdown-body .preview-table-scroll { max-width: 100%; overflow-x: auto; }
 .markdown-body .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 6px 0 12px; }
 .knowledge-math-block { margin: 12px 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
-@media (max-width: 900px) { .markdown-body { padding: 22px 20px 56px; } }
+@media (max-width: 868px) {
+  /* 844–868 px 内逐渐减小留白，避免缩窄窗口时正文反而多出 24 px。 */
+  .knowledge-preview { padding: 32px max(24px, (100% - 796px) / 2) 56px; }
+  .markdown-body h1 { font-size: 1.75em; }
+}
+@media (max-width: 520px) {
+  .knowledge-preview { padding: 24px 20px 48px; }
+  .markdown-body h1 { font-size: 1.55em; }
+  .markdown-body h2 { font-size: 1.2em; }
+  .markdown-body h3 { font-size: 1.08em; }
+  .markdown-body .preview-zoomable-image { display: block; width: fit-content; max-width: 100%; margin-inline: auto; }
+  .markdown-body .preview-zoomable-image > img { display: block; }
+  .markdown-body table :is(th, td) { padding: 7px 9px; }
+}

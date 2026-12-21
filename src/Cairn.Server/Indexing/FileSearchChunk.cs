@@ -14,5 +14,6 @@ public sealed class FileSearchChunk
     public string ContentSha256 { get; set; } = "";
     public int ByteLength { get; set; }
     public NpgsqlTsVector SearchVector { get; set; } = null!;
+    public NpgsqlTsVector? TokenizedVector { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 }

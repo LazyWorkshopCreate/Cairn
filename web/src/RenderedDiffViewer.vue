@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import PreviewContentViewer from './preview/PreviewContentViewer.vue'
-import { type PreviewContentPayload } from './preview/documentEnhancer'
+import { releasePreviewDocument, type PreviewContentPayload } from './preview/documentEnhancer'
 import { applyPreviewEnhancements } from './preview/renderPreviewEnhancements'
 import { hasRelativeHistoricalAssets, highlightDiffBlocksInFrame, scrollToDiffBlock } from './preview/diffBlockLayer'
 import { PREVIEW_SANDBOX, renderPreviewHtml } from './desktop/preview'
@@ -58,10 +58,10 @@ const targetSrc = computed(() =>
 )
 
 const desktopBaseHtml = computed(() =>
-  shell ? renderPreviewHtml(props.baseText, props.nodeKind, props.theme, '') : undefined,
+  shell ? renderPreviewHtml(props.baseText, props.nodeKind, props.theme, '', undefined, props.wide) : undefined,
 )
 const desktopTargetHtml = computed(() =>
-  shell ? renderPreviewHtml(props.targetText, props.nodeKind, props.theme, '') : undefined,
+  shell ? renderPreviewHtml(props.targetText, props.nodeKind, props.theme, '', undefined, props.wide) : undefined,
 )
 
 const baseKey = computed(() =>
@@ -85,12 +85,14 @@ function bindImageErrorCheck(doc: Document | null | undefined): void {
 
 async function onFrameLoad(side: 'base' | 'target', event: Event): Promise<void> {
   const frame = event.target as HTMLIFrameElement
+  const expected = side === 'base' ? baseFrame : targetFrame
   await applyPreviewEnhancements(frame, {
     isMarkdown: props.nodeKind === 1,
     onOpenContent: payload => {
       contentViewer.value = payload
     },
   })
+  if (!frame.isConnected || expected.value !== frame) return
   highlightDiffBlocksInFrame(frame, side, props.blockDiffs)
   bindImageErrorCheck(frame.contentDocument)
 }
@@ -126,7 +128,13 @@ watch(
   },
 )
 
+for (const frame of [baseFrame, targetFrame]) {
+  watch(frame, (_, previous) => releasePreviewDocument(previous), { flush: 'sync' })
+}
+
 onBeforeUnmount(() => {
+  releasePreviewDocument(baseFrame.value)
+  releasePreviewDocument(targetFrame.value)
   contentViewer.value = null
 })
 </script>
@@ -322,7 +330,7 @@ onBeforeUnmount(() => {
   background: #eaf3ee;
   color: var(--accent, #0b6b5f);
 }
-.diff-icon-btn:focus-visible { outline: 2px solid #55ada5; outline-offset: 1px; }
+.diff-icon-btn:focus-visible { outline: 2px solid var(--control-focus, #0b6b5f); outline-offset: 2px; }
 .diff-icon-btn svg {
   width: 15px;
   height: 15px;

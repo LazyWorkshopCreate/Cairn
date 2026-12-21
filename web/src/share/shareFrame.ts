@@ -1,4 +1,4 @@
-import type { PreviewContentPayload } from '../preview/documentEnhancer'
+import { releasePreviewDocument, type PreviewContentPayload } from '../preview/documentEnhancer'
 import { applyPreviewEnhancements } from '../preview/renderPreviewEnhancements'
 
 const FRAME_STYLE_ID = 'knowledge-share-frame-style'
@@ -116,6 +116,7 @@ export function mountShareFrame(
 
   return () => {
     disposed = true
+    releasePreviewDocument(frame)
     frame.removeEventListener('load', onFrameLoad)
     window.removeEventListener('resize', onWindowResize)
     activeObserver?.disconnect()

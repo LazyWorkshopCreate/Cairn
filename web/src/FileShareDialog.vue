@@ -5,6 +5,8 @@ import { api, type FileNode } from './api'
 import { canHaveChildNodes } from './workbench/fileKind'
 import { confirmAction } from './dialog'
 import { errorText } from './desktop/errors'
+import { isDesktopShell, resolveServerUrl } from './platform'
+import { sessionStatus } from './desktop/session'
 import { canToggleShare, shareStatus, useShareExpiry } from './shared/shareState'
 import { layoutState } from './mobile/layout'
 
@@ -34,19 +36,44 @@ function endpoint() {
   return node.value ? base + '/files/nodes/' + node.value.id + '/shares' : base + '/shares'
 }
 
-function absoluteUrl(path: string) { return new URL(path, window.location.origin).href }
+const desktop = isDesktopShell()
+const desktopServerOrigin = ref('')
+async function ensureDesktopOrigin() {
+  if (!desktop || desktopServerOrigin.value) return desktopServerOrigin.value
+  try { desktopServerOrigin.value = (await sessionStatus()).server || '' }
+  catch { /* ignore when session status is unavailable */ }
+  return desktopServerOrigin.value
+}
+function absoluteUrl(path: string) { return resolveServerUrl(path, desktop ? desktopServerOrigin.value : null) }
+let showController: AbortController | null = null
+let showSeq = 0
 async function show(target: FileNode | null, workspace: string, workspaceName?: string) {
+  showController?.abort()
+  const controller = new AbortController()
+  showController = controller
+  const seq = ++showSeq
   node.value = target
-  targetName.value = target?.name ?? workspaceName ?? '知识库'
+  targetName.value = target?.name ?? workspaceName ?? '整个知识空间'
   workspaceId.value = workspace
   links.value = []
   error.value = ''; message.value = ''
   accessCode.value = ''; durationHours.value = '168'; includeSubpages.value = false
   visible.value = true
   busy.value = true
-  try { links.value = await api<ShareLink[]>(endpoint()) }
-  catch (cause) { error.value = errorText(cause, '无法载入分享记录。') }
-  finally { busy.value = false }
+  try {
+    if (desktop) await ensureDesktopOrigin()
+    if (seq !== showSeq || controller.signal.aborted) return
+    const result = await api<ShareLink[]>(endpoint(), { signal: controller.signal })
+    if (seq !== showSeq || controller.signal.aborted) return
+    links.value = result
+  }
+  catch (cause) {
+    if (seq !== showSeq || controller.signal.aborted) return
+    error.value = errorText(cause, '无法载入分享记录。')
+  }
+  finally {
+    if (seq === showSeq) busy.value = false
+  }
 }
 
 async function create() {
@@ -78,6 +105,7 @@ async function changeState(link: ShareLink, state: 'active' | 'paused' | 'disabl
 }
 
 async function copy(path: string) {
+  if (desktop) await ensureDesktopOrigin()
   try { await navigator.clipboard.writeText(absoluteUrl(path)); message.value = '链接已复制。' }
   catch { error.value = '复制失败，请手动选中链接。' }
 }
@@ -91,7 +119,7 @@ defineExpose({ show })
     <div class="file-share-dialog">
       <section>
         <h3>新建分享</h3>
-        <form class="file-share-form" @submit.prevent="create">
+        <form class="file-share-form" :class="{ 'is-workspace': !node }" @submit.prevent="create">
           <label>有效期<select v-model="durationHours"><option value="1">1 小时</option><option value="24">1 天</option><option value="168">7 天</option><option value="720">30 天</option><option value="">长期有效</option></select></label>
           <label>访问密码（可选）<input v-model="accessCode" type="password" minlength="6" maxlength="64" autocomplete="new-password" placeholder="至少 6 个字符" /></label>
           <label v-if="node" class="file-share-checkbox"><input v-model="includeSubpages" type="checkbox" :disabled="!canHaveChildNodes(node?.kind)" />包含子页面</label>
@@ -103,7 +131,7 @@ defineExpose({ show })
         <p v-if="!links.length && !busy" class="form-hint">暂无分享链接。</p>
         <div v-for="link in links" :key="link.id" class="file-share-row">
           <input :value="absoluteUrl(link.url)" readonly aria-label="分享链接" @focus="($event.target as HTMLInputElement).select()" />
-          <small>{{ shareStatus(link, shareTime) }} · {{ link.requiresCode ? '需要密码' : '无需密码' }} · {{ link.includeSubpages ? '包含子页面' : '仅当前页面' }} · {{ link.expiresAt ? `到期 ${new Date(link.expiresAt).toLocaleString()}` : '长期有效' }}</small>
+          <small>{{ shareStatus(link, shareTime) }} · {{ link.requiresCode ? '需要密码' : '无需密码' }} · {{ !node ? '整个知识空间' : link.includeSubpages ? '包含子页面' : '仅当前页面' }} · {{ link.expiresAt ? `到期 ${new Date(link.expiresAt).toLocaleString()}` : '长期有效' }}</small>
           <div class="file-share-actions">
             <button class="text-button" :disabled="busy" @click="copy(link.url)">复制</button>
             <button v-if="canToggleShare(link, shareTime)" class="text-button" :disabled="busy" @click="changeState(link, link.pausedAt ? 'active' : 'paused')">{{ link.pausedAt ? '恢复' : '暂停' }}</button>

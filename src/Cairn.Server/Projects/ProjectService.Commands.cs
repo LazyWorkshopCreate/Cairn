@@ -32,6 +32,8 @@ public sealed partial class ProjectService
             }));
             db.ProjectClosures.Add(new ProjectClosure { AncestorId = project.Id, DescendantId = project.Id, Depth = 0 });
             await ChangeLinksAsync(source, project.Id, Ids(request.WorkspaceIds), [], Ids(request.SiteIds), [], token);
+            await db.SaveChangesAsync(token);
+            await SearchDocs.UpsertProjectAsync(project.Id, token);
             return project;
         }, ct);
 
@@ -47,9 +49,10 @@ public sealed partial class ProjectService
         {
             var project = existing!;
             var name = request.Name is null ? project.Name : Name(request.Name);
+            var nameChanged = project.Name != name;
             var description = request.Description is null ? project.Description : Description(request.Description);
-            var metadataChanged = project.Name != name || project.Description != description;
-            if (project.Name != name) await RequireUniqueNameAsync(project.ParentId, projectId, name, token);
+            var metadataChanged = nameChanged || project.Description != description;
+            if (nameChanged) await RequireUniqueNameAsync(project.ParentId, projectId, name, token);
             project.Name = name;
             project.NormalizedName = name.ToUpperInvariant();
             project.Description = description;
@@ -58,6 +61,14 @@ public sealed partial class ProjectService
             if (!metadataChanged && !linksChanged) throw new TrackingException(422, "no_changes");
             project.MetadataVersion++;
             project.UpdatedAt = clock.GetUtcNow();
+            if (metadataChanged)
+            {
+                await db.SaveChangesAsync(token);
+                if (nameChanged)
+                    await SearchDocs.RefreshProjectSubtreePathsAsync(projectId, token);
+                else
+                    await SearchDocs.UpsertProjectAsync(projectId, token);
+            }
             return project;
         }, ct);
 
@@ -81,6 +92,8 @@ public sealed partial class ProjectService
                 await db.TaskAttachments
                     .Where(a => a.ProjectId == projectId && a.ScopeKind == "staged")
                     .ExecuteUpdateAsync(s => s.SetProperty(a => a.ExpiresAt, now), token);
+                await db.SaveChangesAsync(token);
+                await SearchDocs.DeleteProjectSubtreeAsync(projectId, token);
                 return project;
             }, ct);
 

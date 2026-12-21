@@ -41,12 +41,17 @@ async function mount(overrides: Partial<BrowserAuthConfig>, path = '/knowledge')
   document.body.append(root)
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [{ path: '/knowledge', component: { render: () => null } }],
+    routes: [
+      { path: '/', name: 'home', component: { render: () => null } },
+      { path: '/welcome', name: 'welcome', component: { render: () => null } },
+      { path: '/login', name: 'login', component: { render: () => null } },
+      { path: '/knowledge', name: 'knowledge', component: { render: () => null } },
+    ],
   })
   await router.push(path)
   app = createApp(CairnApp).use(router)
   app.mount(root)
-  return { root, config }
+  return { root, router, config }
 }
 
 it('shows OIDC login and a localized callback error while keeping browser pairing available', async () => {
@@ -63,6 +68,15 @@ it('hides the OIDC option in PersonalLocal mode', async () => {
   const { root } = await mount({ oidcEnabled: false, oidcLoginUrl: null })
   await vi.waitFor(() => expect(root.textContent).toContain('继续配对'))
   expect(root.querySelector('a.oidc-login')).toBeNull()
+  expect(root.querySelector('h1')?.textContent).toBe('配对此浏览器')
+  expect(root.querySelector('nav, .workbench, #module-navigation')).toBeNull()
+  expect(root.textContent).not.toContain('LocalOwner')
+  const input = root.querySelector<HTMLInputElement>('#pairing-link')!
+  input.value = '/knowledge'
+  input.dispatchEvent(new Event('input'))
+  root.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+  await vi.waitFor(() => expect(root.querySelector('[role=alert]')?.id).toBe(input.getAttribute('aria-describedby')))
+  expect(request.mock.calls.map(([path]) => path)).toEqual(['/v1/auth/config'])
 })
 
 it('requires an explicit recovery click after logout, including on reload', async () => {
@@ -113,4 +127,77 @@ it.each([
   const { root } = await mount({ canonicalOrigin, oidcLoginUrl })
   await vi.waitFor(() => expect(root.textContent).toContain('继续配对'))
   expect(root.querySelector('a.oidc-login')).toBeNull()
+})
+
+it('separates transient /v1/auth/config failures from #pairing-link errors and offers retry', async () => {
+  request.mockRejectedValueOnce(new Error('服务暂不可用'))
+  const root = document.createElement('div')
+  document.body.appendChild(root)
+  const { createApp } = await import('vue')
+  const { createRouter, createMemoryHistory } = await import('vue-router')
+  const { default: AppComponent } = await import('./App.vue')
+  const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
+  await router.push('/')
+  const app = createApp(AppComponent)
+  app.use(router).mount(root)
+  await vi.waitFor(() => expect(root.querySelector('.pairing-config-error')?.textContent).toContain('服务暂不可用'))
+  expect(root.querySelector('#pairing-error')).toBeNull()
+  expect(root.querySelector('#pairing-link')?.getAttribute('aria-describedby')).toBeNull()
+  const retryBtn = [...root.querySelectorAll('button')].find(b => b.textContent?.trim() === '重试')!
+  expect(retryBtn).toBeDefined()
+  retryBtn.click()
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2))
+  app.unmount()
+  root.remove()
+})
+
+it('renders LandingView on unauthenticated / with zero workspace fetch and opens /login on pair click', async () => {
+  const { root, router } = await mount({ oidcEnabled: false, oidcLoginUrl: null }, '/')
+  await vi.waitFor(() => expect(root.querySelector('.cairn-landing h1')?.textContent).toContain('一座只属于你的个人知识'))
+  expect(request.mock.calls.map(([path]) => path)).toEqual(['/v1/auth/config'])
+  const pairBtn = [...root.querySelectorAll<HTMLButtonElement>('.hero-ctas button')]
+    .find(btn => btn.textContent?.trim() === '配对此浏览器')!
+  pairBtn.click()
+  await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('login'))
+  await vi.waitFor(() => expect(root.querySelector('h1')?.textContent).toBe('配对此浏览器'))
+  expect(root.querySelector('.pairing-welcome-link a')?.getAttribute('href')).toBe('/welcome')
+})
+
+it('renders LandingView on / in PersonalOidc mode and falls back to pairing-guide on oidc_error', async () => {
+  const landing = await mount({ loopbackBootstrap: true }, '/')
+  await vi.waitFor(() => expect(landing.root.querySelector('.cairn-landing')).not.toBeNull())
+  const oidcLinks = [...landing.root.querySelectorAll<HTMLAnchorElement>('a.oidc-login')]
+  expect(oidcLinks).toHaveLength(1)
+  expect(oidcLinks[0]!.textContent?.trim()).toBe('使用 OIDC 登录')
+  expect(new URL(oidcLinks[0]!.href).searchParams.get('returnTo')).toBeNull()
+  expect([...landing.root.querySelectorAll('button')].filter(btn => btn.textContent?.trim() === '使用本机恢复登录')).toHaveLength(1)
+  expect(request).not.toHaveBeenCalledWith('/v1/auth/bootstrap')
+  app!.unmount()
+  app = undefined
+  landing.root.remove()
+
+  const failed = await mount({ loopbackBootstrap: true }, '/?oidc_error=access_denied')
+  await vi.waitFor(() => expect(failed.root.querySelector('.pairing-guide')).not.toBeNull())
+  expect(failed.root.querySelector('.cairn-landing')).toBeNull()
+  expect(failed.root.querySelector('[role=alert]')?.textContent).toContain('OIDC 登录被拒绝')
+})
+
+it('auto-bootstraps direct loopback PersonalLocal on / and redirects to /knowledge', async () => {
+  const { root, router } = await mount({ oidcEnabled: false, oidcLoginUrl: null, loopbackBootstrap: true }, '/')
+  await vi.waitFor(() => expect(root.textContent).toContain('退出登录'))
+  expect(router.currentRoute.value.path).toBe('/knowledge')
+  expect(request).toHaveBeenCalledWith('/v1/auth/bootstrap')
+})
+
+it('keeps /welcome visible when authenticated and enters /knowledge on CTA click', async () => {
+  const { root, router } = await mount({ paired: true, loopbackBootstrap: true }, '/knowledge')
+  await vi.waitFor(() => expect(root.textContent).toContain('退出登录'))
+  await router.push('/welcome')
+  await vi.waitFor(() => expect(root.querySelector('.cairn-landing')).not.toBeNull())
+  expect(router.currentRoute.value.name).toBe('welcome')
+  const enterBtn = root.querySelector<HTMLButtonElement>('.cairn-landing .hero-ctas button.btn-primary')!
+  expect(enterBtn.textContent?.trim()).toBe('进入工作台')
+  enterBtn.click()
+  await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/knowledge'))
+  await vi.waitFor(() => expect(root.textContent).toContain('退出登录'))
 })

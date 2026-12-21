@@ -2,11 +2,12 @@ import { createApp, h, nextTick, type App } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DiscussionList, DiscussionThread } from './discussions'
 
-const mocks = vi.hoisted(() => ({ listDiscussions: vi.fn() }))
+const mocks = vi.hoisted(() => ({ listDiscussions: vi.fn(), createDiscussion: vi.fn() }))
 
 vi.mock('./discussions', async importOriginal => ({
   ...await importOriginal<typeof import('./discussions')>(),
   listDiscussions: mocks.listDiscussions,
+  createDiscussion: mocks.createDiscussion,
 }))
 
 import DiscussionPanel from './DiscussionPanel.vue'
@@ -53,6 +54,7 @@ describe('DiscussionPanel thread card keyboard scoping', () => {
 
   beforeEach(() => {
     mocks.listDiscussions.mockReset()
+    mocks.createDiscussion.mockReset()
     const list: DiscussionList = {
       revisionId: 'rev-1',
       items: [thread()],
@@ -95,6 +97,45 @@ describe('DiscussionPanel thread card keyboard scoping', () => {
     expect(card).not.toBeNull()
     return { card: card!, activated }
   }
+
+  it.each(['success', 'error'])('ignores a late filter %s even if transport did not cancel', async outcome => {
+    await mount()
+    let finish!: () => void
+    mocks.listDiscussions.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      finish = () => outcome === 'success' ? resolve({ items: [], unresolvedCount: 0, orphanedCount: 0 })
+        : reject(new Error('过期的错误'))
+    }))
+    const tabs = host!.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    tabs[1].click()
+    await flushUi()
+    const pending = mocks.listDiscussions.mock.calls.at(-1)![4].signal
+    tabs[0].click()
+    await flushUi()
+    expect(pending.aborted).toBe(true)
+    finish()
+    await flushUi()
+    expect(host!.textContent).toContain('第一条评论')
+    expect(host!.textContent).not.toContain('过期的错误')
+  })
+
+  it('retains an unsent comment on error and refreshes only once after a successful retry', async () => {
+    await mount()
+    const input = host!.querySelector<HTMLTextAreaElement>('[aria-label="新建讨论"]')!
+    const send = host!.querySelector<HTMLButtonElement>('.discussion-composer .primary-button')!
+    input.value = '记得带上地图'
+    input.dispatchEvent(new Event('input'))
+    await nextTick()
+    mocks.createDiscussion.mockRejectedValueOnce(new Error('稍后重试'))
+    send.click()
+    await flushUi()
+    expect(input.value).toBe('记得带上地图')
+    expect(mocks.listDiscussions).toHaveBeenCalledTimes(1)
+    mocks.createDiscussion.mockResolvedValueOnce(thread())
+    send.click()
+    await flushUi()
+    expect(input.value).toBe('')
+    expect(mocks.listDiscussions).toHaveBeenCalledTimes(2)
+  })
 
   it('activates the thread card when the card itself receives Enter or Space', async () => {
     const { card, activated } = await mount()

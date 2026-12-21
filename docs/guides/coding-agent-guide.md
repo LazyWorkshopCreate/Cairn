@@ -59,7 +59,7 @@
 
 | 目录 / 文件 | 定位与维护规则 |
 | --- | --- |
-| [README.md](../../README.md) / [README.zh-CN.md](../../README.zh-CN.md) | 仓库中英双语首页：产品定位、核心能力、快速开始、目录概览与文档导航 |
+| [README.md](../../README.md) | 仓库首页：产品定位、核心目标、目录概览与顶层文档导航 |
 | [AGENTS.md](../../AGENTS.md) | 仓库级强制工程、安全、文档与验证规范（**纯英文**） |
 | [docs/README.md](../README.md) | 全仓文档**唯一权威总索引**，仅收录活跃指南、常青架构/路线、ADR 与真实在途/待发版专题 |
 | `docs/guides/` | 开发者与 Coding Agent 协作、环境与文档治理指南 |

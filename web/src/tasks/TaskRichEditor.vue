@@ -287,6 +287,7 @@ defineExpose({
               <SourceEditor
                 ref="editorRef"
                 :model-value="modelValue"
+                :label="contextLabel"
                 :language="format"
                 :readonly="disabled"
                 :line-wrapping="compact ? true : lineWrapping"

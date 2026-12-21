@@ -57,7 +57,64 @@ export function securitySourceLabel(source: string): string {
   if (source === 'llm') return '模型研判'
   return source
 }
-export interface SearchHit { type: string; workspaceId: string | null; siteId: string | null; fileNodeId: string | null; path: string | null; name: string; description: string; humanTags: string[]; generatedTags: string[]; summary: string | null; securityRiskLevel?: string }
+export interface SearchHit {
+  type: string
+  workspaceId: string | null
+  siteId: string | null
+  fileNodeId: string | null
+  path: string | null
+  name: string
+  description?: string
+  humanTags?: string[]
+  generatedTags?: string[]
+  tags?: string[]
+  summary?: string | null
+  securityRiskLevel?: string
+  score?: number
+  snippet?: string | null
+  highlightTerms?: string[]
+  pagePath?: string | null
+  headingPath?: string | null
+  status?: string | null
+  projectId?: string | null
+  requirementId?: string | null
+  taskId?: string | null
+  updatedAt?: string | null
+}
+
+export interface SearchQueryParams {
+  q?: string
+  tag?: string
+  type?: string
+  cursor?: string | null
+  limit?: number
+  includeSnippets?: boolean
+  workspaceId?: string
+}
+
+export interface SearchResponse {
+  results: SearchHit[]
+  totalReturned?: number
+  nextCursor: string | null
+  hasMore: boolean
+}
+
+export function buildSearchQuery(params: SearchQueryParams): URLSearchParams {
+  const qs = new URLSearchParams()
+  if (params.q?.trim()) qs.set('q', params.q.trim())
+  if (params.tag?.trim()) qs.set('tag', params.tag.trim())
+  if (params.type?.trim()) qs.set('type', params.type.trim())
+  if (params.workspaceId?.trim()) qs.set('workspaceId', params.workspaceId.trim())
+  if (params.limit !== undefined) qs.set('limit', String(params.limit))
+  if (params.includeSnippets !== undefined) qs.set('includeSnippets', String(params.includeSnippets))
+  if (params.cursor?.trim()) qs.set('cursor', params.cursor.trim())
+  return qs
+}
+
+export function searchResources(params: SearchQueryParams, init?: ApiRequestInit): Promise<SearchResponse> {
+  const qs = buildSearchQuery(params)
+  return api<SearchResponse>(`/v1/search?${qs.toString()}`, init)
+}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public error?: string, public field?: string,
@@ -221,5 +278,7 @@ async function request(path: string, options?: ApiRequestInit): Promise<Response
 
 export const fileUrl = (workspaceId: string, path: string) =>
   `/v1/workspaces/${workspaceId}/files/${path.split('/').map(encodeURIComponent).join('/')}`
+export const fileContentUrl = (workspaceId: string, nodeId: string) =>
+  `/v1/workspaces/${encodeURIComponent(workspaceId)}/files/nodes/${encodeURIComponent(nodeId)}/content`
 export const previewUrl = (workspaceId: string, path: string) =>
   `/v1/workspaces/${workspaceId}/previews/${path.split('/').map(encodeURIComponent).join('/')}`

@@ -33,7 +33,11 @@ internal static class DataDirectory
     internal static void CreatePrivate(string path)
     {
         if (OperatingSystem.IsWindows()) Directory.CreateDirectory(path);
-        else Directory.CreateDirectory(path, DirectoryMode);
+        else
+        {
+            Directory.CreateDirectory(path, DirectoryMode);
+            File.SetUnixFileMode(path, DirectoryMode);
+        }
     }
 
     internal static FileStream Acquire(string directory)

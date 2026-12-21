@@ -66,7 +66,7 @@ internal static class IdentityServiceCollectionExtensions
                     var direct = auth.CanUseLoopback(context.Request, origins);
                     if (!Guid.TryParse(principal?.FindFirstValue("cairn_session_id"), out var sessionId)
                         || !trustedOrigin
-                        || context.Request.Headers["Sec-Fetch-Site"] == "none"
+                        || context.Request.Headers["Sec-Fetch-Site"].ToString() is "none" or "cross-site"
                         || !Guid.TryParse(principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var ownerId)
                         || !await db.WebSessions.AnyAsync(session => session.Id == sessionId && session.UserId == ownerId
                             && (session.LoginMethod != "loopback" || direct)

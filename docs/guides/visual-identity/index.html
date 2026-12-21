@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Cairn · 视觉设计手册</title>
+  <link rel="icon" href="assets/favicon.svg">
+  <link rel="stylesheet" href="tokens.css">
+  <link rel="stylesheet" href="guide.css">
+</head>
+<body class="cairn-spec">
+  <header class="mast">
+    <div class="wrap">
+      <h1><img src="assets/mark.svg" alt="Cairn" width="24" height="24">视觉设计手册</h1>
+      <nav aria-label="手册章节">
+        <a href="#identity">标志</a><a href="#color">色彩</a><a href="#type">排版</a><a href="#examples">应用</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section id="identity">
+      <header class="heading">
+        <h2><span>01</span> 标志与图标</h2>
+        <a class="download" href="assets/icon.svg" target="_blank" rel="noopener" download="cairn-icon.svg">应用图标 SVG</a>
+      </header>
+      <div class="cover">
+        <div>
+          <img class="logotype" src="assets/cairn.svg" alt="Cairn">
+          <p>三块路标石错落相叠，勾出字母 C。<br>字母 i 上的一点，也是一颗小石头。</p>
+        </div>
+        <img class="tile" src="assets/icon.svg" alt="松绿底、两块白石与浅金顶石组成的应用图标">
+      </div>
+      <div class="variants">
+        <figure>
+          <div class="sample space"><div><img src="assets/cairn.svg" alt="横标四周各留出高度的四分之一"></div></div>
+          <figcaption><a href="assets/cairn.svg" target="_blank" rel="noopener" download>横标</a> · 最小 82 × 24 px，留白 ≥ 高度的 ¼</figcaption>
+        </figure>
+        <figure>
+          <div class="sample dark"><img src="assets/cairn-inverse.svg" alt="深底横标"></div>
+          <figcaption><a href="assets/cairn-inverse.svg" target="_blank" rel="noopener" download>深底版</a> · 保留浅金色顶石</figcaption>
+        </figure>
+        <figure>
+          <div class="sample mono"><img src="assets/mark-mono.svg" alt="单色路标石"><img src="assets/mark.svg" alt="标准路标石"></div>
+          <figcaption><a href="assets/mark-mono.svg" target="_blank" rel="noopener" download>单色</a> / <a href="assets/mark.svg" target="_blank" rel="noopener" download>标准</a> · 图形最小 24 px</figcaption>
+        </figure>
+      </div>
+      <div class="scale">
+        <strong>实际尺寸</strong>
+        <div class="sizes">
+          <span><img width="16" height="16" src="assets/favicon.svg" alt="">16</span>
+          <span><img width="20" height="20" src="assets/favicon.svg" alt="">20</span>
+          <span><img width="24" height="24" src="assets/icon.svg" alt="">24</span>
+          <span><img width="32" height="32" src="assets/icon.svg" alt="">32</span>
+          <span><img width="48" height="48" src="assets/icon.svg" alt="">48</span>
+          <span><img width="64" height="64" src="assets/icon.svg" alt="">64</span>
+        </div>
+        <p>16–23 px 用<a href="assets/favicon.svg" target="_blank" rel="noopener" download>小尺寸版</a>，放宽石缝。<br>24 px 起用标准版，保留原有圆角。</p>
+      </div>
+      <footer>Cairn　视觉设计手册 <span>01 / 04</span></footer>
+    </section>
+
+    <section id="color">
+      <header class="heading">
+        <h2><span>02</span> 品牌色与界面色</h2>
+        <a class="download" href="tokens.css" target="_blank" rel="noopener" download="cairn-tokens.css">设计变量 CSS</a>
+      </header>
+      <div class="swatches">
+        <div style="--swatch:var(--brand-pine)"><b>松绿</b><code>#0B6B5F</code><span>主操作 · 中石与底石</span></div>
+        <div style="--swatch:var(--brand-ink)"><b>墨绿</b><code>#102E2A</code><span>字标 · 深色背景</span></div>
+        <div style="--swatch:var(--brand-ochre)"><b>赭金</b><code>#D8760A</code><span>浅底顶石</span></div>
+        <div style="--swatch:var(--brand-gold)"><b>浅金</b><code>#FFC169</code><span>深底顶石</span></div>
+        <div style="--swatch:var(--brand-paper)"><b>纸白</b><code>#FBF8F1</code><span>封面 · 展示底</span></div>
+      </div>
+      <div class="columns">
+        <div>
+          <h3>阅读层次</h3>
+          <dl class="tones">
+            <div><dt><i style="background:var(--ink)"></i>标题</dt><dd><code>#16181D</code>白底　17.76∶1</dd></div>
+            <div><dt><i style="background:var(--ink-2)"></i>正文</dt><dd><code>#353B44</code>白底　11.29∶1</dd></div>
+            <div><dt><i style="background:var(--muted)"></i>辅助文字</dt><dd><code>#6B7280</code>白底　4.83∶1</dd></div>
+            <div><dt><i style="background:var(--canvas)"></i>画布</dt><dd><code>#F7F8F8</code>配白色阅读面</dd></div>
+            <div><dt><i style="background:var(--line)"></i>分隔线</dt><dd><code>#E7E9EC</code>仅用于分组</dd></div>
+          </dl>
+        </div>
+        <div>
+          <h3>交互与反馈</h3>
+          <dl class="tones">
+            <div><dt><i style="background:var(--accent)"></i>主按钮</dt><dd><code>#0B6B5F</code>白字　6.40∶1</dd></div>
+            <div><dt><i style="background:var(--accent-hover)"></i>悬停</dt><dd><code>#07554B</code>白字　8.71∶1</dd></div>
+            <div><dt><i style="background:var(--accent-soft)"></i>选中底色</dt><dd><code>#EDF4F1</code>松绿字　5.73∶1</dd></div>
+            <div><dt><i style="background:var(--control-edge)"></i>输入边界</dt><dd><code>#758781</code>白底　3.79∶1</dd></div>
+            <div><dt><i style="background:var(--danger)"></i>危险操作</dt><dd><code>#B42318</code>白字　6.57∶1</dd></div>
+          </dl>
+        </div>
+      </div>
+      <p class="note">普通文字对比度目标 ≥ 4.5∶1，必要图形与控件边界 ≥ 3∶1。金色只点亮顶石，业务状态同时用文字和形状说明。</p>
+      <footer>Cairn　视觉设计手册 <span>02 / 04</span></footer>
+    </section>
+
+    <section id="type">
+      <header class="heading">
+        <h2><span>03</span> 排版与控件</h2>
+        <span class="folio-label">界面密度　/　单位 px</span>
+      </header>
+      <div class="columns">
+        <div>
+          <h3>文字层级 <small>字号 / 行高</small></h3>
+          <dl class="type-list">
+            <div><dt class="title-text">溪谷环线</dt><dd>桌面标题　15 / 20</dd></div>
+            <div><dt class="reading">过木桥，沿溪向北。</dt><dd>阅读正文　16 / 26</dd></div>
+            <div><dt class="body-text">收起已完成的任务</dt><dd>桌面列表　13 / 19</dd></div>
+            <div><dt class="meta">今天 09:40 更新</dt><dd>辅助信息　12 / 18</dd></div>
+            <div><dt><code>trail-notes.md</code></dt><dd>代码　13 / 20</dd></div>
+          </dl>
+          <p>优先使用本机无衬线字体。手机输入与正文用 16 px，提示用 14 px。数字列右对齐，路径使用等宽字。</p>
+        </div>
+        <div>
+          <h3>按钮与焦点 <small>桌面常规高度 34</small></h3>
+          <figure class="states" aria-label="主按钮的四种视觉状态">
+            <div><span>保存</span>常态</div><div><span>保存</span>悬停</div>
+            <div><span>保存</span>焦点</div><div><span>保存</span>禁用</div>
+          </figure>
+          <div class="messages">
+            <div class="selected">✓　已保存到本机，待同步 2 项</div>
+            <div class="warning">提示　当前为历史版本，仅可查看</div>
+            <div class="error">错误　保存失败，请保留当前内容并重试</div>
+          </div>
+          <p>键盘焦点用 2 px 实色外框，外偏移 2 px。错误写清对象和下一步。开启减少动态后取消过渡。</p>
+        </div>
+      </div>
+      <div class="columns metrics">
+        <div>
+          <h3>间距 <small>控件圆角 6 · 弹窗圆角 10</small></h3>
+          <div class="ruler">
+            <span style="--n:4">4</span><span style="--n:8">8</span><span style="--n:12">12</span>
+            <span style="--n:16">16</span><span style="--n:24">24</span><span style="--n:32">32</span>
+          </div>
+        </div>
+        <div>
+          <h3>工具图标 <small>24 × 24 · 线宽 1.8</small></h3>
+          <div class="glyphs">
+            <a href="assets/ui/knowledge.svg" target="_blank" rel="noopener" download><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q8 3 2.75 4.5V19Q8 17.5 12 20.5 16 17.5 21.25 19V4.5Q16 3 12 6V20.5"/></svg>知识库</a>
+            <a href="assets/ui/tasks.svg" target="_blank" rel="noopener" download><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 2.5 2.5L10 4M13 7h8M3 16l2.5 2.5L10 13M13 16h8"/></svg>任务</a>
+            <a href="assets/ui/sites.svg" target="_blank" rel="noopener" download><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M8.5 9v11M12.5 13h5M12.5 16h3"/></svg>站点</a>
+            <a href="assets/ui/settings.svg" target="_blank" rel="noopener" download><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>设置</a>
+            <a href="assets/ui/search.svg" target="_blank" rel="noopener" download><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.25"/><path d="m16 16 5 5"/></svg>搜索</a>
+            <a href="assets/ui/add.svg" target="_blank" rel="noopener" download><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>新建</a>
+          </div>
+        </div>
+      </div>
+      <footer>Cairn　视觉设计手册 <span>03 / 04</span></footer>
+    </section>
+
+    <section id="examples">
+      <header class="heading">
+        <h2><span>04</span> 工作台应用</h2>
+        <span class="folio-label">设计示意 · 虚构内容</span>
+      </header>
+      <div class="examples">
+        <figure>
+          <div class="desktop" role="img" aria-label="桌面工作台示意（A 合并侧栏），左侧统一侧栏包含品牌横标、搜索入口、模块导航、空间与文件树，右侧展示文档正文">
+            <div class="tab"><img src="assets/favicon.svg" alt="" width="16" height="16">溪谷环线 · Cairn</div>
+            <div class="workspace">
+              <div class="sidebar-combined">
+                <div class="sidebar-brand"><img src="assets/cairn.svg" width="82" height="24" alt=""></div>
+                <span class="search"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.25"/><path d="m16 16 5 5"/></svg>搜索…</span>
+                <div class="nav-list">
+                  <span class="selected"><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6Q8 3 2.75 4.5V19Q8 17.5 12 20.5 16 17.5 21.25 19V4.5Q16 3 12 6V20.5"/></svg>知识库</span>
+                  <span><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 7 2.5 2.5L10 4M13 7h8M3 16l2.5 2.5L10 13M13 16h8"/></svg>任务</span>
+                  <span><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M8.5 9v11M12.5 13h5M12.5 16h3"/></svg>站点</span>
+                  <span><svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7h3m6 0h9M3 17h9m6 0h3"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>设置</span>
+                </div>
+                <div class="tree">
+                  <b>山野手记 <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg></b>
+                  <span>⌄　步道笔记</span>
+                  <span class="selected">溪谷环线</span>
+                  <span>松林小径</span>
+                  <span>行前清单</span>
+                </div>
+              </div>
+              <div class="document">
+                <strong>溪谷环线 <span>编辑</span></strong>
+                <div>
+                  <b>从木桥出发</b>
+                  <p>沿溪向北，第二个弯有一座石堆。回程穿过山脊上的松林。</p>
+                  <h4>下次出发前</h4>
+                  <span>✓　保存离线地图</span>
+                  <span>□　补充水源位置</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <figcaption><b>桌面（A 合并侧栏）</b>　左侧合并横标（24 px 高）、搜索、模块导航与文件树。图标、紧凑和常规控件高度依次为 26、28、34 px。</figcaption>
+        </figure>
+        <figure>
+          <div class="mobile" data-layout="compact" role="img" aria-label="手机工作台示意，单栏展示文档，顶栏优先提供返回、标题和更多操作，底部有四项导航">
+            <div class="phone-head"><span>‹ 返回</span><b>溪谷环线</b><span>•••</span></div>
+            <div class="document">
+              <div>
+                <b>从木桥出发</b>
+                <p>沿溪向北，第二个弯有一座石堆。回程穿过山脊上的松林。</p>
+                <h4>下次出发前</h4>
+                <span>✓　保存离线地图</span>
+                <span>□　补充水源位置</span>
+              </div>
+            </div>
+            <div class="phone-foot"><span>知识库</span><span>任务</span><span>站点</span><span>设置</span></div>
+          </div>
+          <figcaption><b>手机</b>　保留当前标题，热区至少 44 × 44 px，主要按钮高 48 px 起。</figcaption>
+        </figure>
+      </div>
+      <p class="note">宽屏保留导航与内容，中屏优先双栏。宽度 ≤ 760 px 时使用单列。761–1023 px 的粗指针设备在高度低于 520 px 时也使用单列。</p>
+      <footer>Cairn　视觉设计手册 <span>04 / 04</span></footer>
+    </section>
+  </main>
+
+  <aside class="files" aria-label="设计文件">
+    <div class="wrap">
+      <img src="assets/cairn-inverse.svg" alt="Cairn" width="123" height="36">
+      <div>
+        <a href="exports/favicon.png" target="_blank" rel="noopener" download="cairn-16.png">16 px PNG</a>
+        <a href="exports/icon.png" target="_blank" rel="noopener" download="cairn-512.png">512 px PNG</a>
+        <a href="exports/icon.ico" target="_blank" rel="noopener" download="cairn.ico">ICO</a>
+        <a href="exports/icon.icns" target="_blank" rel="noopener" download="cairn.icns">ICNS</a>
+        <a href="README.md" target="_blank" rel="noopener">标志规范</a>
+        <a href="interface.md" target="_blank" rel="noopener">界面规范</a>
+      </div>
+    </div>
+  </aside>
+</body>
+</html>

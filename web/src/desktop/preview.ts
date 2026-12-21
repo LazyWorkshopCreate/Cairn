@@ -1,4 +1,5 @@
 import MarkdownIt from 'markdown-it'
+import previewStyleUrl from '../preview/documentEnhancer.css?url&no-inline'
 import { sanitizeHtmlWithDom } from '../preview/domSanitize'
 import { markdownBreakTagPlugin } from '../preview/markdownBreakTag'
 import { markdownMathPlugin } from './markdownMath'
@@ -159,7 +160,8 @@ export function renderPreviewHtml(
   kind: number,
   theme: 'light' | 'dark' | 'system' = 'light',
   assetBase = 'cairn-asset://localhost/',
-  images: Record<string, string> = {}
+  images: Record<string, string> = {},
+  wide = false
 ): string {
   const markdown = new MarkdownIt({ html: false, linkify: false, breaks: false })
     .use(markdownMathPlugin)
@@ -176,10 +178,12 @@ export function renderPreviewHtml(
   const csp = "default-src 'none'; script-src 'none'; style-src 'self'; font-src 'self'; " +
     `img-src ${cspSources.map(source => `${source} `).join('')}data:; ` +
     "connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
-  return `<!doctype html><html lang="zh-CN" class="theme-${theme}"><head><meta charset="utf-8" />` +
+  return `<!doctype html><html lang="zh-CN" class="theme-${theme}${wide ? ' preview-wide' : ''}"><head><meta charset="utf-8" />` +
     `<meta http-equiv="Content-Security-Policy" content="${csp}" />` +
     `<link rel="stylesheet" href="/markdown-theme-${theme}.css" />` +
     `<link rel="stylesheet" href="/katex.min.css" />` +
     `<link rel="stylesheet" href="/desktop-preview.css" />` +
+    // 本地 srcdoc 禁用内联样式。沿用增强器的标识，避免再插入被 CSP 拦截的 style。
+    `<link id="preview-enhance-style" rel="stylesheet" href="${previewStyleUrl}" />` +
     `</head><body><article class="knowledge-preview markdown-body">${safe}</article></body></html>`
 }

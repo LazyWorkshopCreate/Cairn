@@ -164,6 +164,7 @@ defineExpose({ load, dashboard, busy })
 <style scoped>
 .overview {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
   min-width: 0;
 }
@@ -210,6 +211,8 @@ defineExpose({ load, dashboard, busy })
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
   gap: 10px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 12px;
 }
 
 .kpi-tile {
@@ -217,9 +220,10 @@ defineExpose({ load, dashboard, busy })
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
-  padding: 12px 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
+  padding: 10px;
+  min-width: 0;
+  border: 0;
+  border-radius: var(--control-radius);
   background: var(--surface);
   color: var(--ink);
   text-align: left;
@@ -227,8 +231,7 @@ defineExpose({ load, dashboard, busy })
 }
 
 .kpi-tile:hover {
-  border-color: #b6d3cf;
-  background: var(--accent-wash);
+  background: var(--canvas);
 }
 
 .kpi-top {
@@ -253,13 +256,13 @@ defineExpose({ load, dashboard, busy })
   padding: 1px 6px;
   border-radius: 5px;
   background: #f3f4f6;
-  color: var(--muted);
+  color: var(--ink-2);
   font-size: 10.5px;
   font-weight: 550;
 }
 
 .kpi-value {
-  font-size: 24px;
+  font-size: 30px;
   line-height: 1.15;
   font-weight: 700;
   font-variant-numeric: tabular-nums;

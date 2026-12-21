@@ -182,10 +182,14 @@ describe('desktop preview security boundary', () => {
     expect(parsed.body.textContent).toContain('$50 到 $100')
   })
 
-  it('aligns local desktop preview typography to 14px via external CSS without relaxing style-src CSP', () => {
+  it('aligns local desktop preview typography to 16px via external CSS without relaxing style-src CSP', () => {
     const lightHtml = renderPreviewHtml('# 标题\n\n正文', 1, 'light')
     expect(lightHtml).toContain('<html lang="zh-CN" class="theme-light">')
     expect(lightHtml).toContain('<link rel="stylesheet" href="/desktop-preview.css" />')
+    const preview = new DOMParser().parseFromString(lightHtml, 'text/html')
+    const helpers = preview.querySelector('link#preview-enhance-style[rel=stylesheet]')
+    expect(helpers?.getAttribute('href')).toMatch(/^\/[^/].*\.css/)
+    expect(preview.querySelector('style, script')).toBeNull()
     expect(lightHtml).toContain('<body><article class="knowledge-preview markdown-body">')
     expect(lightHtml).toContain("style-src 'self'")
     expect(lightHtml).not.toContain("'unsafe-inline'")
@@ -196,7 +200,8 @@ describe('desktop preview security boundary', () => {
 
     const desktopCss = readFileSync(resolve(__dirname, '../../public/desktop-preview.css'), 'utf8')
     expect(desktopCss).toContain('.markdown-body')
-    expect(desktopCss).toContain('font-size: 14px;')
+    expect(desktopCss).toContain('font-size: 16px;')
+    expect(renderPreviewHtml('# 宽屏', 1, 'light', '', {}, true)).toContain('class="theme-light preview-wide"')
   })
 
   it('supports attribute-less br tags in markdown tables while escaping raw html and attributes', () => {

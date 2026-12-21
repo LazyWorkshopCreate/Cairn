@@ -1,0 +1,118 @@
+/* 站点管理与独立访客视图 */
+.site-link > :last-child, .pref-link > :nth-child(3), .access-row > :last-child { margin-left: auto; }
+.access {
+  min-height: var(--control-height-compact); padding: 0 8px; color: var(--accent);
+  font-size: var(--font-meta); background: var(--accent-soft); flex: none; gap: 4px;
+}
+.site-work {
+  display: grid; grid-template-columns: minmax(0, 1fr) clamp(284px, 24vw, 390px);
+  grid-template-rows: minmax(0, 1fr); flex: 1;
+}
+.site-preview {
+  display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 12px;
+  background: var(--canvas); padding: 16px var(--gutter) var(--gutter);
+}
+.preview-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--quiet); }
+.web-frame { border: 1px solid var(--control-border); border-radius: 6px; flex: 1; background: var(--brand-paper); }
+.versions { border-left: var(--border); padding: 16px 24px; overflow: auto; }
+.releases { margin-block: 8px 16px; }
+.version-entry {
+  padding: 16px 12px; flex-direction: column; gap: 8px; align-items: stretch; text-align: left;
+  line-height: 1.5; width: 100%; display: flex;
+}
+.version-entry[aria-pressed="true"] {
+  color: var(--accent); background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent);
+}
+.version-entry[aria-pressed="true"] small { color: var(--ink-2); }
+.version-entry .tag { background: var(--surface); }
+.version-heading, .past-actions, .access-row {
+  display: flex; align-items: center; gap: 8px; justify-content: space-between; min-width: 0;
+}
+.past-actions { margin-bottom: 12px; }
+.site-meta { border-top: var(--border); padding: 24px 0; }
+.site-meta h2 { margin-bottom: 12px; }
+.access-row { min-height: 40px; width: 100%; justify-content: flex-start; }
+.access-row .icon { color: var(--quiet); }
+.site-meta small { display: block; margin-top: 12px; line-height: 1.7; }
+.public-site { background: var(--brand-paper); flex: 1; }
+.published {
+  background: var(--brand-paper); color: var(--brand-ink); font-family: "Noto Serif CJK SC", "Songti SC", SimSun, serif;
+  font-size: 16px; line-height: 1.95; width: min(100%, 1000px); margin: auto; padding: 4.5% 7% 64px;
+}
+.imprint { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 20px; gap: 8px; }
+.imprint span:first-child { font-size: 18px; font-weight: 700; letter-spacing: .05em; overflow-wrap: anywhere; }
+.imprint span:last-child { font-size: 12px; font-family: var(--font-ui); flex: none; }
+.published figure { margin: 0 -2%; }
+.published img { width: 100%; height: auto; aspect-ratio: 2.25; object-fit: cover; }
+.published h1 { font-size: 32px; margin-top: 24px; }
+.published h2 { font-size: 20px; margin-top: 28px; }
+.published .caption { font-family: var(--font-ui); color: var(--accent-hover); font-size: 13px; margin-top: 6px; }
+.published p { margin-top: 16px; }
+.demo-scene, .visitor-layout, .welcome { min-height: 0; display: flex; min-width: 0; }
+.demo-scene { flex-direction: column; height: 100%; }
+.demo-strip, .public-head {
+  display: flex; align-items: center; flex: none; padding: 4px var(--gutter);
+  min-height: 40px; gap: 12px; font-size: var(--font-meta); border-bottom: var(--border);
+}
+.demo-strip { justify-content: space-between; background: var(--canvas); color: var(--quiet); }
+.public-head { min-height: var(--header); }
+.public-head .tag { margin-left: auto; }
+.visitor-layout { flex: 1; }
+.share-index { width: var(--rail); border-right: var(--border); padding: 16px; overflow: auto; }
+.visit-file { text-align: left; display: block; min-height: var(--control-height); width: 100%; padding: 0 12px; }
+.visit-file[aria-current] { color: var(--accent); background: var(--accent-soft); font-weight: 650; }
+.welcome { padding: 40px 24px; flex: 1; }
+.welcome > section { margin: auto; width: min(100%, 432px); }
+.welcome h1 { font-size: 26px; letter-spacing: -.02em; margin: 36px 0 20px; }
+.welcome p, .welcome details { margin-top: 12px; line-height: 1.8; color: var(--ink-2); font-size: 16px; }
+.welcome details { font-size: 14px; margin-top: 28px; }
+.welcome summary { color: var(--accent); cursor: pointer; min-height: var(--control-height); }
+
+/* 个人设置 */
+.side-scroll > hr { margin: 18px 6px 10px; }
+.settings-page { padding: 0 var(--gutter) 40px; }
+.preferences { max-width: 840px; margin: 0 auto; }
+.pref-group { padding: 34px 0; }
+.pref-group + .pref-group { border-top: var(--border); }
+.pref-group > .section-head { margin-bottom: 16px; }
+.pref-group .section-head h2 { font-size: 18px; }
+.pref-group > p { color: var(--quiet); margin: 0 0 12px; }
+.record { display: flex; align-items: center; gap: 16px; padding: 16px 0; }
+.record > .icon { color: var(--quiet); }
+.record + .record { border-top: var(--border); }
+.record-text { flex: 1; display: grid; gap: 6px; min-width: 0; }
+.record-text h3 { color: var(--ink-2); }
+.record-actions { display: flex; align-items: center; gap: 6px; }
+.pref-group > .text-button { margin-top: 12px; }
+[data-layout="medium"] .site-work { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto; display: block; }
+[data-layout="medium"] .versions { border-left: 0; }
+[data-layout="medium"] .site-preview { min-height: 360px; max-height: 60%; }
+[data-layout="compact"] .site-work { display: block; }
+[data-layout="compact"] .site-preview { padding: 4px var(--gutter) 16px; gap: 4px; }
+[data-layout="compact"] .preview-label { font-size: var(--mobile-font-support); }
+[data-layout="compact"] .published { font-size: 15px; padding: 20px 18px 36px; }
+[data-layout="compact"] .imprint { margin-bottom: 12px; }
+[data-layout="compact"] .imprint span:first-child { font-size: 16px; }
+[data-layout="compact"] .published h1 { margin-top: 12px; font-size: 24px; }
+[data-layout="compact"] .published .caption { font-size: 12px; }
+[data-layout="compact"] .versions { border-left: none; border-top: var(--border); padding: 16px var(--gutter); }
+[data-layout="compact"] .version-entry { padding: 12px; gap: 4px; }
+[data-layout="compact"] .version-heading { font-size: var(--mobile-font-support); }
+[data-layout="compact"] .access-row { min-height: 48px; }
+[data-layout="compact"] .visitor-layout { flex-direction: column; }
+[data-layout="compact"] .share-index { display: flex; flex: none; width: auto; border: 0; border-bottom: var(--border); padding: 4px 12px; }
+[data-layout="compact"] .visit-file { width: auto; max-width: 200px; flex: none; font-size: 14px; }
+[data-layout="compact"] .pref-group { padding: 20px 0; }
+[data-layout="compact"] .pref-group .section-head h2 { font-size: var(--font-title); }
+[data-layout="compact"] .pref-group p { font-size: var(--mobile-font-support); line-height: 1.65; }
+[data-layout="compact"] .record { display: grid; grid-template-columns: 20px 1fr; gap: 8px 12px; padding-block: 12px; }
+[data-layout="compact"] .record-actions { grid-column: 2; justify-content: flex-start; flex-wrap: wrap; }
+[data-layout="compact"] .record-actions .btn { font-size: var(--mobile-font-support); }
+[data-layout="compact"] .record-text small { font-size: var(--mobile-font-support); }
+
+/* 手机先完整展示标题和封面，避免内外两层纵向滚动。 */
+[data-layout="compact"] .web-frame { max-height: none; overflow: clip; }
+[data-layout="compact"] .web-frame .published { padding-bottom: 18px; }
+[data-layout="compact"] .web-frame .published > h2,
+[data-layout="compact"] .web-frame .published > p:not(.caption) { display: none; }
+[data-layout="compact"] .web-frame img { aspect-ratio: 3; }

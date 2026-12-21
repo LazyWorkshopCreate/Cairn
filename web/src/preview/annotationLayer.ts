@@ -118,9 +118,8 @@ export function normalizeWithMap(raw: string): { text: string; origins: number[]
   return { text, origins }
 }
 
-export function detectHighlightMode(): HighlightMode {
-  const scope = globalThis as unknown as { CSS?: { highlights?: unknown }; Highlight?: unknown }
-  if (scope.CSS?.highlights && typeof scope.Highlight === 'function') return 'css-highlight'
+export function detectHighlightMode(scope: Pick<typeof globalThis, 'CSS' | 'Highlight'> | null = globalThis): HighlightMode {
+  if (scope?.CSS?.highlights && typeof scope.Highlight === 'function') return 'css-highlight'
   return 'overlay'
 }
 
@@ -344,14 +343,17 @@ function locate(threads: DiscussionThread[], index: DocumentIndex, doc: Document
 export function attachAnnotationLayer(frame: HTMLIFrameElement,
   options: AnnotationLayerOptions = {}): AnnotationLayer {
   const doc = frame.contentDocument
-  const mode = options.forceMode ?? (doc ? detectHighlightMode() : 'none')
   if (!doc) return { mode: 'none', setThreads: () => {}, scrollToThread: () => false, refresh: () => {}, detach: () => {} }
 
+  // 高亮注册表属于显示 Range 的文档。即使同源，也不能注册到宿主页面。
+  const frameWin = doc.defaultView
+  const mode = options.forceMode ?? detectHighlightMode(frameWin)
+  const highlights = frameWin?.CSS?.highlights
+  const FrameHighlight = frameWin?.Highlight
   applyStyle(doc)
   let threads: DiscussionThread[] = []
   let overlay: HTMLElement | null = null
   let observer: MutationObserver | null = null
-  let suppress = false
   let refreshTimer: number | undefined
   let selectionTimer: number | undefined
   let lastLocated: Located[] = []
@@ -359,7 +361,6 @@ export function attachAnnotationLayer(frame: HTMLIFrameElement,
   let pointerDown = false
   let hasActiveSelection = false
   let hoveredThreadId: string | null = null
-  const frameWin = doc.defaultView
   const hostEl = frame.parentElement
 
   const a11yList = (): HTMLElement => {
@@ -375,8 +376,7 @@ export function attachAnnotationLayer(frame: HTMLIFrameElement,
   }
 
   const clearHoverState = (emitClear = true): void => {
-    const scope = globalThis as unknown as { CSS?: { highlights?: { delete(name: string): void } } }
-    scope.CSS?.highlights?.delete(HOVER_HIGHLIGHT)
+    highlights?.delete(HOVER_HIGHLIGHT)
     if (doc.documentElement) doc.documentElement.style.cursor = ''
     if (hoveredThreadId !== null) {
       hoveredThreadId = null
@@ -386,9 +386,8 @@ export function attachAnnotationLayer(frame: HTMLIFrameElement,
   }
 
   const clearHighlights = (): void => {
-    const scope = globalThis as unknown as { CSS?: { highlights?: { delete(name: string): void } } }
-    scope.CSS?.highlights?.delete(ACTIVE_HIGHLIGHT)
-    scope.CSS?.highlights?.delete(HOVER_HIGHLIGHT)
+    highlights?.delete(ACTIVE_HIGHLIGHT)
+    highlights?.delete(HOVER_HIGHLIGHT)
     doc.querySelectorAll('.kb-annotation-mark').forEach(mark => {
       const parent = mark.parentNode
       if (!parent) return
@@ -457,19 +456,14 @@ export function attachAnnotationLayer(frame: HTMLIFrameElement,
   }
 
   const syncCssHoverHighlight = (): void => {
-    if (mode !== 'css-highlight') return
-    const scope = globalThis as unknown as {
-      CSS?: { highlights?: { set(name: string, value: unknown): void; delete(name: string): void } }
-      Highlight?: new (...ranges: Range[]) => unknown
-    }
-    if (!scope.CSS?.highlights || !scope.Highlight) return
+    if (mode !== 'css-highlight' || !highlights || !FrameHighlight) return
     if (!hoveredThreadId) {
-      scope.CSS.highlights.delete(HOVER_HIGHLIGHT)
+      highlights.delete(HOVER_HIGHLIGHT)
       return
     }
     const ranges = lastLocated.filter(item => item.threadId === hoveredThreadId).map(item => item.range)
-    if (ranges.length) scope.CSS.highlights.set(HOVER_HIGHLIGHT, new scope.Highlight(...ranges))
-    else scope.CSS.highlights.delete(HOVER_HIGHLIGHT)
+    if (ranges.length) highlights.set(HOVER_HIGHLIGHT, new FrameHighlight(...ranges))
+    else highlights.delete(HOVER_HIGHLIGHT)
   }
 
   const hitTest = (clientX: number, clientY: number): { item: Located; rect: DOMRect } | null => {
@@ -492,20 +486,15 @@ export function attachAnnotationLayer(frame: HTMLIFrameElement,
 
   const refresh = (): void => {
     if (!doc.body) return
-    suppress = true
+    window.clearTimeout(refreshTimer)
     try {
       clearHighlights()
       const index = buildDocumentIndex(doc)
       const items = locate(threads, index, doc)
       lastLocated = items
       if (mode === 'css-highlight') {
-        const scope = globalThis as unknown as {
-          CSS?: { highlights?: { set(name: string, value: unknown): void } }
-          Highlight?: new (...ranges: Range[]) => unknown
-        }
-        if (scope.CSS?.highlights && scope.Highlight) {
-          scope.CSS.highlights.set(ACTIVE_HIGHLIGHT,
-            new scope.Highlight(...items.map(item => item.range)))
+        if (highlights && FrameHighlight) {
+          highlights.set(ACTIVE_HIGHLIGHT, new FrameHighlight(...items.map(item => item.range)))
           syncCssHoverHighlight()
         }
       } else if (mode === 'overlay') drawOverlay(items)
@@ -522,7 +511,10 @@ export function attachAnnotationLayer(frame: HTMLIFrameElement,
         entry.textContent = `批注：${item.quote}（${item.label}）`
         list.appendChild(entry)
       }
-    } finally { suppress = false }
+    } finally {
+      // MutationObserver 异步回调会把本轮插入的标记和无障碍文本当作下一次正文变化。
+      observer?.takeRecords()
+    }
   }
 
   const evaluateSelection = (): void => {
@@ -650,7 +642,6 @@ export function attachAnnotationLayer(frame: HTMLIFrameElement,
   window.addEventListener('scroll', onScroll, { passive: true })
   window.addEventListener('resize', refresh)
   observer = new MutationObserver(() => {
-    if (suppress) return
     window.clearTimeout(refreshTimer)
     refreshTimer = window.setTimeout(refresh, 150)
   })
@@ -712,7 +703,6 @@ export function attachAnnotationLayer(frame: HTMLIFrameElement,
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', refresh)
       lastLocated = []
-      suppress = true
       clearHoverState(false)
       clearHighlights()
       doc.getElementById(A11Y_ID)?.remove()

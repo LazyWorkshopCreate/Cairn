@@ -302,6 +302,7 @@ export interface Bucket extends Page<Row> {
   statusColor?: string
   totalCount: number
 }
+export type TaskStatusCount = Pick<Bucket, 'status' | 'statusName' | 'statusCategory' | 'statusColor' | 'totalCount'>
 export interface GanttAssigneeGroup {
   assigneeId: string | null
   assigneeDisplayName: string

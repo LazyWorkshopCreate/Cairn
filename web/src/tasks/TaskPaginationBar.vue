@@ -214,6 +214,11 @@ function go(next: number) {
   justify-content: space-between;
 }
 
+.task-pagination.is-compact .page-nav {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
 .task-pagination.is-compact .page-size-select {
   min-height: var(--tap-min, 44px);
   height: auto;

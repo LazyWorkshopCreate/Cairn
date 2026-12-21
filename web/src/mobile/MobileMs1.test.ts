@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FileNode } from '../api'
 import MobileDocActionsSheet from './MobileDocActionsSheet.vue'
 import MobileEditorToolbar, { type EditorToolbarAction } from './MobileEditorToolbar.vue'
+import { createFileLevels } from '../workbench/fileLevels'
+import BrowseModeMenu from '../workbench/BrowseModeMenu.vue'
 import MobileMoveSheet from './MobileMoveSheet.vue'
 
 function jsonResponse(data: unknown, status = 200): Response {
@@ -25,12 +27,13 @@ describe('MS1 mobile reading, editing, and folder move components', () => {
     document.body.style.overflow = ''
   })
 
-  it('hides file-index-panel on compact and defines MS1 edit bar, mode dock, and search pill styles', () => {
+  it('puts edit actions in the compact header and leaves the reading surface unobstructed', () => {
     const mobileCss = readLocalCss('./mobile.css')
     expect(mobileCss).toContain('.file-index-panel { display: none; }')
-    expect(mobileCss).toContain('.mobile-tree-search-pill')
-    expect(mobileCss).toContain('.mobile-edit-bar')
-    expect(mobileCss).toContain('.mobile-mode-dock')
+    expect(mobileCss).toContain('.mobile-document-title')
+    expect(mobileCss).toContain('.mobile-edit-start')
+    expect(mobileCss).toContain('.mobile-edit-save')
+    expect(mobileCss).not.toContain('.mobile-mode-dock')
     expect(mobileCss).toContain('.mobile-fullscreen-exit')
   })
 
@@ -126,6 +129,10 @@ describe('MS1 mobile reading, editing, and folder move components', () => {
               onHistory: () => events.push('history'),
               onEditMetadata: () => events.push('edit-metadata'),
               onSearchTag: (tag: string) => events.push(`tag:${tag}`),
+            }, {
+              browse: () => h(BrowseModeMenu, {
+                mode: 'tree', inline: true, onChoose: mode => events.push(mode),
+              }),
             })
         },
       }),
@@ -139,6 +146,26 @@ describe('MS1 mobile reading, editing, and folder move components', () => {
     expect(sheet?.textContent).toContain('讨论与批注 (3)')
     expect(sheet?.textContent).toContain('历史版本 (v4)')
     expect(sheet?.textContent).toContain('切换预览主题：当前浅色')
+
+    const trigger = sheet!.querySelector<HTMLButtonElement>('[aria-label^="浏览方式"]')!
+    trigger.click()
+    await nextTick()
+    await nextTick()
+    const choices = sheet!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')
+    expect(choices[0].getAttribute('aria-checked')).toBe('true')
+    expect(document.activeElement).toBe(choices[0])
+    choices[0].dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }))
+    expect(document.activeElement).toBe(choices[1])
+    choices[1].dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }))
+    await nextTick()
+    expect(document.activeElement).toBe(trigger)
+    expect(events).toEqual([])
+    trigger.click()
+    await nextTick()
+    sheet!.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')[1].click()
+    await nextTick()
+    expect(events).toEqual(['summary'])
+    events.length = 0
 
     sheet?.querySelector<HTMLButtonElement>('.mobile-doc-tag')?.click()
     const btns = [...(sheet?.querySelectorAll<HTMLButtonElement>('.mobile-action') ?? [])]
@@ -169,6 +196,7 @@ describe('MS1 mobile reading, editing, and folder move components', () => {
       })
     })
 
+    const levels = createFileLevels('ws-1')
     const selectedTargets: { parentId: string; parentPath: string }[] = []
     const movingNode: FileNode = {
       id: 'f-moving',
@@ -189,6 +217,7 @@ describe('MS1 mobile reading, editing, and folder move components', () => {
         setup() {
           return () =>
             h(MobileMoveSheet, {
+              levels,
               open: true,
               workspaceId: 'ws-1',
               rootId: 'root-1',

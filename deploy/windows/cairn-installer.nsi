@@ -45,7 +45,8 @@ InstType "Desktop Only"
 
 !macro RemoveLiveService
     ClearErrors
-    ExecShellWait "runas" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\ManageCairn.ps1" -Mode RemoveService -InstallDir "$INSTDIR\Server"' SW_HIDE $0
+    nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$PLUGINSDIR\ManageCairn.ps1" -Mode RemoveService -InstallDir "$INSTDIR\Server" -Elevate'
+    Pop $0
     ${If} ${Errors}
     ${OrIf} $0 != 0
         MessageBox MB_ICONSTOP "Could not remove the previous Cairn Server service."
@@ -81,7 +82,9 @@ Section "Cairn Desktop" Desktop
 SectionEnd
 
 Section /o "Run Cairn Server as a Windows service (requires elevation)" Service
-    ExecShellWait "runas" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\Server\ManageCairn.ps1" -Mode InstallService -InstallDir "$INSTDIR\Server"' SW_HIDE $0
+    ClearErrors
+    nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\Server\ManageCairn.ps1" -Mode InstallService -InstallDir "$INSTDIR\Server" -Elevate'
+    Pop $0
     ${If} ${Errors}
     ${OrIf} $0 != 0
         MessageBox MB_ICONSTOP "Cairn Server service installation failed."
@@ -144,7 +147,9 @@ Section "Uninstall"
         ${If} ${Errors}
         ${OrIf} $0 != 1
         ${OrIf} ${FileExists} "$INSTDIR\Server\firewall-managed"
-            ExecShellWait "runas" "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\Server\ManageCairn.ps1" -Mode RemoveTrayFirewall -InstallDir "$INSTDIR\Server"' SW_HIDE $0
+            ClearErrors
+            nsExec::Exec '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\Server\ManageCairn.ps1" -Mode RemoveTrayFirewall -InstallDir "$INSTDIR\Server" -Elevate'
+            Pop $0
             ${If} ${Errors}
             ${OrIf} $0 != 0
                 Abort

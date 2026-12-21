@@ -44,6 +44,9 @@ public sealed class FilePreviewsController(CairnDbContext db, WorkspaceAccessSer
     [ResponseCache(Location = ResponseCacheLocation.None, NoStore = true)]
     public async Task<IActionResult> Media(Guid workspaceId, Guid nodeId, [FromQuery] Guid? revisionId, CancellationToken ct)
     {
+        var userId = Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : (Guid?)null;
+        var (_, role) = await access.ResolveAsync(workspaceId, userId, ct);
+        if (role < WorkspaceRole.ReadOnly) return NotFound();
         var node = await db.FileNodes.AsNoTracking().SingleOrDefaultAsync(item => item.Id == nodeId
             && item.WorkspaceId == workspaceId && item.DeletedAt == null, ct);
         if (node is null || !IsOnlineMedia(node) || !await tree.IsActiveNodeAsync(workspaceId, nodeId, ct))

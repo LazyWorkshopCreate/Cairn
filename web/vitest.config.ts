@@ -5,6 +5,8 @@ export default defineConfig({
   plugins: [vue()],
   test: {
     environment: 'happy-dom',
+    // Exercise both the Web raw stylesheet and the desktop CSP-safe asset URL.
+    css: { include: [/\/preview\/documentEnhancer\.css/] },
     environmentOptions: {
       happyDOM: {
         settings: {

@@ -299,7 +299,7 @@ function attachmentPath(att: AttachmentView) {
         <input
           ref="fileInput"
           type="file"
-          class="sr-only"
+          hidden
           multiple
           :disabled="disabled"
           @change="onFilesSelected"

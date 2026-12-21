@@ -26,7 +26,9 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
     public DbSet<FileShareLink> FileShareLinks => Set<FileShareLink>();
     public DbSet<FileSearchProjection> FileSearchProjections => Set<FileSearchProjection>();
     public DbSet<FileSearchChunk> FileSearchChunks => Set<FileSearchChunk>();
+    public DbSet<SiteSearchChunk> SiteSearchChunks => Set<SiteSearchChunk>();
     public DbSet<SiteSearchProjection> SiteSearchProjections => Set<SiteSearchProjection>();
+    public DbSet<SearchDocument> SearchDocuments => Set<SearchDocument>();
     public DbSet<IndexRun> IndexRuns => Set<IndexRun>();
     public DbSet<AuditEvent> AuditEvents => Set<AuditEvent>();
     public DbSet<Site> Sites => Set<Site>();
@@ -177,16 +179,43 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
             entity.HasOne<FileNode>().WithOne().HasForeignKey<FileSearchProjection>(x => x.FileNodeId)
                 .OnDelete(DeleteBehavior.Cascade);
             entity.Property(x => x.ExtractedText).HasMaxLength(20000);
+            entity.Property(x => x.FullContentHash).HasColumnType("char(64)").IsFixedLength();
             entity.Property(x => x.Summary).HasMaxLength(500);
             entity.Property(x => x.Model).HasMaxLength(100);
             entity.Property(x => x.SystemFingerprint).HasMaxLength(200);
             entity.Property(x => x.PolicyVersion).HasMaxLength(100);
             entity.Property(x => x.LastErrorCode).HasMaxLength(100);
+            entity.Property(x => x.LexicalState).HasColumnType("smallint").HasDefaultValue(LexicalIndexState.Pending);
+            entity.Property(x => x.LexicalPolicyVersion).HasMaxLength(64);
+            entity.Property(x => x.LexicalAttempts).HasDefaultValue(0);
+            entity.Property(x => x.LexicalErrorCode).HasMaxLength(100);
+            entity.Property(x => x.EnrichmentState).HasColumnType("smallint").HasDefaultValue(EnrichmentState.Pending);
+            entity.Property(x => x.EnrichmentAttempts).HasDefaultValue(0);
+            entity.Property(x => x.EnrichmentErrorCode).HasMaxLength(100);
             entity.Property(x => x.SecurityRiskLevel).HasMaxLength(16).HasDefaultValue("none").IsRequired();
             entity.Property(x => x.SecurityCategories).HasColumnType("text[]").HasDefaultValueSql("'{}'::text[]").IsRequired();
             entity.Property(x => x.SecurityFindingsJson).HasColumnType("jsonb");
+            entity.Property(x => x.NeedsBackfill).HasDefaultValue(false);
             entity.HasIndex(x => new { x.State, x.NextAttemptAt });
             entity.HasIndex(x => x.SecurityRiskLevel);
+            entity.HasIndex(x => new { x.NextAttemptAt, x.UpdatedAt })
+                .HasDatabaseName("ix_file_proj_pending_lease")
+                .HasFilter("\"State\" IN (0, 1)");
+            entity.HasIndex(x => new { x.PolicyVersion, x.NextAttemptAt })
+                .HasDatabaseName("ix_file_proj_policy_outdated")
+                .HasFilter("\"State\" = 2");
+            entity.HasIndex(x => x.UpdatedAt)
+                .HasDatabaseName("ix_file_proj_backfill_queue")
+                .HasFilter("\"NeedsBackfill\" = true");
+            entity.HasIndex(x => new { x.LexicalNextAttemptAt, x.UpdatedAt })
+                .HasDatabaseName("ix_file_proj_lexical_pending")
+                .HasFilter("\"LexicalState\" IN (0, 1)");
+            entity.HasIndex(x => new { x.LexicalPolicyVersion, x.NextAttemptAt })
+                .HasDatabaseName("ix_file_proj_lexical_policy_outdated")
+                .HasFilter("\"LexicalState\" = 2 AND \"LexicalErrorCode\" IS NULL");
+            entity.HasIndex(x => new { x.EnrichmentNextAttemptAt, x.UpdatedAt })
+                .HasDatabaseName("ix_file_proj_enrichment_pending")
+                .HasFilter("\"EnrichmentState\" IN (0, 1)");
             entity.HasIndex(x => x.ExtractedText).HasMethod("gin").HasOperators("gin_trgm_ops");
             entity.HasIndex(x => x.Summary).HasMethod("gin").HasOperators("gin_trgm_ops");
         });
@@ -210,11 +239,42 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
                 .HasComputedColumnSql(
                     """to_tsvector('simple', coalesce("HeadingPath", '') || ' ' || coalesce("ContentText", ''))""",
                     stored: true);
+            entity.Property(x => x.TokenizedVector)
+                .HasColumnType("tsvector");
             entity.HasIndex(x => new { x.FileNodeId, x.RevisionId, x.ChunkIndex }).IsUnique();
             entity.HasIndex(x => new { x.WorkspaceId, x.FileNodeId, x.RevisionId });
             entity.HasIndex(x => x.SearchVector).HasMethod("gin");
+            entity.HasIndex(x => x.TokenizedVector)
+                .HasDatabaseName("ix_file_search_chunks_tokenized_gin")
+                .HasMethod("gin");
             entity.HasIndex(x => x.ContentText).HasMethod("gin").HasOperators("gin_trgm_ops");
             entity.HasIndex(x => x.HeadingPath).HasMethod("gin").HasOperators("gin_trgm_ops");
+        });
+        modelBuilder.Entity<SiteSearchChunk>(entity =>
+        {
+            entity.ToTable("site_search_chunks", table =>
+            {
+                table.HasCheckConstraint("ck_site_search_chunks_chunk_index",
+                    """ "ChunkIndex" >= 0 AND "ByteLength" >= 0 """);
+            });
+            entity.HasKey(x => x.Id);
+            entity.HasOne<Site>().WithMany().HasForeignKey(x => x.SiteId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<SiteRelease>().WithMany().HasForeignKey(x => x.ReleaseId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.Property(x => x.PagePath).HasMaxLength(500).IsRequired();
+            entity.Property(x => x.HeadingPath).HasMaxLength(512).IsRequired().HasDefaultValue("");
+            entity.Property(x => x.ContentText).HasColumnType("text").IsRequired();
+            entity.Property(x => x.ContentSha256).HasColumnType("char(64)").IsFixedLength().IsRequired();
+            entity.Property(x => x.SearchVector).HasColumnType("tsvector").IsRequired();
+            entity.HasIndex(x => new { x.SiteId, x.ReleaseId, x.PagePath, x.ChunkIndex })
+                .HasDatabaseName("ux_site_search_chunks_page_idx")
+                .IsUnique();
+            entity.HasIndex(x => new { x.SiteId, x.ReleaseId })
+                .HasDatabaseName("ix_site_search_chunks_site_release");
+            entity.HasIndex(x => x.SearchVector)
+                .HasDatabaseName("ix_site_search_chunks_vector_gin")
+                .HasMethod("gin");
         });
         modelBuilder.Entity<SiteSearchProjection>(entity =>
         {
@@ -223,18 +283,78 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
             entity.HasOne<Site>().WithOne().HasForeignKey<SiteSearchProjection>(x => x.SiteId)
                 .OnDelete(DeleteBehavior.Cascade);
             entity.Property(x => x.ExtractedText).HasMaxLength(20000);
+            entity.Property(x => x.FullContentHash).HasColumnType("char(64)").IsFixedLength();
             entity.Property(x => x.Summary).HasMaxLength(500);
             entity.Property(x => x.Model).HasMaxLength(100);
             entity.Property(x => x.SystemFingerprint).HasMaxLength(200);
             entity.Property(x => x.PolicyVersion).HasMaxLength(100);
             entity.Property(x => x.LastErrorCode).HasMaxLength(100);
+            entity.Property(x => x.LexicalState).HasColumnType("smallint").HasDefaultValue(LexicalIndexState.Pending);
+            entity.Property(x => x.LexicalPolicyVersion).HasMaxLength(64);
+            entity.Property(x => x.LexicalAttempts).HasDefaultValue(0);
+            entity.Property(x => x.LexicalErrorCode).HasMaxLength(100);
+            entity.Property(x => x.EnrichmentState).HasColumnType("smallint").HasDefaultValue(EnrichmentState.Pending);
+            entity.Property(x => x.EnrichmentAttempts).HasDefaultValue(0);
+            entity.Property(x => x.EnrichmentErrorCode).HasMaxLength(100);
             entity.Property(x => x.SecurityRiskLevel).HasMaxLength(16).HasDefaultValue("none").IsRequired();
             entity.Property(x => x.SecurityCategories).HasColumnType("text[]").HasDefaultValueSql("'{}'::text[]").IsRequired();
             entity.Property(x => x.SecurityFindingsJson).HasColumnType("jsonb");
+            entity.Property(x => x.NeedsBackfill).HasDefaultValue(false);
             entity.HasIndex(x => new { x.State, x.NextAttemptAt });
             entity.HasIndex(x => x.SecurityRiskLevel);
+            entity.HasIndex(x => new { x.NextAttemptAt, x.UpdatedAt })
+                .HasDatabaseName("ix_site_proj_pending_lease")
+                .HasFilter("\"State\" IN (0, 1)");
+            entity.HasIndex(x => new { x.PolicyVersion, x.NextAttemptAt })
+                .HasDatabaseName("ix_site_proj_policy_outdated")
+                .HasFilter("\"State\" = 2");
+            entity.HasIndex(x => x.UpdatedAt)
+                .HasDatabaseName("ix_site_proj_backfill_queue")
+                .HasFilter("\"NeedsBackfill\" = true");
+            entity.HasIndex(x => new { x.LexicalNextAttemptAt, x.UpdatedAt })
+                .HasDatabaseName("ix_site_proj_lexical_pending")
+                .HasFilter("\"LexicalState\" IN (0, 1)");
+            entity.HasIndex(x => new { x.LexicalPolicyVersion, x.NextAttemptAt })
+                .HasDatabaseName("ix_site_proj_lexical_policy_outdated")
+                .HasFilter("\"LexicalState\" = 2 AND \"LexicalErrorCode\" IS NULL");
+            entity.HasIndex(x => new { x.EnrichmentNextAttemptAt, x.UpdatedAt })
+                .HasDatabaseName("ix_site_proj_enrichment_pending")
+                .HasFilter("\"EnrichmentState\" IN (0, 1)");
             entity.HasIndex(x => x.ExtractedText).HasMethod("gin").HasOperators("gin_trgm_ops");
             entity.HasIndex(x => x.Summary).HasMethod("gin").HasOperators("gin_trgm_ops");
+        });
+        modelBuilder.Entity<SearchDocument>(entity =>
+        {
+            entity.ToTable("search_documents", table =>
+            {
+                table.HasCheckConstraint(
+                    "ck_search_docs_resource_type",
+                    """ "ResourceType" IN ('workspace', 'project', 'requirement', 'task', 'document', 'asset', 'site') """);
+                table.HasCheckConstraint(
+                    "ck_search_docs_security_risk",
+                    """ "SecurityRiskLevel" IN ('none', 'high') """);
+            });
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.ResourceType).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.CanonicalPath).HasMaxLength(1024);
+            entity.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            entity.Property(x => x.SnippetSource).HasMaxLength(2000).IsRequired().HasDefaultValue("");
+            entity.Property(x => x.Tags).HasColumnType("text[]").HasDefaultValueSql("'{}'::text[]").IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(32);
+            entity.Property(x => x.SecurityRiskLevel).HasMaxLength(16).HasDefaultValue("none").IsRequired();
+            entity.Property(x => x.SearchVector).HasColumnType("tsvector").IsRequired();
+            entity.HasIndex(x => new { x.ResourceType, x.ResourceId })
+                .HasDatabaseName("ux_search_docs_resource")
+                .IsUnique();
+            entity.HasIndex(x => x.SearchVector)
+                .HasDatabaseName("ix_search_docs_vector_gin")
+                .HasMethod("gin");
+            entity.HasIndex(x => x.Tags)
+                .HasDatabaseName("ix_search_docs_tags_gin")
+                .HasMethod("gin");
+            entity.HasIndex(x => new { x.ResourceType, x.ContainerId, x.UpdatedAt })
+                .HasDatabaseName("ix_search_docs_container_type_updated")
+                .IsDescending(false, false, true);
         });
         modelBuilder.Entity<IndexRun>(entity =>
         {
@@ -250,6 +370,9 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
             entity.HasIndex(x => new { x.StartedAt, x.Id });
             entity.HasIndex(x => new { x.ResourceType, x.ResourceId, x.Outcome });
             entity.HasIndex(x => new { x.SecurityRiskLevel, x.StartedAt });
+            entity.HasIndex(x => new { x.ResourceType, x.StartedAt })
+                .HasDatabaseName("ix_index_runs_running_started")
+                .HasFilter("\"Outcome\" = 0");
         });
         modelBuilder.Entity<AuditEvent>(entity =>
         {
@@ -413,6 +536,9 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
                 .HasDatabaseName("ix_discussion_threads_node_activity");
             entity.HasIndex(x => new { x.FileNodeId, x.ClientThreadId }).IsUnique()
                 .HasFilter("\"ClientThreadId\" IS NOT NULL AND \"DeletedAt\" IS NULL");
+            entity.HasIndex(x => new { x.FileNodeId, x.AnchorCheckedRevisionId })
+                .HasDatabaseName("ix_discussion_threads_anchor_check")
+                .HasFilter("\"DeletedAt\" IS NULL");
         });
         modelBuilder.Entity<DiscussionComment>(entity =>
         {

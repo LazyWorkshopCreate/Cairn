@@ -305,10 +305,18 @@ public sealed class AnalyticsFactsService(CairnDbContext db, ProjectAccessServic
                 foreach (var set in restrictions.Skip(1)) allowed.IntersectWith(set);
                 if (series.Field is "projectId" or "assigneeId" or "actorId")
                 {
-                    var ids = allowed.Select(Guid.Parse).ToArray();
-                    var accessible = series.Field == "projectId" ? projects : ScopedUsers(projects);
-                    var filtered = await accessible.Where(id => ids.Contains(id)).ToListAsync(ct);
-                    seriesKeys.UnionWith(filtered.Select(id => id.ToString("D")));
+                    if (series.Field == "assigneeId" && allowed.Contains(AnalyticsSpecValidator.UnassignedKey))
+                        seriesKeys.Add(AnalyticsSpecValidator.UnassignedKey);
+                    var ids = allowed
+                        .Where(value => series.Field != "assigneeId" || value != AnalyticsSpecValidator.UnassignedKey)
+                        .Select(Guid.Parse)
+                        .ToArray();
+                    if (ids.Length > 0)
+                    {
+                        var accessible = series.Field == "projectId" ? projects : ScopedUsers(projects);
+                        var filtered = await accessible.Where(id => ids.Contains(id)).ToListAsync(ct);
+                        seriesKeys.UnionWith(filtered.Select(id => id.ToString("D")));
+                    }
                 }
                 else seriesKeys.UnionWith(allowed);
             }

@@ -24,8 +24,10 @@ ditto "$desktop" "$stage/desktop/Cairn.app"
 if [[ "$unsigned" = false ]]; then
     xcrun stapler validate "$stage/desktop/Cairn.app"
 fi
+mkdir -p "$stage/scripts"
+install -m 0755 "$root/scripts/preinstall" "$root/scripts/postinstall" "$stage/scripts/"
 pkgbuild --root "$stage/server" --identifier io.cairn.server --version "$version" \
-    --install-location "/Library/Application Support/Cairn/Server" --scripts "$root/scripts" "$stage/server.pkg"
+    --install-location "/Library/Application Support/Cairn/Server" --scripts "$stage/scripts" "$stage/server.pkg"
 pkgbuild --root "$stage/desktop" --identifier io.cairn.desktop --version "$version" \
     --install-location /Applications "$stage/desktop.pkg"
 if [[ "$unsigned" = false ]]; then

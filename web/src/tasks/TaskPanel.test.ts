@@ -4,6 +4,7 @@ import { api, ApiError, raw } from '../api'
 import TaskDocPicker from './TaskDocPicker.vue'
 import TaskFormDialog from './TaskFormDialog.vue'
 import TaskPanel from './TaskPanel.vue'
+import TaskStatusBoard from './TaskStatusBoard.vue'
 import TaskGanttView from './TaskGanttView.vue'
 import ReportSpecEditor from './ReportSpecEditor.vue'
 import type { Catalog, Spec } from './analyticsApi'
@@ -57,14 +58,8 @@ function button(root:HTMLElement,text:string){
   if(!found)throw new Error('没有按钮 '+text+': '+root.textContent)
   return found
 }
-async function switchView(root:HTMLElement,name:'列表'|'按状态分桶'|'甘特图'){
-  const trigger=root.querySelector<HTMLButtonElement>('.view-trigger')
-  if(!trigger)throw new Error('没有视图切换器: '+root.textContent)
-  trigger.click()
-  await flush()
-  const item=Array.from(root.querySelectorAll<HTMLButtonElement>('.view-menu-item')).find(b=>b.textContent?.includes(name))
-  if(!item)throw new Error('没有视图选项 '+name)
-  item.click()
+async function switchView(root:HTMLElement,name:'列表'|'看板'|'甘特图'){
+  button(root, name).click()
   await flush()
 }
 function change(root:HTMLElement,selector:string,value:string,event='input'){
@@ -84,7 +79,7 @@ describe('任务工作区',()=>{
     mock.mockImplementation(async path=>{
       const url=new URL(path,'http://test'), p=url.searchParams
       if(url.pathname.endsWith('/preferences/tasks-list'))return {columns:[],pageSize:20,updatedAt:null}
-      if(url.pathname.endsWith('assignee-filter'))return {items:[],nextCursor:null}
+      if(url.pathname.endsWith('assignee-filter') || url.pathname.endsWith('/tasks/tags') || url.pathname.endsWith('/requirements'))return {items:[],nextCursor:null}
       if(url.pathname.endsWith('events'))return {items:[],nextBeforeVersion:null}
       if(url.pathname.endsWith('/t1'))return full()
       if(p.get('presentation')==='status'){
@@ -97,10 +92,16 @@ describe('任务工作区',()=>{
     })
     const root=mount(()=>h(TaskPanel,{scope:parent,meId:me,writableProjects:members,detail:active.value,
       onOpenTask:(projectId:string,taskId:string)=>{active.value={projectId,taskId}},onCloseTask:()=>{active.value=null}}))
-    await flush();button(root,'我负责的').click();await flush();await switchView(root,'甘特图')
+    await flush()
+    button(root, '筛选').click()
+    await flush()
+    button(root, '我负责的').click()
+    button(root, '应用筛选').click()
+    await flush()
+    await switchView(root,'甘特图')
     button(root,'周').click();await flush()
     expect(mock.mock.calls.some(([path])=>path.includes('presentation=gantt')&&path.includes('from=2026-11-16')&&path.includes('to=2026-11-22'))).toBe(true)
-    await switchView(root,'按状态分桶');button(root,'更多待办任务').click();await flush()
+    await switchView(root,'看板');button(root,'更多待办任务').click();await flush()
     expect(root.textContent).toContain('第二项');expect(root.textContent).toContain('正在交付')
     const continuation=mock.mock.calls.find(([p])=>p.includes('cursor=one'))![0]
     const url=new URL(continuation,'http://test')
@@ -112,7 +113,7 @@ describe('任务工作区',()=>{
     expect([...dialog.querySelectorAll('button')].some(b=>b.textContent?.trim()==='关闭')).toBe(false)
     dialog.querySelector<HTMLButtonElement>('.el-dialog__headerbtn')!.click();await flush()
     expect(root.querySelector('[role=dialog]')).toBeNull()
-    expect(root.querySelector('.view-trigger')?.textContent).toContain('按状态分桶')
+    expect(root.querySelector('.view-segment [aria-pressed=true]')?.textContent).toContain('看板')
     expect(root.textContent).toContain('第二项')
   })
 
@@ -291,6 +292,7 @@ describe('任务工作区',()=>{
     mock.mockImplementation(async path => {
       if (path.includes('/preferences/tasks-list')) return { columns: [], pageSize: 20, updatedAt: null }
       if (path.includes('assignee-filter')) return { items: [{ id: me, displayName: '小李' }], nextCursor: null }
+      if (path.includes('/requirements') || path.includes('/tasks/tags')) return { items: [] }
       listRequests++
       if (listRequests === 3) {
         await new Promise<void>(resolve => { release = resolve })
@@ -302,9 +304,12 @@ describe('任务工作区',()=>{
       const root = mount(() => h(TaskPanel, { scope: parent, meId: me, writableProjects: members,
         overlayOnly: hidden.value, permissionRevision: revision.value }))
       await flush()
+      button(root, '筛选').click()
+      await flush()
       const picker = Array.from(root.querySelectorAll('select')).find(select => select.getAttribute('aria-label') === '按安排筛选')!
       picker.value = me
       picker.dispatchEvent(new Event('change', { bubbles: true }))
+      button(root, '应用筛选').click()
       await flush()
       clock += 31_000
       window.dispatchEvent(new Event('focus'))
@@ -328,6 +333,94 @@ describe('任务工作区',()=>{
     } finally { now.mockRestore() }
   })
 
+  it('看板拖放预选工作流目标，读取权限和必填附言、明确保存后才写一次', async () => {
+    let resolveDetail!: (value: Detail) => void
+    const row = { ...base, estimatedPoints: 5, spentPoints: 2 }
+    mock.mockImplementation(async (path, init) => {
+      if (path.includes('/preferences/tasks-list')) return defaultTaskListPreferences()
+      if (init?.method === 'PATCH') return { projectId: child, taskId: base.taskId }
+      if (path.endsWith('/t1')) return new Promise<Detail>(resolve => { resolveDetail = resolve })
+      if (path.includes('presentation=status')) return { ...dateInfo, buckets: [
+        { status: 'todo', totalCount: 1, items: [row], nextCursor: null },
+        { status: 'accepted', statusCategory: 'done', statusName: '已验收', totalCount: 0, items: [], nextCursor: null },
+      ] }
+      return { ...dateInfo, items: [row], totalCount: 1, page: 1, pageSize: 20, totalPages: 1, nextCursor: null }
+    })
+    const root = mount(() => h(TaskPanel, { scope: parent, meId: me, writableProjects: members }))
+    await flush()
+    await switchView(root, '看板')
+    const card = root.querySelector<HTMLElement>('.task-card')!
+    expect(card.getAttribute('draggable')).toBe('true')
+    card.dispatchEvent(new Event('dragstart'))
+    root.querySelectorAll('.bucket')[1]!.dispatchEvent(new Event('drop', { cancelable: true }))
+    await flush()
+    expect(button(root, '保存').disabled).toBe(true)
+    expect(writes()).toHaveLength(0)
+    resolveDetail({ ...full(row), allowedTransitions: [
+      { to: 'accepted', name: '已验收', category: 'done', color: 'green', requireNote: true },
+    ] })
+    await flush()
+    expect(root.querySelector<HTMLSelectElement>('.transition-target select')?.value).toBe('accepted')
+    expect(root.textContent).toContain('完成时将补记 3 点，累计消耗 5 点')
+    submit(root)
+    await flush()
+    expect(root.textContent).toContain('此状态流转要求填写附言')
+    expect(writes()).toHaveLength(0)
+    change(root, 'textarea', '验收记录')
+    submit(root)
+    await flush()
+    expect(tag(0)).toBe(base.etag)
+    expect(payload(0)).toMatchObject({ kind: 'transition', to: 'accepted', note: '验收记录' })
+    await switchView(root, '列表')
+    await switchView(root, '看板')
+    expect(writes()).toHaveLength(1)
+  })
+
+  it('拖至不可直达的状态不会选中其他目标，重开会提示保留点数', async () => {
+    const row = { ...base, status: 'done', spentPoints: 3 }
+    const detail = { ...full(row), allowedTransitions: [
+      { to: 'review', name: '待复核', category: 'in_progress', color: 'blue', requireNote: false },
+    ] }
+    mock.mockResolvedValue(detail)
+    const root = mount(() => h(TaskFormDialog, {
+      scope: parent, meId: me, projects: members, mode: 'transition', task: row, suggestedTransition: 'todo',
+    }))
+    await flush()
+    expect(root.textContent).toContain('无法直接移至该状态')
+    expect(button(root, '保存').disabled).toBe(true)
+    expect(root.querySelector<HTMLSelectElement>('.transition-target select')?.value).toBe('')
+    change(root, '.transition-target select', 'review', 'change')
+    await flush()
+    expect(root.textContent).toContain('重新打开会保留已消耗的 3 点')
+    expect(button(root, '保存').disabled).toBe(false)
+    button(root, '取消').click()
+    await flush()
+    expect(writes()).toHaveLength(0)
+  })
+
+  it('只读卡片不可拖放或流转，混合工作流仅允许逐项选择状态', async () => {
+    const writable = ref<string[]>([])
+    const transition = vi.fn()
+    const root = mount(() => h(TaskStatusBoard, {
+      buckets: [
+        { status: 'todo', totalCount: 1, items: [base], nextCursor: null },
+        { status: 'done', totalCount: 0, items: [], nextCursor: null },
+      ],
+      writableProjectIds: writable.value, mixedWorkflows: true, busy: false, onTransition: transition,
+    }))
+    const card = root.querySelector<HTMLElement>('.task-card')!
+    expect(card.getAttribute('draggable')).toBe('false')
+    expect(card.querySelector('.card-action-btn')).toBeNull()
+    writable.value = [child]
+    await flush()
+    expect(card.getAttribute('draggable')).toBe('false')
+    card.dispatchEvent(new Event('dragstart'))
+    root.querySelectorAll('.bucket')[1]!.dispatchEvent(new Event('drop'))
+    expect(transition).not.toHaveBeenCalled()
+    card.querySelector<HTMLButtonElement>('.card-action-btn')!.click()
+    expect(transition).toHaveBeenCalledWith(base)
+  })
+
   it('卡片用展示的 etag，412 后保留附言并显式确认，再读两桶计数；同时补拉展示已有关联资料',async()=>{
     let moved=false
     const current={...base,title:'同事刚更新的标题',etag:'"task-t1-2"',version:2}
@@ -346,7 +439,7 @@ describe('任务工作区',()=>{
       return {...dateInfo,items:[base],totalCount:1,page:1,pageSize:20,totalPages:1,nextCursor:null}
     })
     const root=mount(()=>h(TaskPanel,{scope:parent,meId:me,writableProjects:members}))
-    await flush();await switchView(root,'按状态分桶');button(root,'更新状态').click();await flush()
+    await flush();await switchView(root,'看板');root.querySelector<HTMLButtonElement>('.card-action-btn')!.click();await flush()
     // Hydrates and displays existing references from detail, without showing version-comparison banner or overwriting card ETag
     expect(root.textContent).toContain('既有设计文档')
     expect(root.textContent).not.toContain('请核对最新版本')
@@ -361,6 +454,24 @@ describe('任务工作区',()=>{
     expect(payload(1)).toEqual(payload(0));expect(tag(1)).toBe(current.etag)
     expect(root.querySelector('[role=dialog]')).toBeNull()
     expect([...root.querySelectorAll('h3')].map(e=>e.textContent?.replaceAll(' ',''))).toEqual(['待办0','进行中1'])
+  })
+
+  it('从需求拆分时保留分页外父需求，改选其他项目后只清除原项目关联', async () => {
+    mock.mockResolvedValue({ items: [] })
+    const root = mount(() => h(TaskFormDialog, {
+      mode: 'create', scope: child, meId: me, projects: [...members, { id: parent, name: '父级' }],
+      defaultRequirementId: 'outside-page', defaultRequirementTitle: '路线图说明',
+    }))
+    await flush()
+    const selected = root.querySelector<HTMLSelectElement>('[data-field="requirementId"]')!
+    expect(selected.value).toBe('outside-page')
+    expect(selected.selectedOptions.item(0)?.textContent).toBe('路线图说明')
+    change(root, '[data-field="title"]', '子任务草稿')
+    change(root, '[data-field="projectId"]', parent, 'change')
+    await flush()
+    expect(selected.value).toBe('')
+    expect(root.textContent).not.toContain('路线图说明')
+    expect(root.querySelector<HTMLInputElement>('[data-field="title"]')?.value).toBe('子任务草稿')
   })
 
   it('丢失创建响应时以完全相同的请求重试；来源文档在该次创建内附上',async()=>{
@@ -417,7 +528,7 @@ it('结项详情保留结项快照，解除受限引用和添加 Git、环境发
       return {...dateInfo,items:[closed]}
     })
     const root=mount(()=>h(TaskPanel,{scope:parent,meId:me,writableProjects:members,overlayOnly:true,detail:{projectId:child,taskId:'t1'}}))
-    await flush();expect(root.textContent).not.toContain('按状态分桶');expect(root.textContent).toContain('需求撤销')
+    await flush();expect(root.textContent).not.toContain('看板');expect(root.textContent).toContain('需求撤销')
     expect(root.textContent).toContain('受限文档');expect(root.textContent).not.toContain('编辑任务')
     button(root,'维护关联').click();await flush()
     const form=root.querySelector('form')!
@@ -643,12 +754,13 @@ it('结项详情保留结项快照，解除受限引用和添加 Git、环境发
     expect(root.querySelector('.page-btn.active')?.textContent?.trim()).toBe('2')
 
     // Filter by two tags -> resets back to page 1 and passes tags=性能,安全
-    const tagTrigger = Array.from(root.querySelectorAll('button')).find(b => b.textContent?.includes('标签：全部'))!
-    tagTrigger.click()
+    button(root, '筛选').click()
     await flush()
     Array.from(root.querySelectorAll<HTMLButtonElement>('.tag-option-btn')).find(b => b.textContent?.includes('性能'))!.click()
     await flush()
     Array.from(root.querySelectorAll<HTMLButtonElement>('.tag-option-btn')).find(b => b.textContent?.includes('安全'))!.click()
+    await flush()
+    button(root, '应用筛选').click()
     await flush()
     const lastTaskCall = mock.mock.calls.filter(([p]) => p.startsWith('/v1/projects/parent/tasks?')).pop()![0]
     const lastUrl = new URL(lastTaskCall, 'http://test')

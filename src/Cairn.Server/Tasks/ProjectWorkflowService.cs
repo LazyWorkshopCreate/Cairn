@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Cairn.Server.Data;
 using Cairn.Server.Identity;
+using Cairn.Server.Indexing;
 using Cairn.Server.Projects;
 using Cairn.Server.Tasks;
 using Microsoft.EntityFrameworkCore;
@@ -56,8 +57,10 @@ public sealed record PatchProjectWorkflowTransitionsRequest(
 public sealed class ProjectWorkflowService(
     CairnDbContext db,
     ProjectWorkflowResolver resolver,
-    TimeProvider clock)
+    TimeProvider clock,
+    SearchDocumentWriter? searchDocs = null)
 {
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
     public async Task<AdminProjectWorkflowView> GetAsync(Guid projectId, CancellationToken ct)
     {
         var project = await db.Projects.AsNoTracking()
@@ -451,6 +454,7 @@ public sealed class ProjectWorkflowService(
             .ToListAsync(ct);
 
         var migrated = 0;
+        var migratedTasks = new List<ProjectTask>();
 
         foreach (var task in tasks)
         {
@@ -555,7 +559,22 @@ public sealed class ProjectWorkflowService(
                 FirstStatusCode = 200,
                 Changes = changesJson
             });
+            migratedTasks.Add(task);
             migrated++;
+        }
+
+        if (migratedTasks.Count > 0)
+        {
+            var ids = migratedTasks.Select(t => t.Id).ToArray();
+            var tagsByTask = (await db.TaskTags.AsNoTracking()
+                .Where(t => ids.Contains(t.TaskId))
+                .OrderBy(t => t.TaskId).ThenBy(t => t.SortOrder).ThenBy(t => t.TagKey)
+                .Select(t => new { t.TaskId, t.Tag })
+                .ToListAsync(ct))
+                .GroupBy(x => x.TaskId)
+                .ToDictionary(g => g.Key, g => g.Select(x => x.Tag).ToArray());
+            foreach (var task in migratedTasks)
+                await SearchDocs.UpsertTaskAsync(task, tagsByTask.GetValueOrDefault(task.Id, []), ct: ct);
         }
 
         return migrated;

@@ -16,20 +16,21 @@ describe('compact workbench layout and dialogs', () => {
     expect(mobileCss).toMatch(/\.el-select-dropdown__item\s*\{[\s\S]*?min-height:\s*var\(--tap-min\);/)
   })
 
-  it('wires fullscreen mobile dialogs and search scope + filter BottomSheet in WorkbenchView', () => {
+  it('wires fullscreen mobile dialogs and GlobalSearchDialog in WorkbenchView', () => {
     const src = readLocalText('../WorkbenchView.vue')
+    const searchSrc = readLocalText('../shared/GlobalSearchDialog.vue')
     expect(src).toContain('conflictOpen" title="桌面同步与冲突"')
     expect(src).toContain('createOpen" title="新建文档"')
     expect(src).toContain('metadataOpen" title="人工信息"')
     expect(src).toContain('moveOpen" title="重命名"')
-    expect(src).toContain('searchOpen" title="搜索知识"')
+    expect(src).toContain('<GlobalSearchDialog')
+    expect(src).toContain(':compact="isCompact"')
     const fullscreenBindings = src.match(/:fullscreen="isCompact" :class="\{ 'mobile-fullscreen-dialog': isCompact \}"/g) ?? []
-    expect(fullscreenBindings.length).toBeGreaterThanOrEqual(5)
-    expect(src).toContain('mobile-search-sticky')
-    expect(src).toContain('mobile-search-scopes')
-    expect(src).toContain(':open="isCompact && searchOpen && searchFilterOpen"')
-    expect(src).toContain(':z-index="3000"')
-    expect(src).toContain(':teleport="false"')
+    expect(fullscreenBindings.length).toBeGreaterThanOrEqual(4)
+    expect(searchSrc).toContain(':fullscreen="isCompact"')
+    expect(searchSrc).toContain('mobile-fullscreen-dialog')
+    expect(searchSrc).toContain('role="tablist"')
+    expect(searchSrc).toContain('min-height: var(--tap-min, 44px)')
   })
 
 

@@ -24,9 +24,12 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
         if (InDirectory(target, storage.BlobPath) || InDirectory(target, storage.KeyPath))
             throw new ArgumentException("The archive must be outside the blob and key directories.");
         if (File.Exists(target)) throw new IOException("The archive already exists.");
+        var targetDirectory = Path.GetDirectoryName(target)!;
+        if (!Directory.Exists(targetDirectory))
+            throw new DirectoryNotFoundException("The archive destination directory does not exist.");
 
         var staging = CreateStaging(storage.DataPath);
-        var partial = Path.Combine(Path.GetDirectoryName(target)!, $".cairn-backup-{Guid.NewGuid():N}.tmp");
+        var partial = Path.Combine(targetDirectory, $".cairn-backup-{Guid.NewGuid():N}.tmp");
         try
         {
             string version;
@@ -58,8 +61,8 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
         }
         finally
         {
-            File.Delete(partial);
-            Directory.Delete(staging, recursive: true);
+            try { if (File.Exists(partial)) File.Delete(partial); } catch { }
+            try { if (Directory.Exists(staging)) Directory.Delete(staging, recursive: true); } catch { }
         }
     }
 
@@ -114,7 +117,13 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
             if (revokeAll)
             {
                 await RunPgAsync("pg_restore", ["--no-owner", "--no-acl", "--file", script, dump], ct, connect: false);
-                await File.AppendAllTextAsync(script, "\nUPDATE public.local_owner SET \"AuthVersion\" = \"AuthVersion\" + 1;\n", ct);
+                await File.AppendAllTextAsync(script, """
+
+                    UPDATE public.local_owner SET "AuthVersion" = "AuthVersion" + 1;
+                    UPDATE public.web_sessions SET "RevokedAt" = COALESCE("RevokedAt", NOW()) WHERE "RevokedAt" IS NULL;
+                    UPDATE public.device_pairing_codes SET revoked_at = COALESCE(revoked_at, NOW()) WHERE revoked_at IS NULL;
+                    UPDATE public."OpenIddictAuthorizations" SET "Status" = 'revoked' WHERE "Status" = 'valid';
+                    """, ct);
             }
 
             using (DataDirectory.CreateFile(marker)) { }

@@ -20,9 +20,11 @@ namespace Cairn.Server.Files;
 [Authorize]
 [Route("v1/workspaces/{workspaceId:guid}/files")]
 public sealed class FileNodesController(
-    CairnDbContext db, WorkspaceAccessService access, FileTreeService tree, TimeProvider clock
+    CairnDbContext db, WorkspaceAccessService access, FileTreeService tree, TimeProvider clock,
+    SearchDocumentWriter? searchDocs = null
 ) : ControllerBase
 {
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
     private Guid UserId => Guid.Parse(User.FindFirstValue(ClaimTypes.NameIdentifier)!);
 
     [HttpGet("nodes/{nodeId:guid}")]
@@ -69,12 +71,19 @@ public sealed class FileNodesController(
             Response.Headers.ETag = Tag(node.TreeVersion);
             return StatusCode(412, new { error = "revision_conflict", currentVersion = node.TreeVersion });
         }
-        var changed = await db.FileNodes.Where(item => item.Id == nodeId && item.WorkspaceId == workspaceId
-                && item.TreeVersion == node.TreeVersion && item.DeletedAt == null)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(item => item.Description, metadata.Value.Description)
-                .SetProperty(item => item.Tags, metadata.Value.Tags)
-                .SetProperty(item => item.TreeVersion, item => item.TreeVersion + 1), cancellationToken);
+        var changed = await SearchDocumentWriter.ExecuteAtomicAsync(db, async ct =>
+        {
+            await FileSearchChunkMaintenance.LockWorkspaceAsync(db, workspaceId, ct);
+            var updated = await db.FileNodes.Where(item => item.Id == nodeId && item.WorkspaceId == workspaceId
+                    && item.TreeVersion == node.TreeVersion && item.DeletedAt == null)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(item => item.Description, metadata.Value.Description)
+                    .SetProperty(item => item.Tags, metadata.Value.Tags)
+                    .SetProperty(item => item.TreeVersion, item => item.TreeVersion + 1), ct);
+            if (updated == 1 && node.Kind != FileNodeKind.Folder)
+                await SearchDocs.UpsertFileNodeAsync(nodeId, ct);
+            return updated;
+        }, cancellationToken);
         if (changed != 1) return StatusCode(412, new { error = "revision_conflict" });
         Response.Headers.ETag = Tag(node.TreeVersion + 1);
         return Ok(new { node.Id, metadata.Value.Description, metadata.Value.Tags,
@@ -98,6 +107,7 @@ public sealed class FileNodesController(
         {
             return await SerializableRetry.ExecuteAsync<IActionResult>(db, async (transaction, ct) =>
             {
+                await FileSearchChunkMaintenance.LockWorkspaceAsync(db, workspaceId, ct);
                 var parent = await db.FileNodes.AsNoTracking().SingleOrDefaultAsync(item => item.Id == request.ParentId
                     && item.WorkspaceId == workspaceId && item.Kind != FileNodeKind.Image && item.Kind != FileNodeKind.Asset && item.DeletedAt == null,
                     ct);
@@ -189,6 +199,8 @@ public sealed class FileNodesController(
                             .SetProperty(item => item.NormalizedName, FilePath.Normalize(request.Name))
                             .SetProperty(item => item.TreeVersion, item => item.TreeVersion + 1), ct);
                     if (changed != 1) return StatusCode(412, new { error = "revision_conflict" });
+                    if (node.Name != request.Name || node.ParentId != request.ParentId)
+                        await SearchDocs.RefreshFileSubtreePathsAsync(nodeId, ct);
                     await transaction.CommitAsync(ct);
                 }
                 catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UniqueViolation)
@@ -261,6 +273,8 @@ public sealed class FileNodesController(
                 node.ParentId = request.ParentId;
                 node.TreeVersion++;
                 await db.SaveChangesAsync(ct);
+                if (moved)
+                    await SearchDocs.RefreshFileSubtreePathsAsync(nodeId, ct);
                 await transaction.CommitAsync(ct);
                 Response.Headers.ETag = Tag(node.TreeVersion);
                 return Ok(new { node.Id, node.TreeVersion, referencesMayBreak = moved });
@@ -336,6 +350,7 @@ public sealed class FileNodesController(
             FormattableString command = $"WITH RECURSIVE descendants AS (SELECT \"Id\" FROM file_nodes WHERE \"ParentId\" = {nodeId} UNION ALL SELECT child.\"Id\" FROM file_nodes child JOIN descendants parent ON child.\"ParentId\" = parent.\"Id\") UPDATE file_nodes SET \"DeletedAt\" = {now}, \"TreeVersion\" = \"TreeVersion\" + 1 WHERE \"Id\" IN (SELECT \"Id\" FROM descendants) AND \"DeletedAt\" IS NULL";
             await db.Database.ExecuteSqlInterpolatedAsync(command, ct);
             await FileSearchChunkMaintenance.DeleteSubtreeAsync(db, nodeId, ct);
+            await SearchDocs.DeleteFileSubtreeAsync(nodeId, ct);
             await transaction.CommitAsync(ct);
             return NoContent();
         }, cancellationToken);

@@ -402,7 +402,7 @@ function openChangeAttachment(attachmentId: string) {
   <ElDialog
     :model-value="props.visible"
     title="任务详情"
-    width="min(94vw, 820px)"
+    width="min(94vw, 720px)"
     append-to-body
     :fullscreen="compact"
     :align-center="!compact"
@@ -1103,7 +1103,7 @@ function openChangeAttachment(attachmentId: string) {
   padding: 1px 7px;
   border-radius: 5px;
   background: #f3f4f6;
-  color: var(--muted);
+  color: var(--ink-2);
   font-size: 11px;
   font-weight: 550;
 }
@@ -1228,8 +1228,13 @@ function openChangeAttachment(attachmentId: string) {
 
 .detail.is-compact .action-btn,
 .detail.is-compact .collapse-toggle,
-.detail.is-compact .ref-link-btn {
+.detail.is-compact .ref-link,
+.detail.is-compact .ref-link-btn,
+.detail.is-compact .meta-req-link,
+.detail.is-compact .history-attachment-btn {
   min-height: var(--tap-min, 44px);
+  display: inline-flex;
+  align-items: center;
 }
 
 @media (max-width: 680px) {

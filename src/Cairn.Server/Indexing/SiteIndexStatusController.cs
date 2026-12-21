@@ -27,12 +27,16 @@ public sealed class SiteIndexStatusController(CairnDbContext db, SiteAccessServi
         var authenticated = internalRole >= WorkspaceRole.ReadOnly;
         var projection = await db.SiteSearchProjections.AsNoTracking().SingleOrDefaultAsync(x =>
             x.SiteId == siteId && x.TargetReleaseId == releaseId, cancellationToken);
-        var indexed = projection?.IndexedReleaseId == releaseId;
+        var lexicalIndexed = projection?.LexicalState == LexicalIndexState.Complete
+            && projection.LexicalReleaseId == releaseId;
+        var indexed = lexicalIndexed;
         var currentPolicy = projection?.PolicyVersion == SiteSearchProjection.CurrentPolicyVersion;
-        var scanned = currentPolicy && projection?.SecurityScannedAt is not null;
+        var currentLexicalPolicy = lexicalIndexed
+            && projection!.LexicalPolicyVersion == SiteSearchProjection.CurrentPolicyVersion;
+        var scanned = currentLexicalPolicy && projection!.SecurityScannedAt is not null;
         var highRisk = projection?.SecurityRiskLevel == ContentSecurityScanner.RiskHigh;
         var generated = projection.HasSafeMetadata(releaseId);
-        var currentError = currentPolicy ? projection?.LastErrorCode : null;
+        var currentError = currentPolicy ? projection?.LastErrorCode : projection?.EnrichmentErrorCode ?? projection?.LexicalErrorCode;
         Response.Headers.CacheControl = "no-store";
         return Ok(new
         {

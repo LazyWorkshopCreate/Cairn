@@ -185,7 +185,6 @@ async fn exchange(
 
 #[cfg(unix)]
 async fn connect_unix(directory: &Path) -> Result<tokio::net::UnixStream> {
-    use sha2::{Digest, Sha256};
     use std::os::unix::ffi::OsStrExt;
     use tokio::net::UnixStream;
 
@@ -203,12 +202,13 @@ async fn connect_unix(directory: &Path) -> Result<tokio::net::UnixStream> {
     let path = if direct.as_os_str().as_bytes().len() < 100 {
         direct
     } else {
-        let hash = Sha256::digest(directory.as_os_str().as_bytes());
-        let hash = hash[..16]
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        PathBuf::from(format!("/tmp/cairn-server-{hash}.sock"))
+        let pointer = directory.join("cairn-server.sock.path");
+        let target = std::fs::read_to_string(&pointer).map_err(|_| unavailable())?;
+        let candidate = PathBuf::from(target.trim());
+        if !candidate.is_absolute() {
+            return Err(unavailable());
+        }
+        candidate
     };
     let stream = UnixStream::connect(path).await?;
     let (same_user, _peer) = UnixStream::pair()?;

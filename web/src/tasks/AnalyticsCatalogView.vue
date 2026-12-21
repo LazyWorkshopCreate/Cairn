@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TaskCreateButton from './TaskCreateButton.vue'
 import { randomUuid } from '../shared/uuid'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { layoutState } from '../mobile/layout'
@@ -250,14 +251,8 @@ onBeforeUnmount(() => {
   <section class="catalog" :class="{ 'is-compact': compact }" aria-label="统计分析">
     <div class="catalog-toolbar" role="toolbar" aria-label="统计分析工具栏">
       <div class="toolbar-left">
-        <button
-          v-if="primaryAction"
-          type="button"
-          class="primary-button create-btn"
-          @click="emit('create', primaryAction.kind)"
-        >
-          {{ primaryAction.label }}
-        </button>
+        <TaskCreateButton v-if="primaryAction" :label="primaryAction.label"
+          @click="emit('create', primaryAction.kind)" />
 
         <div class="switch" role="group" aria-label="分析视图">
           <button type="button" class="seg-btn" :aria-pressed="active === 'overview'" @click="select('overview')">
@@ -511,6 +506,7 @@ onBeforeUnmount(() => {
 }
 
 .catalog-toolbar {
+  min-width: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -520,6 +516,8 @@ onBeforeUnmount(() => {
 
 .toolbar-left,
 .toolbar-right {
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -528,15 +526,6 @@ onBeforeUnmount(() => {
 
 .toolbar-right {
   margin-left: auto;
-}
-
-.create-btn {
-  min-height: var(--ctrl-h, 30px);
-  height: var(--ctrl-h, 30px);
-  padding: 0 12px;
-  font-size: var(--ctrl-font, 12.5px);
-  font-weight: 600;
-  white-space: nowrap;
 }
 
 .switch {
@@ -622,7 +611,7 @@ onBeforeUnmount(() => {
   min-height: var(--ctrl-h, 30px);
   height: var(--ctrl-h, 30px);
   padding: 0 9px;
-  border: 1px solid var(--control-border);
+  border: 1px solid var(--control-edge);
   border-radius: var(--control-radius);
   background: var(--surface);
   color: var(--muted);
@@ -631,7 +620,8 @@ onBeforeUnmount(() => {
 
 .toolbar-search:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(11, 107, 95, 0.14);
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
 }
 
 .search-icon {
@@ -712,6 +702,14 @@ onBeforeUnmount(() => {
   color: var(--accent);
 }
 
+@media (max-width: 760px) {
+  .title-link {
+    min-height: var(--tap-min, 44px);
+    display: inline-flex;
+    align-items: center;
+  }
+}
+
 .kind-pill {
   display: inline-flex;
   align-items: center;
@@ -738,7 +736,7 @@ onBeforeUnmount(() => {
   padding: 1px 6px;
   border-radius: 5px;
   background: #f3f4f6;
-  color: var(--muted);
+  color: var(--ink-2);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -843,7 +841,7 @@ onBeforeUnmount(() => {
   padding: 2px 7px;
   border-radius: 5px;
   background: #f3f4f6;
-  color: var(--muted);
+  color: var(--ink-2);
   font-size: 11px;
   font-weight: 550;
 }
@@ -872,7 +870,7 @@ onBeforeUnmount(() => {
 }
 
 .tpl-btn {
-  min-height: var(--ctrl-h, 30px);
+  min-height: 34px;
   padding: 0 11px;
   font-size: var(--ctrl-font, 12px);
 }
@@ -899,9 +897,10 @@ onBeforeUnmount(() => {
 
 .catalog.is-compact .switch {
   height: auto;
+  flex-wrap: wrap;
+  max-width: 100%;
 }
 
-.catalog.is-compact .create-btn,
 .catalog.is-compact .filter-select,
 .catalog.is-compact .filter-pill-btn,
 .catalog.is-compact .seg-btn,
@@ -912,6 +911,7 @@ onBeforeUnmount(() => {
 }
 
 .catalog.is-compact .filter-select {
+  max-width: 100%;
   font-size: var(--mobile-font-body, 16px);
 }
 

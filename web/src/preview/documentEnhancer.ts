@@ -15,6 +15,7 @@
  * - 预览内容全部来自服务端已清洗的 HTML，这里只读取和移动节点，不执行脚本。
  */
 
+import PREVIEW_STYLE from './documentEnhancer.css?raw'
 import { resolveLayoutLevel } from '../mobile/layout'
 
 export type PreviewContentKind = 'diagram' | 'image' | 'table'
@@ -68,133 +69,6 @@ const FOLLOW_UP_SCAN_DELAYS = [600, 1800, 4000]
 const frameStates = new WeakMap<HTMLIFrameElement, FrameState>()
 const readyDocuments = new WeakSet<Document>()
 const pendingOptions = new WeakMap<Document, PreviewEnhanceOptions>()
-
-/**
- * 全屏入口按“内容类型”分两种摆法：
- * - 图片与图表用右上角浮层，不占正文高度，桌面端悬停或键盘聚焦时出现；
- * - 表格用表格上方的一行右对齐按钮，避免浮层挡住表头。
- * 移动端（宿主 compact 布局）保留既有的宽内容规则：表格、代码块横滚 + 提示文案。
- */
-const PREVIEW_STYLE = `
-.preview-wide-hint { display: none; }
-
-.preview-zoomable { position: relative; }
-.preview-zoomable-image { display: inline-block; max-width: 100%; line-height: 0; }
-.preview-zoomable-image > img { max-width: 100%; height: auto; cursor: zoom-in; }
-.preview-zoomable-diagram { display: block; margin: 12px 0 18px; }
-.preview-zoomable-diagram > svg { display: block; width: 100%; max-width: 100%; height: auto; margin: 0 auto; cursor: zoom-in; }
-.preview-zoomable-diagram > svg,
-svg[data-mermaid-source],
-svg[id^="knowledge-diagram-"] {
-  font-family: Inter, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
-  line-height: 1.5;
-  overflow-wrap: normal;
-  word-break: normal;
-}
-.preview-zoomable-diagram > svg foreignObject,
-.preview-zoomable-diagram > svg foreignObject div,
-.preview-zoomable-diagram > svg foreignObject p,
-svg[data-mermaid-source] foreignObject,
-svg[data-mermaid-source] foreignObject div,
-svg[data-mermaid-source] foreignObject p {
-  margin: 0;
-  overflow-wrap: normal;
-  word-break: normal;
-}
-.preview-zoomable-table { display: block; margin: 12px 0 16px; }
-.preview-zoomable-table > table { margin: 0; }
-
-.preview-zoom-button {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 28px; height: 28px; padding: 0;
-  border: 1px solid rgba(15, 23, 42, .12); border-radius: 7px;
-  background: rgba(255, 255, 255, .88); color: #475c56;
-  backdrop-filter: blur(6px);
-  cursor: pointer;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, .10);
-  transition: background-color .14s ease, border-color .14s ease, color .14s ease, opacity .14s ease, box-shadow .14s ease;
-}
-.preview-zoom-button svg {
-  display: block; width: 14px; height: 14px;
-  fill: none; stroke: currentColor; stroke-width: 1.85;
-  stroke-linecap: round; stroke-linejoin: round;
-  pointer-events: none;
-}
-.preview-zoom-button:hover {
-  background: #ffffff; border-color: #93b5ab; color: #0b5f58;
-  box-shadow: 0 2px 6px rgba(15, 23, 42, .14);
-}
-.preview-zoom-button:focus-visible { outline: 2px solid #0b6b5f; outline-offset: 2px; opacity: 1; }
-
-.preview-zoom-float {
-  position: absolute; top: 8px; right: 8px; z-index: 3;
-  opacity: 0;
-}
-.preview-zoomable:hover > .preview-zoom-float,
-.preview-zoomable:focus-within > .preview-zoom-float { opacity: 1; }
-@media (hover: none) { .preview-zoom-float { opacity: .92; } }
-
-.preview-zoom-row {
-  display: flex; align-items: center; justify-content: flex-end;
-  gap: 6px; margin: 0 0 6px;
-}
-.preview-zoom-row-button {
-  width: 26px; height: 26px;
-  background: rgba(248, 250, 252, .92);
-  box-shadow: none;
-}
-.preview-zoom-row-button:hover {
-  background: #eaf3ee; border-color: #93b5ab; color: #0b5f58;
-  box-shadow: none;
-}
-
-.knowledge-preview .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 6px 0 12px; margin: 0.9em 0; }
-.knowledge-preview .knowledge-math-block { max-width: 100%; overflow-x: auto; overflow-y: hidden; margin: 12px 0; }
-
-.preview-diagram-failed,
-.preview-math-failed {
-  margin: 6px 0 14px; padding: 8px 10px;
-  border-left: 3px solid #bf6b1d; border-radius: 4px;
-  background: #fdf5e9; color: #7a4413;
-  font-size: 12px; line-height: 1.6;
-}
-span.preview-math-failed { display: inline-block; margin: 0 4px; padding: 1px 6px; }
-
-html.theme-dark .preview-zoom-button { border-color: rgba(240, 246, 252, .14); background: rgba(22, 27, 34, .86); color: #9cb3ab; }
-html.theme-dark .preview-zoom-button:hover { background: #1c2430; border-color: #46515e; color: #7ee787; }
-html.theme-dark .preview-zoom-row-button { background: rgba(22, 27, 34, .78); }
-html.theme-dark .preview-zoom-row-button:hover { background: #1c2430; }
-html.theme-dark .preview-diagram-failed,
-html.theme-dark .preview-math-failed { border-left-color: #d29922; background: #2b2317; color: #e3b341; }
-@media (prefers-color-scheme: dark) {
-  html.theme-system .preview-zoom-button { border-color: rgba(240, 246, 252, .14); background: rgba(22, 27, 34, .86); color: #9cb3ab; }
-  html.theme-system .preview-zoom-button:hover { background: #1c2430; border-color: #46515e; color: #7ee787; }
-  html.theme-system .preview-zoom-row-button { background: rgba(22, 27, 34, .78); }
-  html.theme-system .preview-zoom-row-button:hover { background: #1c2430; }
-  html.theme-system .preview-diagram-failed,
-  html.theme-system .preview-math-failed { border-left-color: #d29922; background: #2b2317; color: #e3b341; }
-}
-
-.knowledge-preview .katex svg { max-width: none; height: inherit; }
-
-/* 仅在宿主处于 compact 移动端布局时启用 16px 正文与触控友好样式，避免桌面端窄分栏 iframe 误触发。 */
-html[data-preview-compact="true"] .knowledge-preview { padding-left: 16px; padding-right: 16px; }
-html[data-preview-compact="true"] .knowledge-preview.markdown-body { font-size: 16px; line-height: 1.7; }
-html[data-preview-compact="true"] .knowledge-preview table { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-html[data-preview-compact="true"] .knowledge-preview table th,
-html[data-preview-compact="true"] .knowledge-preview table td { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
-html[data-preview-compact="true"] .knowledge-preview pre { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-html[data-preview-compact="true"] .knowledge-preview pre code { overflow-x: auto; }
-html[data-preview-compact="true"] .knowledge-preview img { max-width: 100%; height: auto; }
-html[data-preview-compact="true"] .knowledge-preview svg { max-width: 100%; height: auto; }
-html[data-preview-compact="true"] .knowledge-preview .preview-zoom-button { width: 34px; height: 34px; }
-html[data-preview-compact="true"] .knowledge-preview .preview-zoom-button svg { width: 16px; height: 16px; }
-html[data-preview-compact="true"] .knowledge-preview .preview-wide-hint { display: block; margin: 4px 0 6px; color: #596a65; font-size: 12px; line-height: 1.5; }
-html.theme-dark .knowledge-preview .preview-wide-hint { color: #8b949e; }
-@media (prefers-color-scheme: dark) {
-  html.theme-system .knowledge-preview .preview-wide-hint { color: #8b949e; }
-}
-`
 
 /**
  * 增强同源预览 iframe：注入宽内容样式、可访问提示与图表 / 图片 / 表格的全屏入口。
@@ -262,6 +136,18 @@ function syncCompactMode(frame: HTMLIFrameElement, doc: Document): void {
   else root.removeAttribute(COMPACT_ATTR)
 }
 
+/** 移除 iframe 不一定会派发 pagehide。宿主主动释放会引用旧文档的全局监听器。 */
+export function releasePreviewDocument(frame: HTMLIFrameElement | null) {
+  if (!frame) return
+  const state = frameStates.get(frame)
+  if (!state) return
+  frameStates.delete(frame)
+  state.options = {}
+  state.observer?.disconnect()
+  state.resizeCleanup?.()
+  clearFollowUpScans(state)
+}
+
 function ensureFrameState(frame: HTMLIFrameElement, doc: Document, options: PreviewEnhanceOptions): FrameState {
   const existing = frameStates.get(frame)
   if (existing && existing.document === doc) {
@@ -270,11 +156,7 @@ function ensureFrameState(frame: HTMLIFrameElement, doc: Document, options: Prev
     syncCompactMode(frame, doc)
     return existing
   }
-  if (existing) {
-    existing.observer?.disconnect()
-    existing.resizeCleanup?.()
-    clearFollowUpScans(existing)
-  }
+  if (existing) releasePreviewDocument(frame)
   const state: FrameState = {
     document: doc,
     options,
@@ -328,10 +210,10 @@ function scheduleScan(state: FrameState): void {
   queueMicrotask(() => {
     state.scanQueued = false
     try {
-      markWideContent(state)
       wrapDiagrams(state)
       wrapImages(state)
       wrapTables(state)
+      markWideContent(state)
     } catch {
       /* 单次扫描失败不影响后续调用 */
     }
@@ -342,15 +224,18 @@ function markWideContent(state: FrameState): void {
   const body = state.document.body
   if (!body) return
   cleanupOrphanHints(state)
-  for (const element of Array.from(body.querySelectorAll<HTMLElement>('table, pre'))) {
+  for (const element of Array.from(body.querySelectorAll<HTMLElement>('.preview-table-scroll, table, pre'))) {
     try {
+      if (element.localName === 'table' && element.parentElement?.classList.contains('preview-table-scroll')) continue
+      const isTableTarget = element.localName === 'table' || element.classList.contains('preview-table-scroll')
+      const hintAnchor = isTableTarget ? (element.closest('.preview-zoomable-table') ?? element) : element
       const marked = element.getAttribute(WIDE_HINT_ATTR) === '1'
       if (isHorizontallyScrollable(element) && element.scrollWidth > element.clientWidth + 2) {
-        if (marked && hasHintBefore(element)) continue
-        removeHintBefore(element)
-        insertHint(state, element)
+        if (marked && hasWideHint(element, hintAnchor)) continue
+        removeWideHint(element, hintAnchor)
+        insertHint(state, element, hintAnchor, isTableTarget)
       } else if (marked) {
-        removeHintBefore(element)
+        removeWideHint(element, hintAnchor)
         element.removeAttribute(WIDE_HINT_ATTR)
       }
     } catch {
@@ -363,8 +248,14 @@ function cleanupOrphanHints(state: FrameState): void {
   const body = state.document.body
   if (!body) return
   for (const hint of Array.from(body.querySelectorAll('.' + WIDE_HINT_CLASS))) {
+    const row = hint.closest('.preview-zoom-row')
+    if (row) {
+      const scroller = row.nextElementSibling
+      if (!scroller || !scroller.classList.contains('preview-table-scroll') || scroller.getAttribute(WIDE_HINT_ATTR) !== '1') hint.remove()
+      continue
+    }
     const next = hint.nextElementSibling
-    if (!next || !next.matches('table, pre') || next.getAttribute(WIDE_HINT_ATTR) !== '1') hint.remove()
+    if (!next || !next.matches('.preview-table-scroll, table, pre') || next.getAttribute(WIDE_HINT_ATTR) !== '1') hint.remove()
   }
 }
 
@@ -379,24 +270,39 @@ function isHorizontallyScrollable(element: HTMLElement): boolean {
   }
 }
 
-function hasHintBefore(element: HTMLElement): boolean {
+function hasWideHint(element: HTMLElement, hintAnchor: Element): boolean {
+  const row = hintAnchor.classList.contains('preview-zoomable-table')
+    ? hintAnchor.querySelector(':scope > .preview-zoom-row')
+    : null
+  if (row) return row.querySelector('.' + WIDE_HINT_CLASS) !== null
   const previous = element.previousElementSibling
   return previous !== null && previous.classList.contains(WIDE_HINT_CLASS)
 }
 
-function removeHintBefore(element: HTMLElement): void {
+function removeWideHint(element: HTMLElement, hintAnchor: Element): void {
+  const row = hintAnchor.classList.contains('preview-zoomable-table')
+    ? hintAnchor.querySelector(':scope > .preview-zoom-row')
+    : null
+  if (row) row.querySelector('.' + WIDE_HINT_CLASS)?.remove()
   const previous = element.previousElementSibling
   if (previous !== null && previous.classList.contains(WIDE_HINT_CLASS)) previous.remove()
 }
 
-function insertHint(state: FrameState, element: HTMLElement): void {
-  const parent = element.parentNode
-  if (!parent) return
+function insertHint(state: FrameState, element: HTMLElement, hintAnchor: Element, isTableTarget: boolean): void {
   const hint = state.document.createElement('p')
   hint.className = WIDE_HINT_CLASS
   hint.setAttribute('role', 'note')
-  hint.textContent = element.localName === 'table' ? TABLE_HINT_TEXT : CODE_HINT_TEXT
-  parent.insertBefore(hint, element)
+  hint.textContent = isTableTarget ? TABLE_HINT_TEXT : CODE_HINT_TEXT
+  const row = hintAnchor.classList.contains('preview-zoomable-table')
+    ? hintAnchor.querySelector(':scope > .preview-zoom-row')
+    : null
+  if (row) {
+    row.prepend(hint)
+  } else {
+    const parent = element.parentNode
+    if (!parent) return
+    parent.insertBefore(hint, element)
+  }
   element.setAttribute(WIDE_HINT_ATTR, '1')
 }
 
@@ -431,7 +337,7 @@ function wrapTables(state: FrameState): void {
   if (!body) return
   for (const table of Array.from(body.querySelectorAll<HTMLTableElement>('table'))) {
     try {
-      if (isWrapped(table) || table.closest('table') !== table) continue
+      if (isWrapped(table) || table.parentElement?.classList.contains('preview-table-scroll') || table.closest('table') !== table) continue
       wrapTable(state, table)
     } catch {
       /* 单个表格失败不影响其他表格 */
@@ -476,7 +382,7 @@ function wrapFloating(state: FrameState, element: SVGSVGElement | HTMLImageEleme
   })
 }
 
-/** 表格：整屏看表需要横向空间，按钮放在表格上方一行，避免浮层压住表头。 */
+/** 表格：按钮与宽表提示位于横向滚动容器上方一行，避免浮层压住表头或随表格滚走。 */
 function wrapTable(state: FrameState, table: HTMLTableElement): void {
   const doc = state.document
   const parent = table.parentElement
@@ -490,8 +396,11 @@ function wrapTable(state: FrameState, table: HTMLTableElement): void {
   const button = createButton(state, 'table', ROW_BUTTON_CLASS)
   button.addEventListener('click', () => openContent(state, table, 'table'))
   row.append(button)
+  const scroller = doc.createElement('div')
+  scroller.className = 'preview-table-scroll'
+  scroller.append(table)
   wrapper.append(row)
-  wrapper.append(table)
+  wrapper.append(scroller)
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
@@ -510,7 +419,7 @@ function createButton(state: FrameState, kind: PreviewContentKind, className: st
   svg.setAttribute('viewBox', '0 0 24 24')
   svg.setAttribute('aria-hidden', 'true')
   const path = doc.createElementNS(SVG_NS, 'path')
-  path.setAttribute('d', 'M4 9V4h5m6 0h5v5M4 15v5h5m6 0h5v-5')
+  path.setAttribute('d', 'M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5')
   svg.append(path)
   button.append(svg)
   return button

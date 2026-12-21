@@ -7,6 +7,7 @@ import App from '../App.vue'
 import { router as appRouter } from '../router'
 import { flushEditorBuffers, storeDesktopEdit } from './editorRecovery'
 import { desktopMediaUrl } from './assets'
+import { syncFeedback, type SyncResult } from './sync'
 import type { DesktopAccessStatus, PairingPreview } from './session'
 
 type CloseEvent = { defaultPrevented: boolean; preventDefault(): void }
@@ -39,6 +40,12 @@ vi.mock('../SourceEditor.vue', () => ({
   default: {
     props: ['modelValue'], emits: ['update:modelValue'],
     template: `<textarea class="test-editor" :value="modelValue" @input="$emit('update:modelValue', $event.target.value)"/>`,
+  },
+}))
+vi.mock('../HistoryDrawer.vue', () => ({
+  default: {
+    props: ['open', 'node', 'dirty'], emits: ['restored', 'update:open', 'inspect'],
+    template: `<div v-if="open" class="test-history-drawer"><span class="test-history-dirty">{{ dirty }}</span><button type="button" @click="$emit('restored', { nodeId: node?.id, revisionNumber: 2, alreadyCurrent: false })">模拟恢复历史版本</button></div>`,
   },
 }))
 vi.mock('element-plus', async () => {
@@ -76,6 +83,10 @@ const pdf = '%PDF-1.4 example'
 const encode = (value: string) => [...new TextEncoder().encode(value)]
 const apps: VueApp[] = []
 let access: DesktopAccessStatus
+let workspaceState: 'synced' | 'uncached' | 'expired' | 'revoked' | 'purged'
+let manifestEtag: string
+let delayRequest: ((path: string, method: string) => Promise<void> | undefined) | undefined
+let conflict: 'pending' | 'name_taken' | 'resolved' | undefined
 let pending: number
 let buffer: { content: string } | null
 let failSave: boolean
@@ -179,6 +190,10 @@ function response(value: string, headers: Record<string, string> = {}, status = 
 beforeEach(() => {
   Object.assign(window, { __CAIRN_DESKTOP__: true, __TAURI_INTERNALS__: {} })
   access = 'network_offline'
+  workspaceState = 'synced'
+  manifestEtag = 'first'
+  delayRequest = undefined
+  conflict = undefined
   pending = 0
   buffer = null
   failSave = false
@@ -212,7 +227,20 @@ beforeEach(() => {
       access = 'online'
       return { signedIn: true }
     }
-    if (command === 'sync_status' || command === 'list_conflicts') return []
+    if (command === 'sync_status') return workspaceState === 'purged' ? [] : [{
+      id: ws, name: '缓存空间', syncMode: workspaceState === 'uncached' ? 'none' : 'full', pendingOps: pending,
+      offlineAvailable: workspaceState === 'synced', localState: workspaceState === 'revoked' ? 'revoked' : 'synced',
+      lastVerifiedAt: workspaceState === 'revoked' ? null : '2026-01-01T00:00:00Z', manifestEtag,
+    }]
+    if (command === 'list_conflicts') return conflict && conflict !== 'resolved' ? [{
+      id: conflictId, nodeId: nodes[0].id, fileName: nodes[0].name, workspaceId: ws,
+      kind: conflict === 'name_taken' ? conflict : 'content',
+    }] : []
+    if (command === 'resolve_conflict') {
+      expect(args).toMatchObject({ id: conflictId, workspaceId: ws, action: conflict === 'name_taken' ? 'keep_local' : 'keep_server' })
+      conflict = 'resolved'
+      return
+    }
     if (command === 'read_editor_buffer') return buffer
     if (command === 'store_editor_buffer') return persistBuffer(args.buffer)
     if (command === 'unsynced_summary') return {
@@ -220,6 +248,7 @@ beforeEach(() => {
       hasUnsynced: !!buffer || pending > 0, workspaces: [],
     }
     if (command === 'export_all_unsynced_drafts') return Number(!!buffer) + pending
+    if (command === 'export_drafts' && args.workspaceId === ws) return Number(!!buffer)
     if (command === 'resolve_save_conflict' && recovery) return recovery.resolve(args)
     if (command === 'sync_now') {
       if (recovery) return recovery.replay()
@@ -227,6 +256,7 @@ beforeEach(() => {
     }
     if (command !== 'api_request') return []
     const path: string = args.path
+    if (delayRequest) await delayRequest(path, args.method)
     if (path === '/v1/workspaces') {
       const workspaces = [{ id: ws, name: '缓存空间' }]
       if (access === 'online') workspaces.push({ id: extra, name: '在线空间' })
@@ -252,7 +282,7 @@ beforeEach(() => {
     if (node && path.endsWith(`/nodes/${node.id}`)) return response(JSON.stringify(node))
     if (node) {
       const mime = node.kind === 4 ? 'application/pdf' : node.kind === 3 ? 'image/png' : 'text/plain'
-      const text = remoteEdit ? (args.networkOnly ? 'Remote server edit' : 'Pending local copy') : 'Base'
+      const text = conflict === 'resolved' ? 'Server version' : remoteEdit ? (args.networkOnly ? 'Remote server edit' : 'Pending local copy') : 'Base'
       return response(args.method === 'HEAD' ? '' : node.kind === 4 ? pdf : node.kind === 3 ? 'PNG' : text, {
         'x-cairn-node-id': node.id, 'content-type': mime, etag: '"base"',
       })
@@ -299,8 +329,8 @@ async function enter(host: HTMLElement, text: string) {
 
 async function openDraft(host: HTMLElement, file = 'draft.md') {
   button(host, file)!.click()
-  await vi.waitFor(() => expect(button(host, '源码')).toBeDefined())
-  button(host, '源码')!.click()
+  await vi.waitFor(() => expect(button(host, '编辑')).toBeDefined())
+  button(host, '编辑')!.click()
 }
 
 function save(host: HTMLElement) {
@@ -312,6 +342,19 @@ function save(host: HTMLElement) {
 function emitAccess(status: DesktopAccessStatus) {
   access = status
   mock.events.get('desktop:access')?.({ payload: status })
+}
+
+function holdRequest(matches: (path: string, method: string) => boolean) {
+  let release!: () => void
+  let start!: () => void
+  const started = new Promise<void>(resolve => { start = resolve })
+  const waiting = new Promise<void>(resolve => { release = resolve })
+  delayRequest = (path, method) => {
+    if (!matches(path, method)) return
+    start()
+    return waiting
+  }
+  return { started, release }
 }
 
 async function requestClose() {
@@ -382,7 +425,7 @@ describe('desktop workbench recovery', () => {
     if (initial === 'online') {
       button(host, '退出')!.click()
     } else {
-      vi.spyOn(window, 'confirm').mockReturnValue(true)
+      vi.stubGlobal('confirm', vi.fn(() => true))
       button(host, '断开授权')!.click()
     }
     await vi.waitFor(() => expect(host.textContent).toContain('份未保存编辑'))
@@ -416,9 +459,18 @@ describe('desktop workbench recovery', () => {
   it('opens cached image and PDF from the tree and transfers offline PDF bytes over MessageChannel', async () => {
     const { host } = await mount()
     button(host, 'cached.png')!.click()
+    const image = await vi.waitFor(() => {
+      const element = host.querySelector<HTMLImageElement>('img[alt="cached.png"]')
+      expect(element?.src).toContain(`ws/${ws}/node/`)
+      return element!
+    })
+    // A pinned image uses the local protocol first, then retries over IPC on error.
+    image.dispatchEvent(new Event('error'))
     await vi.waitFor(() => {
       expect(mock.invoke).toHaveBeenCalledWith('api_request', expect.objectContaining({ method: 'HEAD', path: expect.stringContaining('/cached.png') }))
-      expect(mock.invoke).toHaveBeenCalledWith('api_request', expect.objectContaining({ method: 'GET', path: expect.stringContaining('/cached.png') }))
+      expect(mock.invoke).toHaveBeenCalledWith('api_request', expect.objectContaining({
+        method: 'GET', path: expect.stringContaining(`/files/nodes/${nodes[1].id}/content`),
+      }))
     })
     button(host, 'cached.pdf')!.click()
     await vi.waitFor(() => expect(button(host, '打开 PDF 查看器 ↗')).toBeDefined())
@@ -457,6 +509,38 @@ describe('desktop workbench recovery', () => {
     expect(get).toBeGreaterThan(head)
   }, 10_000)
 
+  it.each(['revoked', 'purged', 'expired'] as const)('closes the standalone PDF after its workspace is %s', async state => {
+    if (state !== 'expired') access = 'online'
+    const { host } = await mount()
+    button(host, 'cached.pdf')!.click()
+    await vi.waitFor(() => expect(button(host, '打开 PDF 查看器 ↗')).toBeDefined())
+    button(host, '打开 PDF 查看器 ↗')!.click()
+    await vi.waitFor(() => expect(host.querySelector('.viewer-host iframe')).toBeTruthy())
+    workspaceState = state
+    mock.events.get('sync:state')?.({ payload: { phase: 'scheduled' } })
+    await vi.waitFor(() => expect(host.querySelector('.viewer-host iframe')).toBeNull())
+    expect(host.textContent).toContain(state === 'expired' ? '离线副本已过期' : '访问权限已撤销')
+    expect(button(host, '返回')).toBeDefined()
+  })
+
+  it('does not start the PDF viewer if workspace access is lost during the read', async () => {
+    const { host } = await mount()
+    button(host, 'cached.pdf')!.click()
+    await vi.waitFor(() => expect(button(host, '打开 PDF 查看器 ↗')).toBeDefined())
+    const read = holdRequest(path => path.endsWith(`/nodes/${nodes[2].id}/content`))
+    button(host, '打开 PDF 查看器 ↗')!.click()
+    await read.started
+    workspaceState = 'revoked'
+    mock.events.get('sync:state')?.({ payload: { phase: 'scheduled' } })
+    try {
+      await vi.waitFor(() => expect(host.textContent).toContain('访问权限已撤销'))
+    } finally {
+      read.release()
+    }
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(host.querySelector('.viewer-host iframe')).toBeNull()
+  })
+
   it('uses the local authenticated media route and saves cached PDF bytes via IPC', async () => {
     const { host } = await mount()
     button(host, 'sample.mp3')!.click()
@@ -469,6 +553,9 @@ describe('desktop workbench recovery', () => {
     button(host, '下载原文件')!.click()
     await vi.waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('save_export',
       new Uint8Array(encode(pdf)), { headers: { 'x-cairn-export-name': 'cached.pdf' } }))
+    expect(mock.invoke).toHaveBeenCalledWith('api_request', expect.objectContaining({
+      method: 'GET', path: expect.stringContaining(`/files/nodes/${nodes[2].id}/content`),
+    }))
   })
 
   it('keeps the browser media URL and native download anchor', async () => {
@@ -487,9 +574,62 @@ describe('desktop workbench recovery', () => {
     await vi.waitFor(() => {
       expect(host.querySelector('audio')?.getAttribute('src')).toMatch(/^\/v1\//)
       const anchor = host.querySelector<HTMLAnchorElement>('a[download="sample.mp3"]')
-      expect(anchor?.getAttribute('href')).toMatch(/^\/v1\//)
+      expect(anchor?.getAttribute('href')).toContain(`/files/nodes/${nodes[3].id}/content`)
     })
     expect(mock.invoke.mock.calls.some(([command]) => command === 'save_export')).toBe(false)
+  })
+
+  it('keeps input and recovery data typed while another file is being opened', async () => {
+    const { host, router } = await mount()
+    await openDraft(host)
+    await vi.waitFor(() => expect(router.currentRoute.value.query.panel).toBe('source'))
+    const original = host.querySelector('.test-editor')
+    const read = holdRequest(path => path.endsWith('/cached.png'))
+    button(host, 'cached.png')!.click()
+    await read.started
+    await enter(host, 'Typed during load')
+    read.release()
+    await vi.waitFor(() => expect(host.textContent).toContain('已保留刚才的编辑'))
+    expect(host.querySelector('.test-editor')).toBe(original)
+    expect(router.currentRoute.value.params.fileId).toBe(nodes[0].id)
+    expect(buffer?.content).toBe('Typed during load')
+    save(host)
+    await vi.waitFor(() => expect(buffer).toBeNull())
+  })
+
+  it('ignores a late tree response when a deep link opened a different file', async () => {
+    const { host, router } = await mount()
+    const read = holdRequest(path => path.endsWith('/cached.png'))
+    button(host, 'cached.png')!.click()
+    await read.started
+    await router.push({ name: 'file', params: { workspaceId: ws, fileId: nodes[3].id } })
+    await vi.waitFor(() => expect(host.querySelector('audio')).toBeTruthy())
+    read.release()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(router.currentRoute.value.params.fileId).toBe(nodes[3].id)
+    expect(host.querySelector('audio')).toBeTruthy()
+    expect(host.querySelector('img[alt="cached.png"]')).toBeNull()
+  })
+
+  it('restores the visible document and its panel when reselected during a slow navigation', async () => {
+    const { host, router } = await mount()
+    await openDraft(host)
+    await vi.waitFor(() => expect(router.currentRoute.value.query.panel).toBe('source'))
+    const original = router.currentRoute.value.fullPath
+    const editor = host.querySelector('.test-editor')
+    const read = holdRequest(path => path.endsWith(`/nodes/${nodes[1].id}`))
+    await router.push({ name: 'file', params: { workspaceId: ws, fileId: nodes[1].id },
+      query: { path: 'cached.png', panel: 'preview' } })
+    await read.started
+    button(host, 'draft.md')!.click()
+    try {
+      await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe(original))
+    } finally {
+      read.release()
+    }
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(host.querySelector('.test-editor')).toBe(editor)
+    expect(router.currentRoute.value.fullPath).toBe(original)
   })
 
   it('exposes offline draft export if revocation arrives while the owner is typing', async () => {
@@ -499,6 +639,165 @@ describe('desktop workbench recovery', () => {
     emitAccess('device_revoked')
     await vi.waitFor(() => expect(button(host, '导出草稿')).toBeDefined())
     expect(host.textContent).toContain('未保存编辑 1 份')
+    expect(host.querySelector('.workbench, .test-editor, iframe')).toBeNull()
+    expect(document.querySelector('.el-dialog')).toBeNull()
+    expect(buffer?.content).toBe('Typing as the device is revoked')
+  })
+
+  it('distinguishes uncached spaces from empty directories when going offline, then recovers', async () => {
+    workspaceState = 'uncached'
+    access = 'online'
+    const { host } = await mount()
+    emitAccess('network_offline')
+    await vi.waitFor(() => expect(host.textContent).toContain('此知识库尚未缓存到本机'))
+    expect(host.textContent).not.toContain('本机已缓存')
+    expect(host.textContent).not.toContain('离线副本已过期')
+    expect(host.querySelector('.resource-menu')).toBeNull()
+    expect(button(host, 'draft.md')).toBeUndefined()
+    emitAccess('online')
+    await vi.waitFor(() => expect(button(host, 'draft.md')).toBeDefined())
+    expect(host.textContent).not.toContain('尚未缓存')
+  })
+
+  it.each(['revoked', 'purged', 'expired'] as const)('removes the open document after a scheduled sync reports %s', async state => {
+    if (state !== 'expired') access = 'online'
+    const { host, router } = await mount()
+    if (state !== 'purged') {
+      await openDraft(host)
+      await enter(host, 'Keep this for export')
+    } else {
+      button(host, 'draft.md')!.click()
+      await vi.waitFor(() => expect(host.querySelector('iframe')).not.toBeNull())
+    }
+    workspaceState = state
+    mock.events.get('sync:state')?.({ payload: { phase: 'scheduled' } })
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain(state === 'expired' ? '离线副本已过期' : '访问权限已撤销')
+      expect(host.querySelector('.browse-notice')?.textContent).toContain(
+        state === 'expired' ? '请选择已缓存的知识库或重新连接' : '请选择其他知识库',
+      )
+      expect(router.currentRoute.value.name).toBe('knowledge')
+      expect(host.querySelector('.test-editor, .document-toolbar, iframe, .summary-row')).toBeNull()
+      expect(host.textContent).not.toContain('draft.md')
+    })
+    if (state !== 'purged') expect(buffer?.content).toBe('Keep this for export')
+    if (state === 'revoked') {
+      host.querySelector<HTMLButtonElement>('.desktop-sync-status')!.click()
+      await vi.waitFor(() => expect(button(host, '导出本地草稿')).toBeDefined())
+      button(host, '导出本地草稿')!.click()
+      await vi.waitFor(() => expect(host.textContent).toContain('已导出 1 个本地草稿'))
+    }
+  })
+
+  it('refreshes changed levels on scheduled sync without resetting an open editor', async () => {
+    const { host } = await mount()
+    await openDraft(host)
+    await enter(host, 'Unsubmitted edits')
+    const editor = host.querySelector('.test-editor')
+    const reads = () => mock.invoke.mock.calls.filter(([cmd, args]) => cmd === 'api_request' && args.path.includes('/files/tree')).length
+    const before = reads()
+    manifestEtag = 'next'
+    mock.events.get('sync:state')?.({ payload: { phase: 'scheduled' } })
+    await vi.waitFor(() => expect(reads()).toBe(before + 1))
+    mock.events.get('desktop:revision-synced')?.({ payload: { workspaceId: ws, nodeId: nodes[1].id } })
+    await vi.waitFor(() => expect(reads()).toBe(before + 2))
+    expect(host.querySelector('.test-editor')).toBe(editor)
+    expect(buffer?.content).toBe('Unsubmitted edits')
+  })
+
+  it('reports remaining work, quota and per-workspace access loss separately from full success', () => {
+    const result: SyncResult = { succeeded: 1, failed: 0, conflicts: 0, retried: 0, authRequired: false,
+      accessLost: [], quotaExceeded: false, retryAfterSeconds: null }
+    expect(syncFeedback(result, 0).message).toBe('已同步。')
+    expect(syncFeedback(result, 1).message).toContain('等待同步')
+    expect(syncFeedback(result, undefined).message).toContain('刷新')
+    expect(syncFeedback({ ...result, quotaExceeded: true }, 0).error).toContain('缓存空间不足')
+    expect(syncFeedback({ ...result, accessLost: [ws] }, 0).error).toContain('访问权限')
+  })
+
+  it('saves the offline draft in summary mode once and keeps the editor when returning to the tree', async () => {
+    const { host } = await mount()
+    await openDraft(host)
+    const original = host.querySelector('.test-editor')
+    await enter(host, 'Offline note')
+    async function choose(label: string) {
+      host.querySelector<HTMLButtonElement>('button[aria-label^="浏览方式"]')!.click()
+      await vi.waitFor(() => expect(button(host, label)).toBeDefined())
+      button(host, label)!.click()
+    }
+    await choose('摘要列表')
+    await vi.waitFor(() => expect(host.querySelector('.summary-row.current')).toBeTruthy())
+    expect(host.textContent).toContain('本机已缓存')
+    expect(button(host, '全部文件')).toBeUndefined()
+    expect(host.querySelector('[aria-label="编辑知识库"], [aria-label="上传文件或附件"]')).toBeNull()
+    host.querySelector<HTMLButtonElement>('button[aria-label="更多工具"]')!.click()
+    await vi.waitFor(() => expect(host.querySelector('.toolbar-more-menu')).toBeTruthy())
+    expect(button(host, '新建关联任务')).toBeUndefined()
+    expect(button(host, '重新载入')).toBeUndefined()
+    pending = 1
+    save(host)
+    await vi.waitFor(() => expect(host.textContent).toContain('已保存到本机'))
+    await choose('文件树')
+    await vi.waitFor(() => expect(host.querySelector('.desktop-sync-status')?.textContent).toContain('待同步 1'))
+    expect(host.querySelector('.test-editor')).toBe(original)
+    expect(mock.invoke.mock.calls.filter(([name, args]) => name === 'api_request' && args.method === 'PUT')).toHaveLength(1)
+  })
+
+  it.each([true, false])('updates the resolved original without discarding newer unsaved input (dirty=%s)', async dirty => {
+    access = 'online'
+    conflict = 'pending'
+    const { host } = await mount()
+    await openDraft(host)
+    if (dirty) await enter(host, 'Later input')
+    host.querySelector<HTMLButtonElement>('.desktop-sync-status')!.click()
+    await vi.waitFor(() => expect(button(host, '保留服务器版本')).toBeDefined())
+    button(host, '保留服务器版本')!.click()
+    await vi.waitFor(() => expect(host.textContent).toContain('已保留服务器版本'))
+    expect(host.querySelector<HTMLTextAreaElement>('.test-editor')?.value).toBe(dirty ? 'Later input' : 'Server version')
+    expect(mock.invoke.mock.calls.filter(([name]) => name === 'resolve_conflict')).toHaveLength(1)
+  })
+
+  it('updates the route, recovery path and next save when keeping a renamed local document', async () => {
+    conflict = 'name_taken'
+    const { host, router } = await mount()
+    await openDraft(host)
+    const text = 'Newer edits after the conflict'
+    await enter(host, text)
+    const editor = host.querySelector('.test-editor')
+    host.querySelector<HTMLButtonElement>('.desktop-sync-status')!.click()
+    const name = await vi.waitFor(() => {
+      const input = host.querySelector<HTMLInputElement>('.conflict-target-name input')
+      expect(input).not.toBeNull()
+      return input!
+    })
+    name.value = 'Renamed.md'
+    name.dispatchEvent(new Event('input'))
+    button(host, '覆盖为本地版本')!.click()
+    await vi.waitFor(() => expect(host.textContent).toContain('已保留本地版本'))
+    expect(mock.invoke).toHaveBeenCalledWith('resolve_conflict', expect.objectContaining({ copyName: 'Renamed.md' }))
+    expect(host.querySelector('.test-editor')).toBe(editor)
+    expect(buffer).toMatchObject({ filePath: 'Renamed.md', content: text })
+    expect(router.currentRoute.value.query.path).toBe('Renamed.md')
+    save(host)
+    await vi.waitFor(() => expect(mock.invoke).toHaveBeenCalledWith('api_request',
+      expect.objectContaining({ method: 'PUT', path: `/v1/workspaces/${ws}/files/Renamed.md` })))
+  })
+
+  it('refreshes the resolved document after closing history without forcing an early exit', async () => {
+    access = 'online'
+    conflict = 'pending'
+    const { host, router } = await mount()
+    await openDraft(host)
+    await vi.waitFor(() => expect(router.currentRoute.value.query.panel).toBe('source'))
+    await router.replace({ query: { ...router.currentRoute.value.query, panel: 'history' } })
+    host.querySelector<HTMLButtonElement>('.desktop-sync-status')!.click()
+    await vi.waitFor(() => expect(button(host, '保留服务器版本')).toBeDefined())
+    button(host, '保留服务器版本')!.click()
+    await vi.waitFor(() => expect(host.textContent).toContain('已保留服务器版本'))
+    expect(router.currentRoute.value.query.panel).toBe('history')
+    expect(host.querySelector<HTMLTextAreaElement>('.test-editor')?.value).toBe('Base')
+    await router.replace({ query: { ...router.currentRoute.value.query, panel: 'source' } })
+    await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>('.test-editor')?.value).toBe('Server version'))
   })
 
   it.each([0, 1])('retains the current editor buffer after rejected Save with %i older operations', async older => {
@@ -614,11 +913,11 @@ describe('desktop workbench recovery', () => {
 
     button(host, 'draft.md')!.click()
     await vi.waitFor(() => expect(router.currentRoute.value.params.fileId).toBe(replacementNode.id))
-    button(host, '源码')!.click()
+    button(host, '编辑')!.click()
     await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>('.test-editor')?.value).toBe(replacementVersion))
     button(host, 'Moved.md')!.click()
     await vi.waitFor(() => expect(router.currentRoute.value.params.fileId).toBe(nodes[0].id))
-    button(host, '源码')!.click()
+    button(host, '编辑')!.click()
     await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>('.test-editor')?.value).toBe(expected))
     mounted.unmount()
 
@@ -672,6 +971,28 @@ describe('desktop workbench recovery', () => {
     button(host, '回到编辑器手动合并')!.click()
     expect(host.querySelector<HTMLTextAreaElement>('.test-editor')?.value).toBe(L2)
     expect(mock.invoke.mock.calls.some(([command]) => command === 'resolve_save_conflict')).toBe(false)
+  })
+
+  it('discards desktop editor_buffers when restoring a historical revision so stale drafts do not resurrect', async () => {
+    access = 'online'
+    const { host, router } = await mount()
+    await openDraft(host)
+    await enter(host, 'Stale unsaved draft')
+    await vi.waitFor(() => expect(buffer?.content).toBe('Stale unsaved draft'))
+    await router.replace({ query: { ...router.currentRoute.value.query, panel: 'history' } })
+    await vi.waitFor(() => expect(button(host, '模拟恢复历史版本')).toBeDefined())
+    expect(host.querySelector('.test-history-dirty')?.textContent).toBe('true')
+    button(host, '模拟恢复历史版本')!.click()
+    await vi.waitFor(() => {
+      expect(buffer).toBeNull()
+      expect(host.textContent).toContain('已恢复至新版本 v2')
+      expect(host.querySelector('.test-history-dirty')?.textContent).toBe('false')
+    })
+    expect(mock.invoke).toHaveBeenCalledWith('store_editor_buffer', expect.objectContaining({
+      workspaceId: ws, nodeId: nodes[0].id, buffer: null,
+    }))
+    await router.replace({ query: { ...router.currentRoute.value.query, panel: 'source' } })
+    await vi.waitFor(() => expect(host.querySelector<HTMLTextAreaElement>('.test-editor')?.value).toBe('Base'))
   })
 
 })

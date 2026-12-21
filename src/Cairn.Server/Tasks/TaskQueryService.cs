@@ -29,12 +29,14 @@ public sealed class TaskSummary
     public required string AssigneeDisplayName { get; init; }
     public DateOnly? DueDate { get; init; }
     public DateOnly? PlannedStartDate { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public DateOnly? ScheduleStart { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore] public DateOnly? ScheduleEnd { get; init; }
     public required string Status { get; init; }
     public string StatusName { get; set; } = string.Empty;
     public required string StatusCategory { get; init; }
     public string StatusColor { get; set; } = "gray";
     public bool IsOverdue { get; init; }
-    public bool NeedsReassignment { get; init; }
+    public bool NeedsReassignment { get; set; }
     public string? LatestProgress { get; init; }
     public DateTimeOffset CreatedAt { get; init; }
     public DateTimeOffset UpdatedAt { get; init; }
@@ -136,7 +138,13 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
         }
         if (options.Overdue) query = query.Where(t => t.IsOverdue);
         if (options.AssigneeId is Guid assignee) query = query.Where(t => t.AssigneeId == assignee);
-        if (options.NeedsReassignment) query = query.Where(t => t.NeedsReassignment);
+        if (options.NeedsReassignment)
+        {
+            var writers = access.HumanWriterGrants();
+            query = query.Where(t => (t.StatusCategory == "todo" || t.StatusCategory == "in_progress")
+                && t.AssigneeId != null
+                && !writers.Any(w => w.ProjectId == t.ProjectId && w.UserId == t.AssigneeId));
+        }
         if (options.RequirementId is Guid reqFilter && options.Ungrouped)
             throw new TrackingException(400, "validation_error", "requirementId");
         if (options.RequirementId is Guid reqIdFilter)
@@ -231,8 +239,7 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
         else if (presentation == "gantt")
         {
             var (from, to) = GanttWindow(options.From, options.To, today, cursor);
-            var overlap = query.Where(t => (t.DueDate ?? t.PlannedStartDate) >= from
-                && (t.PlannedStartDate ?? t.DueDate) <= to);
+            var overlap = query.Where(t => t.ScheduleEnd >= from && t.ScheduleStart <= to);
             var totalCount = await overlap.CountAsync(ct);
             if (groupBy == "assignee")
             {
@@ -325,9 +332,8 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
                 g.Key.AssigneeDisplayName,
                 TaskCount = g.Count(),
                 OverdueCount = g.Count(t => t.IsOverdue),
-                NeedsReassignmentCount = g.Count(t => t.NeedsReassignment),
-                SpanStart = g.Min(t => t.PlannedStartDate ?? t.DueDate),
-                SpanEnd = g.Max(t => t.DueDate ?? t.PlannedStartDate),
+                SpanStart = g.Min(t => t.ScheduleStart),
+                SpanEnd = g.Max(t => t.ScheduleEnd),
                 EstimatedPoints = g.Sum(t => t.EstimatedPoints ?? 0m),
                 SpentPoints = g.Sum(t => t.SpentPoints)
             });
@@ -356,42 +362,66 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
             return (assigneeCount, [], null);
 
         var pageAssigneeIds = page.Select(a => a.Key).ToArray();
-        var intervals = await overlap
-            .Where(t => pageAssigneeIds.Contains(t.AssigneeId ?? Guid.Empty))
-            .Select(t => new { Key = t.AssigneeId ?? Guid.Empty, Start = t.PlannedStartDate ?? t.DueDate, End = t.DueDate ?? t.PlannedStartDate })
-            .ToListAsync(ct);
-        var overlapDaysByAssignee = intervals
-            .GroupBy(x => x.Key)
-            .ToDictionary(g => g.Key, g => ComputeOverlapDays(g.Select(x => (x.Start!.Value, x.End!.Value)), from, to));
+        var clamped = overlap.Where(t => pageAssigneeIds.Contains(t.AssigneeId ?? Guid.Empty)
+            && t.ScheduleStart != null && t.ScheduleEnd != null && t.ScheduleStart <= t.ScheduleEnd);
+        var startDeltas = clamped
+            .GroupBy(t => new { Key = t.AssigneeId ?? Guid.Empty, Day = t.ScheduleStart!.Value < from ? from : t.ScheduleStart.Value })
+            .Select(g => new { g.Key.Key, g.Key.Day, Delta = g.Count(), IsEnd = false });
+        var endDeltas = clamped
+            .GroupBy(t => new { Key = t.AssigneeId ?? Guid.Empty, Day = t.ScheduleEnd!.Value > to ? to : t.ScheduleEnd.Value })
+            .Select(g => new { g.Key.Key, g.Key.Day, Delta = -g.Count(), IsEnd = true });
+        var deltas = await startDeltas.Concat(endDeltas).ToListAsync(ct);
+        var overlapDaysByAssignee = ComputeOverlapDaysFromDeltas(
+            deltas.Select(d => (d.Key, d.Day, d.Delta, d.IsEnd)), from, to);
+
+        var assignedPageIds = page.Where(a => a.Key != Guid.Empty).Select(a => a.Key).ToArray();
+        var needsReassignmentByAssignee = new Dictionary<Guid, int>();
+        HashSet<(Guid ProjectId, Guid UserId)>? knownValidWriters = null;
+        if (assignedPageIds.Length > 0)
+        {
+            var openPairs = await overlap
+                .Where(t => (t.StatusCategory == "todo" || t.StatusCategory == "in_progress")
+                    && t.AssigneeId != null && assignedPageIds.Contains(t.AssigneeId.Value))
+                .GroupBy(t => new { AssigneeId = t.AssigneeId!.Value, t.ProjectId })
+                .Select(g => new { g.Key.AssigneeId, g.Key.ProjectId, Count = g.Count() })
+                .ToListAsync(ct);
+            if (openPairs.Count > 0)
+            {
+                var pairProjectIds = openPairs.Select(x => x.ProjectId).Distinct().ToArray();
+                var pairUserIds = openPairs.Select(x => x.AssigneeId).Distinct().ToArray();
+                knownValidWriters = await LoadHumanWritersAsync(pairProjectIds, pairUserIds, ct);
+                foreach (var pair in openPairs)
+                {
+                    if (!knownValidWriters.Contains((pair.ProjectId, pair.AssigneeId)))
+                        needsReassignmentByAssignee[pair.AssigneeId] = needsReassignmentByAssignee.GetValueOrDefault(pair.AssigneeId) + pair.Count;
+                }
+            }
+        }
 
         var maxItems = MaxGanttItemsPerAssignee;
-        var normalAssigneeIds = page.Where(a => a.TaskCount <= maxItems).Select(a => a.Key).ToArray();
-        var itemsByAssignee = new Dictionary<Guid, List<TaskSummary>>(page.Count);
-        var allItems = new List<TaskSummary>();
+        var assigneeKeys = overlap
+            .Where(t => pageAssigneeIds.Contains(t.AssigneeId ?? Guid.Empty))
+            .Select(t => new { Key = t.AssigneeId ?? Guid.Empty })
+            .Distinct();
+        var allItems = await assigneeKeys
+            .SelectMany(a => overlap
+                .Where(t => (t.AssigneeId ?? Guid.Empty) == a.Key)
+                .OrderBy(t => t.ScheduleStart)
+                .ThenBy(t => t.DueDate)
+                .ThenBy(t => t.TaskId)
+                .Take(maxItems))
+            .ToListAsync(ct);
+        var itemsByAssignee = allItems
+            .GroupBy(t => t.AssigneeId ?? Guid.Empty)
+            .ToDictionary(
+                g => g.Key,
+                g => g.OrderBy(t => t.ScheduleStart ?? t.DueDate)
+                    .ThenBy(t => t.DueDate is null)
+                    .ThenBy(t => t.DueDate)
+                    .ThenBy(t => t.TaskId)
+                    .ToList());
 
-        if (normalAssigneeIds.Length > 0)
-        {
-            var batch = await overlap
-                .Where(t => normalAssigneeIds.Contains(t.AssigneeId ?? Guid.Empty))
-                .OrderBy(t => t.PlannedStartDate ?? t.DueDate).ThenBy(t => t.DueDate).ThenBy(t => t.TaskId)
-                .ToListAsync(ct);
-            allItems.AddRange(batch);
-            foreach (var group in batch.GroupBy(t => t.AssigneeId ?? Guid.Empty))
-                itemsByAssignee[group.Key] = group.ToList();
-        }
-
-        foreach (var truncatedAssignee in page.Where(a => a.TaskCount > maxItems))
-        {
-            var slice = await overlap
-                .Where(t => (t.AssigneeId ?? Guid.Empty) == truncatedAssignee.Key)
-                .OrderBy(t => t.PlannedStartDate ?? t.DueDate).ThenBy(t => t.DueDate).ThenBy(t => t.TaskId)
-                .Take(maxItems)
-                .ToListAsync(ct);
-            allItems.AddRange(slice);
-            itemsByAssignee[truncatedAssignee.Key] = slice;
-        }
-
-        await EnrichSummariesAsync(allItems, ct);
+        await EnrichSummariesAsync(allItems, ct, knownValidWriters);
 
         var groups = page.Select(a =>
         {
@@ -401,7 +431,7 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
                 a.AssigneeDisplayName,
                 a.TaskCount,
                 a.OverdueCount,
-                a.NeedsReassignmentCount,
+                needsReassignmentByAssignee.GetValueOrDefault(a.Key),
                 a.SpanStart!.Value,
                 a.SpanEnd!.Value,
                 overlapDaysByAssignee.GetValueOrDefault(a.Key),
@@ -414,31 +444,72 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
         return (assigneeCount, groups, nextCursor);
     }
 
-    private static int ComputeOverlapDays(IEnumerable<(DateOnly Start, DateOnly End)> intervals, DateOnly from, DateOnly to)
+    private static Dictionary<Guid, int> ComputeOverlapDaysFromDeltas(
+        IEnumerable<(Guid Key, DateOnly Day, int Delta, bool IsEnd)> deltas, DateOnly from, DateOnly to)
     {
         var days = to.DayNumber - from.DayNumber + 1;
-        var diff = new int[days + 1];
-        foreach (var (start, end) in intervals)
+        var diffs = new Dictionary<Guid, int[]>();
+        foreach (var (key, day, delta, isEnd) in deltas)
         {
-            var clampedStart = start < from ? 0 : start.DayNumber - from.DayNumber;
-            var clampedEnd = end > to ? days - 1 : end.DayNumber - from.DayNumber;
-            if (clampedStart > clampedEnd) continue;
-            diff[clampedStart]++;
-            diff[clampedEnd + 1]--;
+            var index = day.DayNumber - from.DayNumber + (isEnd ? 1 : 0);
+            if (index < 0 || index > days) continue;
+            if (!diffs.TryGetValue(key, out var diff))
+            {
+                diff = new int[days + 1];
+                diffs[key] = diff;
+            }
+            diff[index] += delta;
         }
-        var active = 0;
-        var overlapDays = 0;
-        for (var i = 0; i < days; i++)
+        var result = new Dictionary<Guid, int>(diffs.Count);
+        foreach (var (key, diff) in diffs)
         {
-            active += diff[i];
-            if (active >= 2) overlapDays++;
+            var active = 0;
+            var overlapDays = 0;
+            for (var i = 0; i < days; i++)
+            {
+                active += diff[i];
+                if (active >= 2) overlapDays++;
+            }
+            result[key] = overlapDays;
         }
-        return overlapDays;
+        return result;
     }
 
-    private async Task EnrichSummariesAsync(List<TaskSummary> items, CancellationToken ct)
+    private async Task<HashSet<(Guid ProjectId, Guid UserId)>> LoadHumanWritersAsync(
+        Guid[] projectIds, Guid[] userIds, CancellationToken ct)
+    {
+        if (projectIds.Length == 0 || userIds.Length == 0)
+            return [];
+        var rows = await access.HumanWriterGrants()
+            .Where(w => projectIds.Contains(w.ProjectId) && userIds.Contains(w.UserId))
+            .Select(w => new { w.ProjectId, w.UserId })
+            .Distinct()
+            .ToListAsync(ct);
+        return rows.Select(w => (w.ProjectId, w.UserId)).ToHashSet();
+    }
+
+    private async Task PopulateNeedsReassignmentAsync(
+        List<TaskSummary> items, CancellationToken ct,
+        HashSet<(Guid ProjectId, Guid UserId)>? knownValidWriters = null)
+    {
+        var candidates = items
+            .Where(t => (t.StatusCategory == "todo" || t.StatusCategory == "in_progress") && t.AssigneeId is not null)
+            .ToArray();
+        if (candidates.Length == 0) return;
+        var validWriters = knownValidWriters ?? await LoadHumanWritersAsync(
+            candidates.Select(t => t.ProjectId).Distinct().ToArray(),
+            candidates.Select(t => t.AssigneeId!.Value).Distinct().ToArray(),
+            ct);
+        foreach (var item in candidates)
+            item.NeedsReassignment = !validWriters.Contains((item.ProjectId, item.AssigneeId!.Value));
+    }
+
+    private async Task EnrichSummariesAsync(
+        List<TaskSummary> items, CancellationToken ct,
+        HashSet<(Guid ProjectId, Guid UserId)>? knownValidWriters = null)
     {
         if (items.Count == 0) return;
+        await PopulateNeedsReassignmentAsync(items, ct, knownValidWriters);
         var taskIds = items.Select(t => t.TaskId).Distinct().ToArray();
         var projectIds = items.Select(t => t.ProjectId).Distinct().ToArray();
         var workflowMap = await Workflows.ResolveBatchAsync(projectIds, ct);
@@ -483,8 +554,28 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
     public async Task<IReadOnlyList<TaskSummary>> ListForRequirementAsync(Guid projectId, Guid requirementId, Guid actor, CancellationToken ct)
     {
         var today = clock.Today;
+        if (db.Database.CurrentTransaction is not null)
+        {
+            var visible = await VisibleProjectsAsync(projectId, actor, descendants: false, ct);
+            return await ListForRequirementCoreAsync(visible, requirementId, today, ct);
+        }
         await using var read = await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
-        var visible = await VisibleProjectsAsync(projectId, actor, descendants: false, ct);
+        var visibleProjects = await VisibleProjectsAsync(projectId, actor, descendants: false, ct);
+        var items = await ListForRequirementCoreAsync(visibleProjects, requirementId, today, ct);
+        await read.CommitAsync(ct);
+        return items;
+    }
+
+    internal Task<IReadOnlyList<TaskSummary>> ListForAuthorizedRequirementInTransactionAsync(
+        Guid projectId, Guid requirementId, DateOnly today, CancellationToken ct)
+    {
+        var visible = db.Projects.AsNoTracking().Where(p => p.Id == projectId).Select(p => p.Id);
+        return ListForRequirementCoreAsync(visible, requirementId, today, ct);
+    }
+
+    private async Task<IReadOnlyList<TaskSummary>> ListForRequirementCoreAsync(
+        IQueryable<Guid> visible, Guid requirementId, DateOnly today, CancellationToken ct)
+    {
         var items = await Summaries(visible, today)
             .Where(t => t.RequirementId == requirementId)
             .OrderBy(t => t.StatusCategory == "done" || t.StatusCategory == "canceled" ? 1 : 0)
@@ -492,7 +583,6 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
             .ThenBy(t => t.TaskId)
             .ToListAsync(ct);
         await EnrichSummariesAsync(items, ct);
-        await read.CommitAsync(ct);
         return items;
     }
 
@@ -634,7 +724,6 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
 
     private IQueryable<TaskSummary> Summaries(IQueryable<Guid> projects, DateOnly today, bool includeLatestProgress = true)
     {
-        var writers = access.HumanWriterGrants();
         var origin = urls?.Origin ?? "";
         return from task in db.ProjectTasks.AsNoTracking()
                join project in db.Projects on task.ProjectId equals project.Id
@@ -653,6 +742,8 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
                    AssigneeDisplayName = assignee.DisplayName ?? UserDisplayNames.Unassigned,
                    DueDate = task.DueDate,
                    PlannedStartDate = task.PlannedStartDate,
+                   ScheduleStart = task.ScheduleStart,
+                   ScheduleEnd = task.ScheduleEnd,
                    Status = task.Status,
                    StatusCategory = task.StatusCategory,
                    EstimatedPoints = task.EstimatedPoints,
@@ -661,9 +752,7 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
                    UpdatedAt = task.UpdatedAt,
                    Version = task.Version,
                    IsOverdue = (task.StatusCategory == "todo" || task.StatusCategory == "in_progress") && task.DueDate < today,
-                   NeedsReassignment = (task.StatusCategory == "todo" || task.StatusCategory == "in_progress")
-                       && task.AssigneeId != null
-                       && !writers.Any(w => w.ProjectId == project.Id && w.UserId == task.AssigneeId),
+                   NeedsReassignment = false,
                    LatestProgress = includeLatestProgress
                        ? db.ProjectTaskEvents.Where(e => e.TaskId == task.Id && e.Version >= task.ReopenedVersion
                                && e.Note != null && (e.Kind == "progress" || e.Kind == "transitioned"))
@@ -726,6 +815,7 @@ public sealed class TaskQueryService(CairnDbContext db, ProjectAccessService acc
         var projects = access.ProjectsFor(actor).Where(p => p.Id == projectId).Select(p => p.Id);
         var row = await Summaries(projects, clock.Today).SingleOrDefaultAsync(t => t.TaskId == taskId, ct)
             ?? throw new TrackingException(404, "not_found");
+        await PopulateNeedsReassignmentAsync([row], ct);
         var task = await db.ProjectTasks.AsNoTracking().SingleAsync(t => t.Id == taskId, ct);
         var tags = await db.TaskTags.AsNoTracking()
             .Where(t => t.TaskId == taskId)

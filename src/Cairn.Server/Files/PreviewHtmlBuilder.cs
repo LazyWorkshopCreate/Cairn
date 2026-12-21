@@ -15,16 +15,9 @@ public static class PreviewHtmlBuilder
         <!doctype html><html lang="zh-CN" class="theme-{{theme}}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="stylesheet" href="/markdown-theme-{{theme}}.css">
         <link rel="stylesheet" href="/katex.min.css">
+        <link rel="stylesheet" href="/desktop-preview.css">
         <style>
-        html { background: #fff; }
-        html.theme-dark { background: #0d1117; }
-        @media (prefers-color-scheme: dark) { html.theme-system { background: #0d1117; } }
-        body { margin: 0; }
-        .knowledge-preview { box-sizing: border-box; max-width: {{(wide ? "none" : columns == 1 ? "900px" : columns == 2 ? "1500px" : "1800px")}}; min-height: 100vh; margin: 0 auto; padding: 28px 36px 72px; overflow-wrap: anywhere; }
-        .markdown-body { font-family: Inter, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; font-size: 14px; line-height: 1.65; }
-        .markdown-body h1 { font-size: 1.65em; } .markdown-body h2 { font-size: 1.35em; } .markdown-body h3 { font-size: 1.16em; }
-        .markdown-body p, .markdown-body ul, .markdown-body ol { margin-bottom: 12px; }
-        .markdown-body img, .markdown-body video { max-width: 100%; height: auto; }
+        .knowledge-preview { max-width: {{(wide ? "none" : columns == 1 ? "868px" : columns == 2 ? "1500px" : "1800px")}}; }
         .knowledge-asset-card, .knowledge-viewer-card { display: inline-block; padding: 10px 14px; border: 1px solid #c9d6d2; border-radius: 8px; background: #f6f9f8; color: #18332d; text-decoration: none; }
         .knowledge-viewer-card { border-color: #9db9b0; background: #eef6f3; }
         .knowledge-asset-missing { border-color: #d5a3a3; background: #fdf2f2; color: #8a1f1f; }
@@ -33,9 +26,7 @@ public static class PreviewHtmlBuilder
         .knowledge-media-block video, .knowledge-media-block audio { max-width: 100%; }
         .markdown-body { column-count: {{columns}}; column-gap: 40px; }
         .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4, .markdown-body pre, .markdown-body table, .markdown-body blockquote { break-inside: avoid-column; }
-        .markdown-body .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 6px 0 12px; }
-        .knowledge-math-block { margin: 12px 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; }
-        @media (max-width: 900px) { .markdown-body { column-count: 1; padding: 22px 20px 56px; } }
+        @media (max-width: 900px) { .markdown-body { column-count: 1; } }
         </style></head><body>{{headerHtml}}<article class="knowledge-preview markdown-body">
         """;
     private const string PreviewEnd = "</article></body></html>";
@@ -372,6 +363,6 @@ public static class PreviewHtmlBuilder
                 || part.Contains(':') || part.Any(char.IsControl)) return null;
             path.Add(part);
         }
-        return FilePath.Parse(string.Join('/', path));
+        return FilePath.ParseSegments(path);
     }
 }

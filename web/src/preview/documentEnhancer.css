@@ -1,0 +1,148 @@
+/**
+ * 全屏入口按“内容类型”分两种摆法：
+ * - 图片与图表用右上角浮层，不占正文高度，桌面端悬停或键盘聚焦时出现；
+ * - 表格用表格上方的一行右对齐按钮，避免浮层挡住表头。
+ * 移动端（宿主 compact 布局）保留既有的宽内容规则：表格、代码块横滚 + 提示文案。
+ */
+.preview-wide-hint { display: none; }
+
+.preview-zoomable { position: relative; }
+.preview-zoomable-image { display: inline-block; max-width: 100%; line-height: 0; }
+.preview-zoomable-image > img { max-width: 100%; height: auto; cursor: zoom-in; }
+.preview-zoomable-diagram { display: block; margin: 12px 0 18px; }
+.preview-zoomable-diagram > svg { display: block; width: 100%; max-width: 100%; height: auto; margin: 0 auto; cursor: zoom-in; }
+.preview-zoomable-diagram > svg,
+svg[data-mermaid-source],
+svg[id^="knowledge-diagram-"] {
+  font-family: Inter, "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+  line-height: 1.5;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.preview-zoomable-diagram > svg foreignObject,
+.preview-zoomable-diagram > svg foreignObject div,
+.preview-zoomable-diagram > svg foreignObject p,
+svg[data-mermaid-source] foreignObject,
+svg[data-mermaid-source] foreignObject div,
+svg[data-mermaid-source] foreignObject p {
+  margin: 0;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.preview-zoomable-table { display: block; margin: 12px 0 16px; }
+.preview-table-scroll { max-width: 100%; overflow-x: auto; }
+.preview-table-scroll > table,
+.preview-zoomable-table > table { margin: 0; }
+
+.preview-zoom-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0;
+  border: 1px solid rgba(15, 23, 42, .12); border-radius: 7px;
+  background: rgba(255, 255, 255, .88); color: #475c56;
+  backdrop-filter: blur(6px);
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .10);
+  transition: background-color .14s ease, border-color .14s ease, color .14s ease, opacity .14s ease, box-shadow .14s ease;
+}
+.preview-zoom-button svg {
+  display: block; width: 14px; height: 14px;
+  fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round;
+  pointer-events: none;
+}
+.preview-zoom-button:hover {
+  background: #ffffff; border-color: #93b5ab; color: #0b5f58;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, .14);
+}
+.preview-zoom-button:focus-visible { outline: 2px solid #0b6b5f; outline-offset: 2px; opacity: 1; }
+
+.preview-zoom-float {
+  position: absolute; top: 8px; right: 8px; z-index: 3;
+  opacity: 0;
+}
+.preview-zoomable:hover > .preview-zoom-float,
+.preview-zoomable:focus-within > .preview-zoom-float { opacity: 1; }
+@media (hover: none) { .preview-zoom-float { top: 6px; right: 6px; opacity: .82; } }
+
+.preview-zoom-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-height: 26px;
+  margin-bottom: 2px;
+  opacity: 0;
+  transition: opacity .14s ease;
+}
+.preview-zoom-row > .preview-wide-hint { margin: 0 auto 0 0; }
+.preview-zoomable-table:hover > .preview-zoom-row,
+.preview-zoomable-table:focus-within > .preview-zoom-row,
+.preview-zoom-row:has(> .preview-wide-hint) { opacity: 1; }
+@media (hover: none) {
+  .preview-zoom-row { opacity: 1; }
+}
+.preview-zoom-row-button {
+  width: 26px; height: 26px;
+  background: rgba(248, 250, 252, .92);
+  box-shadow: none;
+}
+.preview-zoom-row-button:hover {
+  background: #eaf3ee; border-color: #93b5ab; color: #0b5f58;
+  box-shadow: none;
+}
+
+.knowledge-preview .katex-display { max-width: 100%; overflow-x: auto; overflow-y: hidden; padding: 6px 0 12px; margin: 0.9em 0; }
+.knowledge-preview .knowledge-math-block { max-width: 100%; overflow-x: auto; overflow-y: hidden; margin: 12px 0; }
+
+.preview-diagram-failed,
+.preview-math-failed {
+  margin: 6px 0 14px; padding: 8px 10px;
+  border-left: 3px solid #bf6b1d; border-radius: 4px;
+  background: #fdf5e9; color: #7a4413;
+  font-size: 12px; line-height: 1.6;
+}
+span.preview-math-failed { display: inline-block; margin: 0 4px; padding: 1px 6px; }
+
+html.theme-dark .preview-zoom-button { border-color: rgba(240, 246, 252, .14); background: rgba(22, 27, 34, .86); color: #9cb3ab; }
+html.theme-dark .preview-zoom-button:hover { background: #1c2430; border-color: #46515e; color: #7ee787; }
+html.theme-dark .preview-zoom-row-button { background: rgba(22, 27, 34, .78); }
+html.theme-dark .preview-zoom-row-button:hover { background: #1c2430; }
+html.theme-dark .preview-diagram-failed,
+html.theme-dark .preview-math-failed { border-left-color: #d29922; background: #2b2317; color: #e3b341; }
+@media (prefers-color-scheme: dark) {
+  html.theme-system .preview-zoom-button { border-color: rgba(240, 246, 252, .14); background: rgba(22, 27, 34, .86); color: #9cb3ab; }
+  html.theme-system .preview-zoom-button:hover { background: #1c2430; border-color: #46515e; color: #7ee787; }
+  html.theme-system .preview-zoom-row-button { background: rgba(22, 27, 34, .78); }
+  html.theme-system .preview-zoom-row-button:hover { background: #1c2430; }
+  html.theme-system .preview-diagram-failed,
+  html.theme-system .preview-math-failed { border-left-color: #d29922; background: #2b2317; color: #e3b341; }
+}
+
+.knowledge-preview .katex svg { max-width: none; height: inherit; }
+
+/* 仅在宿主处于 compact 移动端布局时启用 16px 正文与触控友好样式，避免桌面端窄分栏 iframe 误触发。 */
+html[data-preview-compact="true"] .knowledge-preview { padding-inline: clamp(16px, 5vw, 24px); }
+html[data-preview-compact="true"] .knowledge-preview.markdown-body { font-size: 16px; line-height: 1.7; }
+html[data-preview-compact="true"] .knowledge-preview table { display: table; width: 100%; }
+html[data-preview-compact="true"] .knowledge-preview .preview-table-scroll { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+html[data-preview-compact="true"] .knowledge-preview .preview-zoomable-table { margin-top: 8px; }
+html[data-preview-compact="true"] .knowledge-preview table th,
+html[data-preview-compact="true"] .knowledge-preview table td { white-space: normal; overflow-wrap: anywhere; word-break: break-word; }
+html[data-preview-compact="true"] .knowledge-preview pre { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+html[data-preview-compact="true"] .knowledge-preview pre code { overflow-x: auto; }
+html[data-preview-compact="true"] .knowledge-preview img { max-width: 100%; height: auto; }
+html[data-preview-compact="true"] .knowledge-preview svg { max-width: 100%; height: auto; }
+html[data-preview-compact="true"] .knowledge-preview .preview-zoom-button { width: 44px; height: 44px; }
+html[data-preview-compact="true"] .knowledge-preview .preview-zoom-button.preview-zoom-row-button { width: 44px; height: 32px; position: relative; }
+html[data-preview-compact="true"] .knowledge-preview .preview-zoom-button.preview-zoom-row-button::after { content: ''; position: absolute; inset: -6px 0; }
+html[data-preview-compact="true"] .knowledge-preview .preview-zoom-row { opacity: 1; min-height: 32px; }
+html[data-preview-compact="true"] .knowledge-preview .preview-zoom-button svg { width: 16px; height: 16px; }
+html[data-preview-compact="true"] .knowledge-preview .preview-wide-hint { display: block; margin: 4px 0 6px; color: #596a65; font-size: 12px; line-height: 1.5; }
+html[data-preview-compact="true"] .knowledge-preview .preview-zoom-row > .preview-wide-hint { margin: 0 auto 0 0; }
+html.theme-dark .knowledge-preview .preview-wide-hint { color: #8b949e; }
+@media (prefers-color-scheme: dark) {
+  html.theme-system .knowledge-preview .preview-wide-hint { color: #8b949e; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .preview-zoom-button, .preview-zoom-row { transition: none; }
+}

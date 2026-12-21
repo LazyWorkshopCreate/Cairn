@@ -7,6 +7,7 @@ using Cairn.Server.Audit;
 using Cairn.Server.Data;
 using Cairn.Server.Files;
 using Cairn.Server.Identity;
+using Cairn.Server.Indexing;
 using Cairn.Server.Workspaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -20,8 +21,10 @@ namespace Cairn.Server.Sites;
 
 public sealed class SitesController(CairnDbContext db, SiteAccessService access, TimeProvider clock,
     ILogger<SitesController> logger, ResourceAgentInstructionService instructions,
-    SiteHostPolicy hostPolicy, IConfiguration configuration) : ControllerBase
+    SiteHostPolicy hostPolicy, IConfiguration configuration,
+    SearchDocumentWriter? searchDocs = null) : ControllerBase
 {
+    private SearchDocumentWriter SearchDocs => searchDocs ?? new SearchDocumentWriter(db, CjkBigramSearchTokenizer.Default);
     private Guid? UserId => Guid.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out var id) ? id : null;
 
     [HttpGet]
@@ -90,8 +93,13 @@ public sealed class SitesController(CairnDbContext db, SiteAccessService access,
         var title = request.Title?.Trim();
         if (string.IsNullOrWhiteSpace(title) || title.Length > 200) return UnprocessableEntity();
         var site = new Site { OwnerUserId = UserId!.Value, Title = title, CreatedAt = clock.GetUtcNow() };
-        db.Sites.Add(site);
-        await db.SaveChangesAsync(cancellationToken);
+        await SearchDocumentWriter.ExecuteAtomicAsync(db, async ct =>
+        {
+            await SiteLexicalIndexWorker.LockSiteAsync(db, site.Id, ct);
+            db.Sites.Add(site);
+            await db.SaveChangesAsync(ct);
+            await SearchDocs.UpsertSiteAsync(site.Id, ct);
+        }, cancellationToken);
         var ownerDisplayName = await OwnerNameAsync(site.OwnerUserId, cancellationToken);
         return CreatedAtAction(nameof(Get), new { siteId = site.Id }, View(site, WorkspaceRole.Owner, ownerDisplayName));
     }
@@ -124,11 +132,18 @@ public sealed class SitesController(CairnDbContext db, SiteAccessService access,
                 currentVersion = site.MetadataVersion
             });
         }
-        var changed = await SitesManagedByActor().Where(item => item.Id == siteId && item.MetadataVersion == site.MetadataVersion)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Title, title)
-                .SetProperty(item => item.Description, metadata.Value.Description)
-                .SetProperty(item => item.Tags, metadata.Value.Tags)
-                .SetProperty(item => item.MetadataVersion, item => item.MetadataVersion + 1), cancellationToken);
+        var changed = await SearchDocumentWriter.ExecuteAtomicAsync(db, async ct =>
+        {
+            await SiteLexicalIndexWorker.LockSiteAsync(db, siteId, ct);
+            var updated = await SitesManagedByActor().Where(item => item.Id == siteId && item.MetadataVersion == site.MetadataVersion)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.Title, title)
+                    .SetProperty(item => item.Description, metadata.Value.Description)
+                    .SetProperty(item => item.Tags, metadata.Value.Tags)
+                    .SetProperty(item => item.MetadataVersion, item => item.MetadataVersion + 1), ct);
+            if (updated == 1)
+                await SearchDocs.UpsertSiteAsync(siteId, ct);
+            return updated;
+        }, cancellationToken);
         if (changed != 1)
             return StatusCode(412, new { error = "revision_conflict", message = "站点信息已被其他操作更新，请刷新最新版本后重试。" });
         Response.Headers.ETag = Tag(site.MetadataVersion + 1);
@@ -260,12 +275,14 @@ public sealed class SitesController(CairnDbContext db, SiteAccessService access,
                               select asset.BlobKey).ToListAsync(cancellationToken);
 
         await using var deleteTx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await SiteLexicalIndexWorker.LockSiteAsync(db, siteId, cancellationToken);
         var changed = await SitesOwnedByActor().Where(item => item.Id == siteId
                 && item.MetadataVersion == site.MetadataVersion)
             .ExecuteDeleteAsync(cancellationToken);
         if (changed != 1) return StatusCode(412, new { error = "revision_conflict", message = "站点信息已被其他操作更新，请刷新最新版本后重试。" });
         await SiteDomainGovernance.UpsertReservationAsync(
             db, site.CustomSubdomain, siteId: null, UserId!.Value, clock.GetUtcNow(), cancellationToken);
+        await SearchDocs.DeleteSiteAsync(siteId, cancellationToken);
         await deleteTx.CommitAsync(cancellationToken);
 
         foreach (var key in blobKeys)
@@ -282,7 +299,7 @@ public sealed class SitesController(CairnDbContext db, SiteAccessService access,
 
     private async Task<IActionResult> OwnerForbiddenOrNotFoundAsync(Guid siteId, CancellationToken cancellationToken) =>
         await IsManager(siteId, cancellationToken)
-            ? StatusCode(403, new { error = "owner_only", message = "仅站点所有者或平台管理员可执行此操作。" })
+            ? StatusCode(403, new { error = "owner_only", message = "仅站点所有者可执行此操作。" })
             : NotFound();
 
     private IQueryable<Site> SitesOwnedByActor() => SiteAccessService.OwnedBy(db, UserId);

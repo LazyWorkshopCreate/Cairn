@@ -47,7 +47,8 @@ public sealed record StreamRunOutcome(
     int LocalFilesCompressed,
     int LocalFilesExpired,
     string? Error,
-    bool SkippedAlreadyCompleted = false);
+    bool SkippedAlreadyCompleted = false,
+    bool Partial = false);
 
 public sealed partial class LogArchiveService(
     CairnDbContext db,
@@ -238,6 +239,7 @@ public sealed partial class LogArchiveService(
         var targets = requested == "all" ? LogStreamNames.All : [requested];
         var policies = await GetPoliciesAsync(ct);
         var results = new List<StreamRunOutcome>(targets.Length);
+        var deferIndexRuns = false;
 
         foreach (var stream in targets)
         {
@@ -250,8 +252,19 @@ public sealed partial class LogArchiveService(
                 continue;
             }
             var effectiveHotDays = req.HotRetentionDaysOverride ?? policy.HotRetentionDays;
+            if (requested == "all" && !req.DryRun && deferIndexRuns && stream == LogStreamNames.IndexRuns)
+            {
+                // Keep unarchived model_call_attempts.IndexRunId intact instead of triggering ON DELETE SET NULL.
+                results.Add(new StreamRunOutcome(
+                    stream, LogStreamNames.Label(stream), false, false, false,
+                    clock.GetUtcNow().AddDays(-effectiveHotDays), 0, 0, 0, 0, 0, 0, 0,
+                    "deferred_model_call_attempts_partial", Partial: true));
+                continue;
+            }
             var outcome = await RunStreamAsync(stream, policy, effectiveHotDays, req.DryRun, triggerKind,
                 triggeredByUserId, ct, afterPublish, plannedDate);
+            if (requested == "all" && !req.DryRun && stream == LogStreamNames.ModelCallAttempts && outcome.Partial)
+                deferIndexRuns = true;
             results.Add(outcome);
         }
         return results;
@@ -681,26 +694,32 @@ public sealed partial class LogArchiveService(
                 (localCompressed, localExpired) = await RotateLocalDiagnosticFilesAsync(policy.ArchiveRetentionDays, ct);
             }
 
-            // Only a fully successful round (archive + expiry + rotation) closes the business day.
-            // A zero-row run is a success too, so it no longer re-runs on every tick. An earlier
-            // date that never completed is closed by the same successful round (SOL-R2-11).
+            // Only a fully drained, successful round (archive + expiry + rotation) closes the business day.
+            // If MaxBatchesPerRun was hit while eligible rows remain, mark the day as "partial" so
+            // the next tick resumes draining the backlog instead of silently skipping the rest of the day.
+            var partial = batchesCreated >= maxBatches && await HasEligibleAsync(stream, cutoff, ct);
             if (claimedDate is DateOnly completedDate)
             {
-                await MarkRunStateAsync(stream, completedDate, runAttemptId, "completed", null, ct);
-                await CompleteEarlierRunStatesAsync(stream, completedDate, runAttemptId, ct);
+                if (partial)
+                {
+                    await MarkRunStateAsync(stream, completedDate, runAttemptId, "partial", null, ct);
+                }
+                else
+                {
+                    await MarkRunStateAsync(stream, completedDate, runAttemptId, "completed", null, ct);
+                    await CompleteEarlierRunStatesAsync(stream, completedDate, runAttemptId, ct);
+                }
             }
-            else if (recoveringEarlierDates && scheduledDate is DateOnly todayDate)
+            else if (recoveringEarlierDates && scheduledDate is DateOnly todayDate && !partial)
             {
-                // Close only the still-unfinished earlier dates. Their update is what makes them
-                // eligible for removal from recovery, so if it fails they stay unfinished and a
-                // later tick retries instead of being skipped because today already completed.
+                // Close only the still-unfinished earlier dates once backlog is drained.
                 await CompleteEarlierRunStatesAsync(stream, todayDate, runAttemptId, ct);
             }
 
             return new StreamRunOutcome(
                 stream, LogStreamNames.Label(stream), false, false, false, cutoff,
                 initialEligible, totalArchived, batchesCreated, totalCompressed,
-                expiredCount, localCompressed, localExpired, null);
+                expiredCount, localCompressed, localExpired, null, Partial: partial);
         }
         catch (Exception ex)
         {
@@ -1072,6 +1091,15 @@ public sealed partial class LogArchiveService(
         LogStreamNames.DiagnosticLogs => db.DiagnosticLogs.LongCountAsync(x => x.OccurredAt < cutoff, ct),
         LogStreamNames.ModelCallAttempts => db.ModelCallAttempts.LongCountAsync(x => x.StartedAt < cutoff && x.Outcome != "running", ct),
         _ => Task.FromResult(0L)
+    };
+
+    private Task<bool> HasEligibleAsync(string stream, DateTimeOffset cutoff, CancellationToken ct) => stream switch
+    {
+        LogStreamNames.AuditEvents => db.AuditEvents.AnyAsync(x => x.OccurredAt < cutoff, ct),
+        LogStreamNames.IndexRuns => db.IndexRuns.AnyAsync(x => x.StartedAt < cutoff && x.Outcome != IndexRunOutcome.Running, ct),
+        LogStreamNames.DiagnosticLogs => db.DiagnosticLogs.AnyAsync(x => x.OccurredAt < cutoff, ct),
+        LogStreamNames.ModelCallAttempts => db.ModelCallAttempts.AnyAsync(x => x.StartedAt < cutoff && x.Outcome != "running", ct),
+        _ => Task.FromResult(false)
     };
 
     private async Task<(List<Guid> Ids, List<string> Lines, DateTimeOffset MinTs, DateTimeOffset MaxTs)> ExtractBatchAsync(

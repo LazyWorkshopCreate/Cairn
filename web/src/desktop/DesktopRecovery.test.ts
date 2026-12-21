@@ -6,7 +6,11 @@ const invoke = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({ invoke }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => () => {}) }))
 vi.mock('../platform', () => ({ isDesktopShell: () => true }))
-vi.mock('vue-router', () => ({ useRoute: () => ({ name: 'knowledge' }) }))
+vi.mock('vue-router', () => ({
+  useRoute: () => ({ name: 'knowledge' }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  RouterLink: { props: ['to'], template: '<a :href="to"><slot /></a>' },
+}))
 vi.mock('../WorkbenchView.vue', () => ({ default: { render: () => h('main', '缓存知识库') } }))
 vi.mock('../mobile/layout', () => ({ startLayoutTracking: vi.fn(), stopLayoutTracking: vi.fn() }))
 vi.mock('../api', () => ({

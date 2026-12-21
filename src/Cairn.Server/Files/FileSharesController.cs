@@ -76,14 +76,16 @@ public sealed class FileSharesController(CairnDbContext db, FileTreeService tree
         if (request.AccessCode is { Length: > 0 and < 6 or > 64 }
             || request.DurationHours is < 1 or > 720) return BadRequest();
         var now = clock.GetUtcNow();
+        var targetNode = await db.FileNodes.AsNoTracking()
+            .SingleOrDefaultAsync(item => item.Id == nodeId && item.WorkspaceId == workspaceId
+                && item.DeletedAt == null, cancellationToken);
+        if (targetNode is null) return NotFound();
+        var includeSubpages = targetNode.ParentId is null || request.IncludeSubpages;
         Guid[] allowedAssets = [];
-        if (!request.IncludeSubpages)
+        if (!includeSubpages)
         {
-            var node = await db.FileNodes.AsNoTracking()
-                .SingleOrDefaultAsync(item => item.Id == nodeId && item.WorkspaceId == workspaceId
-                    && item.DeletedAt == null, cancellationToken);
-            if (node is not null && node.CurrentRevisionId is { } revisionId
-                && node.Kind is FileNodeKind.Markdown or FileNodeKind.Html)
+            if (targetNode.CurrentRevisionId is { } revisionId
+                && targetNode.Kind is FileNodeKind.Markdown or FileNodeKind.Html)
             {
                 var blobKey = await db.FileRevisions.AsNoTracking()
                     .Where(item => item.Id == revisionId)
@@ -91,7 +93,7 @@ public sealed class FileSharesController(CairnDbContext db, FileTreeService tree
                     .SingleOrDefaultAsync(cancellationToken);
                 if (blobKey is not null)
                     allowedAssets = await ShareAssetScope.ExtractAllowedAssetIdsAsync(
-                        db, tree, blobs, node, blobKey, cancellationToken);
+                        db, tree, blobs, targetNode, blobKey, cancellationToken);
             }
         }
         var link = new FileShareLink
@@ -99,7 +101,7 @@ public sealed class FileSharesController(CairnDbContext db, FileTreeService tree
             WorkspaceId = workspaceId, FileNodeId = nodeId,
             Slug = SitePublicLinkAccess.NewSlug(),
             CodeHash = SitePublicLinkAccess.HashCode(request.AccessCode),
-            IncludeSubpages = request.IncludeSubpages,
+            IncludeSubpages = includeSubpages,
             AllowedAssetNodeIds = allowedAssets,
             CreatedAt = now,
             ExpiresAt = request.DurationHours is { } hours ? now.AddHours(hours) : null

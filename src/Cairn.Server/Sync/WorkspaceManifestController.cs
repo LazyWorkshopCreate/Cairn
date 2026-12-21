@@ -61,13 +61,33 @@ public sealed class WorkspaceManifestController(
 
         var revisionIds = nodes.Where(item => item.CurrentRevisionId is not null)
             .Select(item => item.CurrentRevisionId!.Value).Distinct().ToArray();
-        var revisionRows = await db.FileRevisions.AsNoTracking()
-            .Where(item => revisionIds.Contains(item.Id)).ToListAsync(cancellationToken);
-        var revisions = revisionRows.ToDictionary(item => item.Id);
+        var revisions = revisionIds.Length == 0
+            ? new Dictionary<Guid, ManifestRevision>()
+            : (await db.FileRevisions.AsNoTracking()
+                .Where(item => revisionIds.Contains(item.Id))
+                .Select(item => new ManifestRevision(item.Id, item.Sha256, item.Length,
+                    item.ContentType, item.CreatedAt))
+                .ToListAsync(cancellationToken))
+                .ToDictionary(item => item.Id);
         var nodeIds = nodes.Select(item => item.Id).ToArray();
-        var projectionRows = await db.FileSearchProjections.AsNoTracking()
-            .Where(item => nodeIds.Contains(item.FileNodeId)).ToListAsync(cancellationToken);
-        var projections = projectionRows.ToDictionary(item => item.FileNodeId);
+        var projections = nodeIds.Length == 0
+            ? new Dictionary<Guid, ManifestProjection>()
+            : (await db.FileSearchProjections.AsNoTracking()
+                .Where(item => nodeIds.Contains(item.FileNodeId))
+                .Select(item => new ManifestProjection(
+                    item.FileNodeId,
+                    item.TargetRevisionId,
+                    item.IndexedRevisionId,
+                    item.GeneratedRevisionId,
+                    item.PolicyVersion,
+                    item.State,
+                    item.SecurityScannedAt,
+                    item.SecurityRiskLevel,
+                    item.LastErrorCode,
+                    item.Summary,
+                    item.Tags))
+                .ToListAsync(cancellationToken))
+                .ToDictionary(item => item.FileNodeId);
         await transaction.CommitAsync(cancellationToken);
 
         var manifestNodes = new List<ManifestNode>(nodes.Count);
@@ -75,8 +95,7 @@ public sealed class WorkspaceManifestController(
         {
             ManifestRevision? revision = null;
             if (node.CurrentRevisionId is Guid revisionId && revisions.TryGetValue(revisionId, out var stored))
-                revision = new ManifestRevision(stored.Id, stored.Sha256, stored.Length,
-                    stored.ContentType, stored.CreatedAt);
+                revision = stored;
             ManifestGenerated? generated = null;
             if (node.CurrentRevisionId is Guid currentRevision
                 && projections.TryGetValue(node.Id, out var projection)
@@ -145,5 +164,23 @@ public sealed class WorkspaceManifestController(
         }
         memo[node.Id] = false;
         return false;
+    }
+
+    private sealed record ManifestProjection(
+        Guid FileNodeId,
+        Guid TargetRevisionId,
+        Guid? IndexedRevisionId,
+        Guid? GeneratedRevisionId,
+        string? PolicyVersion,
+        FileIndexState State,
+        DateTimeOffset? SecurityScannedAt,
+        string SecurityRiskLevel,
+        string? LastErrorCode,
+        string? Summary,
+        string[] Tags)
+    {
+        public bool HasSafeMetadata(Guid currentRevision) =>
+            IndexMetadata.IsSafeFileMetadata(TargetRevisionId, currentRevision, IndexedRevisionId,
+                GeneratedRevisionId, PolicyVersion, State, SecurityScannedAt, SecurityRiskLevel, LastErrorCode);
     }
 }

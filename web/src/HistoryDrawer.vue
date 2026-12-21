@@ -9,6 +9,7 @@ import ImageDiffViewer from './ImageDiffViewer.vue'
 import { desktopIpcAvailable } from './desktop/bridge'
 import { downloadDesktopAsset } from './desktop/assets'
 import { errorText } from './desktop/errors'
+import { confirmAction } from './dialog'
 import { listCachedRevisions, readCachedRevisionText } from './desktop/revisions'
 import {
   collapseRapidRevisions,
@@ -43,6 +44,7 @@ const props = withDefaults(
     wide?: boolean
     compact?: boolean
     offline?: boolean
+    dirty?: boolean
     initialRevId?: string | null
     initialCompareId?: string | null
     viewedRevisionId?: string | null
@@ -426,6 +428,7 @@ function beginRestore(item: RevisionItem): void {
 
 async function confirmRestore(): Promise<void> {
   if (!props.node || !restoreTarget.value || restoreBusy.value) return
+  if (props.dirty && !await confirmAction('编辑器中仍有未保存的本地修改，恢复历史版本会替换当前文档内容。确定继续恢复吗？', '恢复至此版本', true, '确认恢复')) return
   restoreBusy.value = true
   restoreError.value = ''
   try {
@@ -487,7 +490,7 @@ async function confirmDuplicate(): Promise<void> {
 
 function openHistoricalPdf(revisionId: string): void {
   if (!props.node) return
-  if (router) {
+  if (isDesktopShell() && router) {
     void router.push({ name: 'viewer', query: { workspaceId: props.workspaceId, fileId: props.node.id, revisionId } })
     return
   }
@@ -617,6 +620,7 @@ onBeforeUnmount(() => {
             <button type="button" class="hdr-icon-btn" aria-label="刷新历史列表" title="刷新" @click="reloadList">
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M20 11a8 8 0 1 1-2.5-5.8M20 4v6h-6" /></svg>
             </button>
+            <slot name="browse" />
             <button
               type="button"
               class="hdr-icon-btn"
@@ -1197,7 +1201,7 @@ onBeforeUnmount(() => {
   background: #eaf3ee;
   color: var(--accent, #0b6b5f);
 }
-.hdr-icon-btn:focus-visible { outline: 2px solid #55ada5; outline-offset: 1px; }
+.hdr-icon-btn:focus-visible { outline: 2px solid var(--control-focus, #0b6b5f); outline-offset: 2px; }
 .hdr-icon-btn svg {
   width: 15px;
   height: 15px;
@@ -1365,7 +1369,7 @@ onBeforeUnmount(() => {
   background: #e6f4ed;
   color: #165e3b;
 }
-.rev-icon-btn:focus-visible { outline: 2px solid #55ada5; outline-offset: 1px; }
+.rev-icon-btn:focus-visible { outline: 2px solid var(--control-focus, #0b6b5f); outline-offset: 2px; }
 .rev-icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .rev-icon-btn svg {
   width: 14px;

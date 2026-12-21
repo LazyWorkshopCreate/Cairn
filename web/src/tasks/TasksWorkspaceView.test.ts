@@ -1,17 +1,19 @@
 import { createApp, nextTick, type App } from 'vue'
 import { createMemoryHistory, createRouter, type Router } from 'vue-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { raw, type Me } from '../api'
+import { api, raw, type Me } from '../api'
+import { layoutState } from '../mobile/layout'
 import { router as workbenchRouter } from '../router'
 import TasksWorkspaceView from './TasksWorkspaceView.vue'
 import TaskReleasePicker from './TaskReleasePicker.vue'
 import { createProjectTreeReader, projectTreeReaderKey } from './projectTreeReader'
 
-vi.mock('../api', async original => ({ ...await original<typeof import('../api')>(), raw: vi.fn() }))
+vi.mock('../api', async original => ({ ...await original<typeof import('../api')>(), raw: vi.fn(), api: vi.fn() }))
 vi.mock('./TaskPanel.vue', () => ({ default: {
-  props: ['detail', 'scope', 'overlayOnly', 'detailRevision', 'taskVerification'], emits: ['open-task', 'close-task', 'open-release', 'tasks-changed'],
+  props: ['detail', 'scope', 'overlayOnly', 'detailRevision', 'taskVerification', 'status', 'statusCounts'], emits: ['open-task', 'close-task', 'open-release', 'tasks-changed'],
   data: () => ({ query: '', draft: '' }),
-  template: `<section><input v-if="!overlayOnly" v-model="query" aria-label="任务筛选">
+  methods: { showStatus() {} },
+  template: `<section :data-selected-status="status"><input v-if="!overlayOnly" v-model="query" aria-label="任务筛选">
     <button v-if="!overlayOnly" @click="$emit('tasks-changed')">模拟任务变更</button>
     <input v-if="detail" v-model="draft" aria-label="待保存的编辑"><output v-if="detail" aria-label="详情可见性版本">{{detailRevision}}</output>
     <output v-if="detail" aria-label="任务复核次数">{{taskVerification}}</output>
@@ -46,14 +48,15 @@ function serveTree(tree: unknown, tag?: string) {
     headers: tag ? { ETag: tag } : undefined,
   }))
 }
-async function mount(path: string, tag?: string, reader?: ReturnType<typeof createProjectTreeReader>) {
+async function mount(path: string, tag?: string, reader?: ReturnType<typeof createProjectTreeReader>,
+  onMobileActionsReady?: (element: HTMLElement | null) => void) {
   serveTree(fullTree, tag)
   router = createRouter({ history: createMemoryHistory(), routes: workbenchRouter.options.routes })
   await router.push(path)
   await router.isReady()
   host = document.createElement('div')
   document.body.append(host)
-  app = createApp(TasksWorkspaceView, { me })
+  app = createApp(TasksWorkspaceView, { me, onMobileActionsReady })
   if (reader) app.provide(projectTreeReaderKey, reader)
   app.use(router).mount(host)
   await vi.waitFor(() => expect(host.querySelector('h1')).not.toBeNull())
@@ -61,6 +64,81 @@ async function mount(path: string, tag?: string, reader?: ReturnType<typeof crea
 afterEach(() => { app?.unmount(); host?.remove(); vi.clearAllMocks() })
 
 describe('project view context', () => {
+  it('moves one project tree between the shared rail and compact project switcher while preserving workflow filters', async () => {
+    const rail = document.createElement('div')
+    rail.id = 'module-navigation'
+    document.body.append(rail)
+    const originalLayout = layoutState.level
+    const onReady = vi.fn()
+    try {
+      vi.mocked(api).mockResolvedValueOnce({ bucketMode: 'workflow', buckets: [
+        { status: 'review', statusName: '复核中', statusCategory: 'in_progress', totalCount: 27, items: [] },
+      ] })
+      await mount('/tasks/' + project, undefined, undefined, onReady)
+      await vi.waitFor(() => expect(rail.querySelector('.context-row')?.textContent).toContain('复核中'))
+      const tree = rail.querySelector('.project-sidebar')!
+      expect(document.querySelectorAll('.project-sidebar')).toHaveLength(1)
+      expect(tree.querySelector('.project-sidebar-resizer')).toBeNull()
+      expect(onReady).toHaveBeenCalledWith(host.querySelector('#task-mobile-actions'))
+      const filter = rail.querySelector<HTMLButtonElement>('button.context-row')!
+      expect(filter.textContent).toContain('27')
+      filter.click()
+      await nextTick()
+      expect(host.querySelector('[data-selected-status]')?.getAttribute('data-selected-status')).toBe('review')
+      expect(filter.getAttribute('aria-pressed')).toBe('true')
+      layoutState.level = 'compact'
+      await nextTick()
+      expect(rail.querySelector('.project-sidebar')).toBeNull()
+      expect(host.querySelector('.project-sidebar')).toBe(tree)
+      const trigger = host.querySelector<HTMLButtonElement>('.switcher')!
+      trigger.click()
+      await nextTick()
+      expect(trigger.getAttribute('aria-expanded')).toBe('true')
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await nextTick()
+      expect(trigger.getAttribute('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(trigger)
+      layoutState.level = 'medium'
+      await nextTick()
+      expect(rail.querySelector('.project-sidebar')).toBe(tree)
+      expect(rail.querySelector('.context-row')?.getAttribute('aria-pressed')).toBe('true')
+      expect(api).toHaveBeenCalledTimes(1)
+      app?.unmount()
+      app = undefined
+      expect(onReady).toHaveBeenLastCalledWith(null)
+      expect(rail.querySelector('.project-sidebar')).toBeNull()
+    } finally {
+      rail.remove()
+      layoutState.level = originalLayout
+    }
+  })
+
+  it('ignores late status counts after switching projects and keeps mixed-workflow summaries non-interactive', async () => {
+    const rail = document.createElement('div')
+    rail.id = 'module-navigation'
+    document.body.append(rail)
+    try {
+      let release!: (value: unknown) => void
+      vi.mocked(api)
+        .mockImplementationOnce(async () => new Promise(resolve => { release = resolve }))
+        .mockResolvedValueOnce({ bucketMode: 'category', buckets: [
+          { status: 'done', statusCategory: 'done', totalCount: 4 },
+        ] })
+      await mount('/tasks/' + project)
+      await router.push('/tasks/' + child)
+      await vi.waitFor(() => expect(rail.textContent).toContain('跨工作流按状态类别汇总'))
+      expect(vi.mocked(api).mock.calls[0]![1]?.signal?.aborted).toBe(true)
+      release({ buckets: [{ status: 'review', statusName: '过期汇总', totalCount: 99 }] })
+      await nextTick()
+      await nextTick()
+      expect(rail.textContent).not.toContain('过期汇总')
+      expect(rail.querySelector('button.context-row')).toBeNull()
+      expect(rail.querySelector('div.context-row')?.textContent).toContain('已完成')
+    } finally {
+      rail.remove()
+    }
+  })
+
   it('revalidates the project tree when returning to tasks in the same workbench', async () => {
     const tag = 'W/"project-tree"'
     const reader = createProjectTreeReader()
@@ -155,6 +233,7 @@ describe('project view context', () => {
     vi.mocked(raw).mockRejectedValueOnce(new TypeError('network unavailable'))
     window.dispatchEvent(new Event('focus'))
     await vi.waitFor(() => expect(host.querySelector('[role="alert"]')?.textContent).toContain('保留本次编辑'))
+    expect(host.querySelector('[aria-label="任务筛选"]')).toBe(filter)
     expect(host.querySelector('[aria-label="待保存的编辑"]')).toBe(draft)
     expect(draft.value).toBe('待确认的发布说明')
     window.dispatchEvent(new Event('focus'))
