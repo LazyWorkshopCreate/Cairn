@@ -201,3 +201,33 @@ it('keeps /welcome visible when authenticated and enters /knowledge on CTA click
   await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/knowledge'))
   await vi.waitFor(() => expect(root.textContent).toContain('退出登录'))
 })
+
+it('renders multi-provider buttons and never auto-bootstraps when autoLoopbackBootstrap is false', async () => {
+  const { root } = await mount({
+    oidcEnabled: false,
+    oidcLoginUrl: null,
+    externalAuthEnabled: true,
+    autoLoopbackBootstrap: false,
+    loopbackBootstrap: false,
+    providers: [
+      { slug: 'google', kind: 'google', displayName: 'Google', loginUrl: '/v1/auth/oidc/providers/google/login' },
+      { slug: 'github', kind: 'github', displayName: 'GitHub', loginUrl: '/v1/auth/oidc/providers/github/login' },
+    ],
+  }, '/login')
+  await vi.waitFor(() => expect(root.querySelectorAll('a.oidc-login')).toHaveLength(2))
+  const labels = [...root.querySelectorAll('a.oidc-login')].map(a => a.textContent)
+  expect(labels).toEqual(['使用 Google 登录', '使用 GitHub 登录'])
+  expect(request).not.toHaveBeenCalledWith('/v1/auth/bootstrap')
+})
+
+it('bypasses LandingView on /welcome when oidc_error is present and shows localized error', async () => {
+  const { root } = await mount({
+    oidcEnabled: false,
+    externalAuthEnabled: true,
+    autoLoopbackBootstrap: false,
+    providers: [],
+  }, '/welcome?oidc_error=bind_session_mismatch')
+  await vi.waitFor(() => expect(root.querySelector('.pairing-guide')).not.toBeNull())
+  expect(root.querySelector('.cairn-landing')).toBeNull()
+  expect(root.querySelector('[role=alert]')?.textContent).toContain('绑定请求与当前浏览器会话不匹配')
+})

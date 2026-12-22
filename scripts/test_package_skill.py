@@ -107,6 +107,7 @@ def main() -> None:
 
     for command in (
         ["agent-rules", "templates", "--help"],
+        ["auth", "login", "--help"],
         ["auth", "pair", "--help"],
         ["shares", "create", "--help"],
         ["sites", "links", "--help"],

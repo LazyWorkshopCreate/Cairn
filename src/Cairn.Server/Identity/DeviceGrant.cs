@@ -1,7 +1,10 @@
 using System.Globalization;
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Cairn.Server.Data;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.IdentityModel.Tokens;
@@ -12,9 +15,14 @@ using static OpenIddict.Server.OpenIddictServerEvents;
 
 namespace Cairn.Server.Identity;
 
-internal sealed class DeviceGrant(CairnDbContext db, PairingCodes codes, AuthSessionPolicyService policy,
-    IOpenIddictApplicationManager applications, IOpenIddictAuthorizationManager authorizations,
-    IHttpContextAccessor http, TimeProvider clock)
+internal sealed class DeviceGrant(
+    CairnDbContext db,
+    PairingCodes codes,
+    AuthSessionPolicyService policy,
+    IOpenIddictApplicationManager applications,
+    IOpenIddictAuthorizationManager authorizations,
+    IHttpContextAccessor http,
+    TimeProvider clock)
     : IOpenIddictServerHandler<HandleTokenRequestContext>, IOpenIddictServerHandler<ApplyTokenResponseContext>, IAsyncDisposable
 {
     private IDbContextTransaction? pairingTransaction;
@@ -81,6 +89,110 @@ internal sealed class DeviceGrant(CairnDbContext db, PairingCodes codes, AuthSes
             principal = new ClaimsPrincipal(identity);
             principal.SetScopes(scopes).SetAuthorizationId(await authorizations.GetIdAsync(authorization, ct));
         }
+        else if (request.GrantType == ExternalAuthConstants.DeviceBrowserLoginGrantType)
+        {
+            if (request.ClientId is not (DeviceClientRegistration.ClientId or DeviceClientRegistration.DesktopClientId))
+            {
+                context.Reject(Errors.InvalidClient);
+                return;
+            }
+
+            var requestedScopes = request.GetScopes();
+            if (requestedScopes.IsEmpty || requestedScopes.Any(scope => scope is not (McpAuthConstants.ReadScope
+                or McpAuthConstants.WriteScope or Scopes.OfflineAccess)))
+            {
+                context.Reject(Errors.InvalidScope);
+                return;
+            }
+
+            var code = (string?)request["code"];
+            var codeVerifier = (string?)request["code_verifier"];
+            if (!PairingCodes.IsSecret(code) || !IsValidCodeVerifier(codeVerifier))
+            {
+                context.Reject(Errors.InvalidGrant);
+                return;
+            }
+
+            var now = clock.GetUtcNow();
+            var codeHash = PairingCodes.Hash(code!);
+            pairingTransaction = await db.Database.BeginTransactionAsync(ct);
+
+            var owner = await db.Owners.AsNoTracking().SingleAsync(ct);
+            var row = await db.DeviceLoginRequests.FromSqlInterpolated(
+                $"""SELECT * FROM device_login_requests WHERE "ExchangeCodeHash" = {codeHash} FOR UPDATE""")
+                .SingleOrDefaultAsync(ct);
+
+            if (row is null
+                || !string.Equals(row.ClientId, request.ClientId, StringComparison.Ordinal)
+                || row.Status != ExternalAuthConstants.DeviceStatusApproved
+                || row.ConsumedAt is not null
+                || row.CodeExpiresAt is not { } codeExpires || codeExpires <= now
+                || row.ExpiresAt <= now
+                || row.ApprovedAuthVersion != owner.AuthVersion
+                || !MatchesCodeChallenge(codeVerifier!, row.CodeChallenge))
+            {
+                context.Reject(Errors.InvalidGrant);
+                return;
+            }
+
+            // Re-verify binding and provider state at token exchange time inside the same transaction.
+            var resolver = http.HttpContext?.RequestServices.GetRequiredService<ExternalAuthConfigurationResolver>();
+            if (resolver is null || !await resolver.IsDeviceLoginEligibleAsync(owner, row, ct))
+            {
+                context.Reject(Errors.InvalidGrant);
+                return;
+            }
+
+            var updated = await db.DeviceLoginRequests
+                .Where(item => item.Id == row.Id
+                    && item.Status == ExternalAuthConstants.DeviceStatusApproved
+                    && item.ConsumedAt == null
+                    && item.ExchangeCodeHash == codeHash)
+                .ExecuteUpdateAsync(set => set
+                    .SetProperty(item => item.Status, ExternalAuthConstants.DeviceStatusConsumed)
+                    .SetProperty(item => item.ConsumedAt, now)
+                    .SetProperty(item => item.ExchangeCodeHash, (string?)null)
+                    .SetProperty(item => item.CodeExpiresAt, (DateTimeOffset?)null)
+                    .SetProperty(item => item.Version, item => item.Version + 1), ct);
+            if (updated != 1)
+            {
+                context.Reject(Errors.InvalidGrant);
+                return;
+            }
+
+            var application = await applications.FindByClientIdAsync(request.ClientId!, ct)
+                ?? throw new InvalidOperationException("Device client is missing.");
+            var scopes = requestedScopes.ToArray();
+            var descriptor = new OpenIddictAuthorizationDescriptor
+            {
+                ApplicationId = await applications.GetIdAsync(application, ct),
+                CreationDate = now,
+                Subject = owner.Id.ToString(),
+                Status = Statuses.Valid,
+                Type = AuthorizationTypes.Permanent,
+                Properties =
+                {
+                    ["auth_source"] = JsonSerializer.SerializeToElement("external_browser"),
+                    ["provider_slug"] = JsonSerializer.SerializeToElement(row.VerifiedProviderSlug ?? ""),
+                    ["provider_display_name"] = JsonSerializer.SerializeToElement(row.VerifiedProviderDisplayName ?? row.VerifiedProviderSlug ?? ""),
+                    ["device_name"] = JsonSerializer.SerializeToElement(row.DeviceName),
+                    ["auth_version"] = JsonSerializer.SerializeToElement(owner.AuthVersion)
+                }
+            };
+            if (row.VerifiedExternalIdentityId is { } verifiedIdentityId)
+                descriptor.Properties["external_identity_id"] = JsonSerializer.SerializeToElement(verifiedIdentityId.ToString());
+            if (!string.IsNullOrEmpty(row.VerifiedIssuer))
+                descriptor.Properties["auth_issuer"] = JsonSerializer.SerializeToElement(row.VerifiedIssuer);
+            descriptor.Scopes.UnionWith(scopes);
+            var authorization = await authorizations.CreateAsync(descriptor, ct);
+            var identity = new ClaimsIdentity(TokenValidationParameters.DefaultAuthenticationType);
+            identity.SetClaim(Claims.Subject, owner.Id.ToString())
+                .SetClaim("auth_method", McpAuthConstants.AuthMethodDevice)
+                .SetClaim("auth_version", owner.AuthVersion.ToString(CultureInfo.InvariantCulture));
+            identity.SetDestinations(_ => [Destinations.AccessToken]);
+            principal = new ClaimsPrincipal(identity);
+            principal.SetScopes(scopes).SetAuthorizationId(await authorizations.GetIdAsync(authorization, ct));
+        }
         else if (request.IsRefreshTokenGrantType())
         {
             var refresh = context.RefreshTokenPrincipal;
@@ -115,5 +227,27 @@ internal sealed class DeviceGrant(CairnDbContext db, PairingCodes codes, AuthSes
         if (pairingTransaction is not { } transaction) return;
         pairingTransaction = null;
         await transaction.DisposeAsync();
+    }
+
+    private static bool IsValidCodeVerifier(string? verifier)
+    {
+        if (verifier is not { Length: >= 43 and <= 128 }) return false;
+        foreach (var ch in verifier)
+        {
+            var ok = (ch >= 'A' && ch <= 'Z')
+                || (ch >= 'a' && ch <= 'z')
+                || (ch >= '0' && ch <= '9')
+                || ch is '-' or '.' or '_' or '~';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static bool MatchesCodeChallenge(string verifier, string expectedChallenge)
+    {
+        var computed = WebEncoders.Base64UrlEncode(SHA256.HashData(Encoding.ASCII.GetBytes(verifier)));
+        return CryptographicOperations.FixedTimeEquals(
+            Encoding.ASCII.GetBytes(computed),
+            Encoding.ASCII.GetBytes(expectedChallenge));
     }
 }

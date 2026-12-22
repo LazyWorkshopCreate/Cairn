@@ -16,7 +16,18 @@ public static class DeviceSigningCertificate
             return;
         }
 
-        Directory.CreateDirectory(keyPath);
+        var persisted = LoadOrCreate(keyPath, ResolveKeyStorageFlags(OperatingSystem.IsMacOS()));
+        options.AddEncryptionCertificate(persisted).AddSigningCertificate(persisted);
+    }
+
+    internal static X509KeyStorageFlags ResolveKeyStorageFlags(bool isMacOS) =>
+        // macOS throws PlatformNotSupportedException for EphemeralKeySet; DefaultKeySet uses an
+        // isolated temporary keychain without persisting into the user's login keychain.
+        isMacOS ? X509KeyStorageFlags.DefaultKeySet : X509KeyStorageFlags.EphemeralKeySet;
+
+    internal static X509Certificate2 LoadOrCreate(string keyPath, X509KeyStorageFlags keyStorageFlags)
+    {
+        DataDirectory.CreatePrivate(keyPath);
         var file = Path.Combine(keyPath, "device-token-certificate.pfx");
         if (!File.Exists(file))
         {
@@ -28,20 +39,24 @@ public static class DeviceSigningCertificate
             using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1),
                 DateTimeOffset.UtcNow.AddYears(5));
             var temporary = Path.Combine(keyPath, $".certificate-{Guid.NewGuid():N}.tmp");
+            byte[]? pkcs12 = null;
             try
             {
+                pkcs12 = certificate.Export(X509ContentType.Pkcs12);
                 using (var stream = DataDirectory.CreateFile(temporary))
                 {
-                    stream.Write(certificate.Export(X509ContentType.Pkcs12));
+                    stream.Write(pkcs12);
                     stream.Flush(flushToDisk: true);
                 }
                 File.Move(temporary, file);
             }
-            finally { File.Delete(temporary); }
+            finally
+            {
+                if (pkcs12 is not null) CryptographicOperations.ZeroMemory(pkcs12);
+                File.Delete(temporary);
+            }
         }
 
-        var persisted = X509CertificateLoader.LoadPkcs12FromFile(file, password: null,
-            X509KeyStorageFlags.EphemeralKeySet);
-        options.AddEncryptionCertificate(persisted).AddSigningCertificate(persisted);
+        return X509CertificateLoader.LoadPkcs12FromFile(file, password: null, keyStorageFlags);
     }
 }

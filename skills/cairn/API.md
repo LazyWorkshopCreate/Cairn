@@ -1,6 +1,6 @@
 # Cairn 接口速查
 
-通过 `cairn auth pair --server <URL> --code-stdin` 初始化 CLI。CLI 使用 OS Keyring 管理设备凭据，可调用 `cairn request <METHOD> '/v1/…'` 访问已配对的同源管理 API。JSON 请求可用 `--body-file -` 从标准输入传入，版本约束可用 `--if-match` 或 `--if-none-match`，成功响应的 ETag 可用 `--response-meta` 读取。下载原始字节时用 `--output`。访客访问码使用专用 `--access-code-stdin` 参数。
+通过 `cairn auth login --server <URL>`（或配合 `--provider <slug>`、`--no-browser`）或 `cairn auth pair --server <URL> --code-stdin` 初始化 CLI。CLI 使用 OS Keyring 管理设备凭据，可调用 `cairn request <METHOD> '/v1/…'` 访问已配对的同源管理 API。JSON 请求可用 `--body-file -` 从标准输入传入，版本约束可用 `--if-match` 或 `--if-none-match`，成功响应的 ETag 可用 `--response-meta` 读取。下载原始字节时用 `--output`。访客访问码使用专用 `--access-code-stdin` 参数。
 
 | 功能 | CLI | REST 路径 |
 | --- | --- | --- |

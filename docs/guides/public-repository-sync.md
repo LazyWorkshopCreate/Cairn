@@ -6,12 +6,13 @@
 | --- | --- |
 | `v0.1.0-rc.1` | `3ed763d184f9b8af7cce8a864e971cdf4e385c78` |
 | `v0.1.0-rc.2` | `f1cbc74fd6e9b6138732287f4652f6864ae23e88` |
+| `v0.1.0-rc.3` | `7a33f3b847ced260c61cd7243af6fe68fabc1767` |
 
 ## 公开适配
 
 - 产品代码（`src/`、`tests/`、`web/`、`viewer/`、`desktop/`、`cli/`、`skills/`、`deploy/`）、配置示例、核心架构文档与发布说明均严格来自对应来源 tag；文档中的私有仓库链接统一替换为 `LazyWorkshopCreate/Cairn`。
 - 根目录开源门面文件（[LICENSE](../../LICENSE)、[CONTRIBUTING.md](../../CONTRIBUTING.md)、英文 [README.md](../../README.md) 与中文 [README.zh-CN.md](../../README.zh-CN.md)）面向开源读者维护，并在[文档断链校验脚本](../../scripts/check_docs_links.py)与[协作指南](coding-agent-guide.md)中同步覆盖。
-- [.github/workflows/release.yml](../../.github/workflows/release.yml) 在 `prepare` 作业增加了公开仓限定条件（`github.repository == 'LazyWorkshopCreate/Cairn' && !github.event.repository.private`），保留基于 GitHub 托管 Runner 的 `CI`、`Cairn Skill packages` 与 `Release` 流水线。
+- [.github/workflows/release.yml](../../.github/workflows/release.yml) 在 `prepare` 作业增加了公开仓限定条件（`github.repository == 'LazyWorkshopCreate/Cairn' && !github.event.repository.private`），保留基于 GitHub 托管 Runner 的 `CI`、`Cairn Skill packages`、`Release` 与 [.github/workflows/pages.yml](../../.github/workflows/pages.yml)（`Deploy Landing Page`）流水线。
 - 不导入工作区中的未跟踪文件、`.env`、`.local/`、`TestResults/`、私钥或本地构建产物。
 
 ## 验证边界

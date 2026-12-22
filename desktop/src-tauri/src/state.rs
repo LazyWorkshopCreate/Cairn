@@ -112,6 +112,8 @@ pub struct DesktopState {
     sync_epoch: tokio::sync::watch::Sender<u64>,
     /// 记录「已通过未同步摘要校验、但目录删除失败」的待清理目录，允许下次退出/切服重试。
     pending_cleanup: StdMutex<Option<PathBuf>>,
+    external_login_attempt_seq: std::sync::atomic::AtomicU64,
+    external_login_cancel: StdMutex<Option<(u64, tokio::sync::watch::Sender<bool>)>>,
 }
 
 impl DesktopState {
@@ -145,6 +147,8 @@ impl DesktopState {
             sync_mode_generation: AtomicU64::new(1),
             sync_epoch: tokio::sync::watch::channel(1).0,
             pending_cleanup: StdMutex::new(None),
+            external_login_attempt_seq: std::sync::atomic::AtomicU64::new(0),
+            external_login_cancel: StdMutex::new(None),
         })
     }
 
@@ -411,6 +415,272 @@ impl DesktopState {
         }
     }
 
+    pub fn begin_external_login_cancel(&self) -> (u64, tokio::sync::watch::Receiver<bool>) {
+        let attempt_id = self
+            .external_login_attempt_seq
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            + 1;
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        if let Some((_, previous)) = self
+            .external_login_cancel
+            .lock()
+            .unwrap()
+            .replace((attempt_id, tx))
+        {
+            let _ = previous.send(true);
+        }
+        (attempt_id, rx)
+    }
+
+    pub fn clear_external_login_cancel(&self, attempt_id: u64) {
+        let mut slot = self.external_login_cancel.lock().unwrap();
+        if slot.as_ref().is_some_and(|(id, _)| *id == attempt_id) {
+            slot.take();
+        }
+    }
+
+    pub fn cancel_external_login(&self) {
+        if let Some((_, tx)) = self.external_login_cancel.lock().unwrap().take() {
+            let _ = tx.send(true);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_external_login_cancel(&self) -> bool {
+        self.external_login_cancel.lock().unwrap().is_some()
+    }
+
+    pub async fn fetch_auth_providers(
+        &self,
+        server_input: &str,
+        allow_private_http: bool,
+    ) -> Result<crate::external_login::ServerAuthProvidersInfo> {
+        let (normalized, transport) = config::normalize_server(server_input)?;
+        let private_http = transport == config::Transport::Consent;
+        let consent = (private_http && allow_private_http).then(|| config::origin(&normalized));
+        let server = config::consented_server(normalized.as_str(), consent.as_deref())?;
+        let http = config::http_client(Some(&server))?;
+        crate::external_login::fetch_server_auth_providers(&server, &http, private_http).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn install_external_login(
+        &self,
+        server: &Url,
+        http: &Client,
+        expected_instance: &str,
+        private_http_origin: Option<String>,
+        code: zeroize::Zeroizing<String>,
+        code_verifier: zeroize::Zeroizing<String>,
+        cancel_attempt: Option<(u64, tokio::sync::watch::Receiver<bool>)>,
+    ) -> Result<SessionStatus> {
+        fn check_cancelled(cancel_rx: &Option<tokio::sync::watch::Receiver<bool>>) -> Result<()> {
+            if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                return Err(AppError::Validation("已取消浏览器登录。".into()));
+            }
+            Ok(())
+        }
+        async fn wait_cancelled(rx: &mut tokio::sync::watch::Receiver<bool>) {
+            while !*rx.borrow() {
+                if rx.changed().await.is_err() {
+                    std::future::pending::<()>().await;
+                }
+            }
+        }
+        async fn race_cancel<T, F: std::future::Future<Output = Result<T>>>(
+            cancel_rx: &mut Option<tokio::sync::watch::Receiver<bool>>,
+            fut: F,
+        ) -> Result<T> {
+            check_cancelled(cancel_rx)?;
+            if let Some(rx) = cancel_rx.as_mut() {
+                tokio::select! {
+                    biased;
+                    _ = wait_cancelled(rx) => Err(AppError::Validation("已取消浏览器登录。".into())),
+                    res = fut => res,
+                }
+            } else {
+                fut.await
+            }
+        }
+
+        let (attempt_id, mut cancel_rx) = match cancel_attempt {
+            Some((id, rx)) => (Some(id), Some(rx)),
+            None => (None, None),
+        };
+
+        check_cancelled(&cancel_rx)?;
+        let _transition = race_cancel(&mut cancel_rx, async {
+            Ok(self.identity_transition.lock().await)
+        })
+        .await?;
+        check_cancelled(&cancel_rx)?;
+        race_cancel(&mut cancel_rx, self.require_disconnected()).await?;
+        let current_instance = race_cancel(&mut cancel_rx, fetch_instance(server, http)).await?;
+        if current_instance != expected_instance {
+            return Err(AppError::InstanceMismatch);
+        }
+
+        // Do not drop an initiated token exchange mid-flight; drain it and revoke if cancelled.
+        check_cancelled(&cancel_rx)?;
+        let token =
+            match auth::exchange_external_browser_login(server, http, code, code_verifier).await {
+                Ok(token) => {
+                    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+                        let _ = auth::revoke(server, http, &token.access_token).await;
+                        return Err(AppError::Validation("已取消浏览器登录。".into()));
+                    }
+                    token
+                }
+                Err(error) => {
+                    check_cancelled(&cancel_rx)?;
+                    return Err(error);
+                }
+            };
+
+        let client = ApiClient::new(server.clone(), http.clone());
+        let installed = async {
+            let policy = race_cancel(
+                &mut cancel_rx,
+                security::fetch_policy(&client, &token.access_token),
+            )
+            .await?;
+            if policy.instance_id != current_instance
+                || uuid::Uuid::parse_str(&policy.owner_id).is_err()
+            {
+                return Err(AppError::InstanceMismatch);
+            }
+            check_cancelled(&cancel_rx)?;
+            let owner_id = &policy.owner_id;
+            let auth = Arc::new(AuthManager::new_bound(
+                server.clone(),
+                http.clone(),
+                self.credentials.clone(),
+                &current_instance,
+                owner_id,
+            ));
+            let binding_origin = config::instance_origin(server, &current_instance);
+            let directory = config::data_dir(&self.data_root, &binding_origin, owner_id);
+            let configured = DesktopConfig {
+                server: server.to_string(),
+                user_id: owner_id.clone(),
+                display_name: "LocalOwner".into(),
+                instance_id: current_instance.clone(),
+                private_http_origin,
+                device_revoked: false,
+            };
+
+            let mut session_guard =
+                race_cancel(&mut cancel_rx, async { Ok(self.session.lock().await) }).await?;
+            let mut active_auth =
+                race_cancel(&mut cancel_rx, async { Ok(self.auth.write().await) }).await?;
+
+            // Purely synchronous critical section serialized with cancel_external_login().
+            let commit_result: Result<()> = {
+                let mut cancel_slot = self.external_login_cancel.lock().unwrap();
+                if let Some(id) = attempt_id {
+                    let still_active = !cancel_rx.as_ref().is_some_and(|rx| *rx.borrow())
+                        && cancel_slot
+                            .as_ref()
+                            .is_some_and(|(slot_id, _)| *slot_id == id);
+                    if !still_active {
+                        return Err(AppError::Validation("已取消浏览器登录。".into()));
+                    }
+                }
+                let clear_slot = |slot: &mut Option<(u64, tokio::sync::watch::Sender<bool>)>| {
+                    if let Some(id) = attempt_id {
+                        if slot.as_ref().is_some_and(|(slot_id, _)| *slot_id == id) {
+                            slot.take();
+                        }
+                    }
+                };
+                let existing_data = directory.try_exists()?;
+                let key_account = security::data_key_account(auth.account());
+                let had_data_key = self.credentials.get(&key_account)?.is_some();
+                let policy_path = directory.join(security::POLICY_SNAPSHOT_FILE);
+                let old_policy_bytes = match std::fs::read(&policy_path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(e.into()),
+                };
+                let db_path = directory.join("knowledge.db");
+                let had_prior_db = db::has_existing_database_or_backup(&db_path)?;
+                let blobs_dir = directory.join("blobs");
+                let had_blobs = blobs_dir.try_exists()?;
+                let old_token = auth.load()?;
+                auth.store(&token)?;
+                let install = self
+                    .prepare_session(
+                        auth.account(),
+                        &configured.user_id,
+                        &configured.display_name,
+                        binding_origin,
+                        self.credentials.as_ref(),
+                        Some(&policy),
+                    )
+                    .and_then(|prepared| {
+                        config::save(&self.config_root, &configured)?;
+                        Ok(prepared)
+                    });
+                match install {
+                    Ok(prepared) => {
+                        self.activate_session(&mut session_guard, prepared);
+                        *self.instance_id.write().unwrap() = current_instance;
+                        *self.server.write().unwrap() = Some(server.clone());
+                        *active_auth = Some(Arc::clone(&auth));
+                        self.revoked.store(false, Ordering::SeqCst);
+                        self.mismatch.store(false, Ordering::SeqCst);
+                        self.online.store(true, Ordering::SeqCst);
+                        self.sync_epoch.send_modify(|current| *current += 1);
+                        clear_slot(&mut cancel_slot);
+                        Ok(())
+                    }
+                    Err(error) => {
+                        if let Some(previous) = old_token {
+                            let _ = auth.store(&previous);
+                        } else {
+                            let _ = auth.clear();
+                        }
+                        let db_might_be_encrypted = db_path.try_exists().unwrap_or(true)
+                            && std::fs::metadata(&db_path)
+                                .map(|m| m.len() > 0)
+                                .unwrap_or(true)
+                            && !db::is_plaintext_sqlite(&db_path).unwrap_or(false);
+                        let keep_new_key = had_prior_db && db_might_be_encrypted;
+                        if !had_data_key && !keep_new_key {
+                            let _ = self.credentials.delete(&key_account);
+                        }
+                        if !existing_data {
+                            let _ = remove_dir_with_windows_retry(&directory);
+                        } else {
+                            if let Some(previous_policy) = old_policy_bytes {
+                                let _ = config::atomic_write(&policy_path, &previous_policy);
+                            } else {
+                                let _ = std::fs::remove_file(&policy_path);
+                            }
+                            if !had_prior_db {
+                                let _ = std::fs::remove_file(&db_path);
+                                let _ = std::fs::remove_file(directory.join("knowledge.db-wal"));
+                                let _ = std::fs::remove_file(directory.join("knowledge.db-shm"));
+                            }
+                            if !had_blobs {
+                                let _ = remove_dir_with_windows_retry(&blobs_dir);
+                            }
+                        }
+                        clear_slot(&mut cancel_slot);
+                        Err(error)
+                    }
+                }
+            };
+            commit_result
+        }
+        .await;
+        if installed.is_err() {
+            let _ = auth::revoke(server, http, &token.access_token).await;
+        }
+        installed?;
+        self.status().await
+    }
+
     pub async fn confirm_pairing(
         &self,
         id: uuid::Uuid,
@@ -453,7 +723,7 @@ impl DesktopState {
         self.status().await
     }
 
-    async fn require_disconnected(&self) -> Result<()> {
+    pub(crate) async fn require_disconnected(&self) -> Result<()> {
         let saved = config::load(&self.config_root)?;
         if !saved.user_id.is_empty() || self.session.lock().await.is_some() {
             return Err(AppError::Conflict(
@@ -1154,7 +1424,7 @@ fn now_unix() -> u64 {
         .as_secs()
 }
 
-async fn fetch_instance(server: &Url, http: &Client) -> Result<String> {
+pub(crate) async fn fetch_instance(server: &Url, http: &Client) -> Result<String> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Instance {

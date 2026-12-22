@@ -227,6 +227,21 @@ fn migration_counts(connection: &Connection) -> Result<[i64; 7]> {
     ])
 }
 
+pub fn has_existing_database_or_backup(path: &Path) -> Result<bool> {
+    if path.try_exists()? && fs::metadata(path)?.len() > 0 {
+        return Ok(true);
+    }
+    if path.with_extension("plain.bak").try_exists()? {
+        return Ok(true);
+    }
+    if let Some(parent) = path.parent() {
+        if parent.try_exists()? && !prior_migration_backups(path)?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn prior_migration_backups(path: &Path) -> Result<Vec<PathBuf>> {
     let Some(stem) = path.file_stem().and_then(|name| name.to_str()) else {
         return Ok(Vec::new());

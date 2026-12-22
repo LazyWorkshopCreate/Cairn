@@ -238,6 +238,9 @@ fn is_sensitive_key(key: &str) -> bool {
         .map(|c| c.to_ascii_lowercase())
         .collect();
     compact == "k"
+        || compact == "h"
+        || compact == "handle"
+        || compact == "devicehandle"
         || [
             "password",
             "passwd",
@@ -252,6 +255,11 @@ fn is_sensitive_key(key: &str) -> bool {
             "pepper",
             "credential",
             "ticket",
+            "clientstate",
+            "exchangecode",
+            "codeverifier",
+            "codechallenge",
+            "pagetoken",
         ]
         .iter()
         .any(|needle| compact.contains(needle))
@@ -283,6 +291,20 @@ pub(crate) fn sanitize_text(input: &str) -> String {
         "?k=",
         "#k=",
         "&k=",
+        "?h=",
+        "#h=",
+        "&h=",
+        "handle=",
+        "client_state=",
+        "clientstate=",
+        "exchange_code=",
+        "exchangecode=",
+        "code_verifier=",
+        "codeverifier=",
+        "code_challenge=",
+        "codechallenge=",
+        "page_token=",
+        "pagetoken=",
         "pairing_code=",
         "pairingcode=",
         "access_code=",
@@ -291,9 +313,15 @@ pub(crate) fn sanitize_text(input: &str) -> String {
         "refresh_token=",
     ];
     let lowercase = input.to_ascii_lowercase();
-    if SECRET_MARKERS
-        .iter()
-        .any(|marker| lowercase.contains(marker))
+    let has_standalone_h = lowercase.match_indices("h=").any(|(idx, _)| {
+        idx == 0
+            || !(lowercase.as_bytes()[idx - 1].is_ascii_alphanumeric()
+                || lowercase.as_bytes()[idx - 1] == b'_')
+    });
+    if has_standalone_h
+        || SECRET_MARKERS
+            .iter()
+            .any(|marker| lowercase.contains(marker))
     {
         return REDACTED.to_string();
     }
@@ -398,5 +426,58 @@ mod tests {
         assert_eq!(headers.get("x-client-version").unwrap(), "0.5.0");
         assert_eq!(headers.get("x-cli-command").unwrap(), "shares list");
         assert_eq!(headers.get("x-request-id").unwrap(), "req-uuid-1");
+    }
+
+    #[test]
+    fn redacts_external_login_keys_without_overredacting_h_substrings() {
+        assert!(is_sensitive_key("h"));
+        assert!(is_sensitive_key("H"));
+        assert!(!is_sensitive_key("hash"));
+        assert!(!is_sensitive_key("host"));
+        assert!(!is_sensitive_key("path"));
+        assert!(!is_sensitive_key("handler"));
+        assert!(is_sensitive_key("device_handle"));
+        assert_eq!(sanitize_text("h=secret-val"), REDACTED);
+        assert_eq!(sanitize_text("error h=secret-val"), REDACTED);
+        assert_eq!(sanitize_text("\"h=secret-val\""), REDACTED);
+        assert_eq!(sanitize_text("'h=secret-val'"), REDACTED);
+        assert_eq!(sanitize_text("{h=secret-val}"), REDACTED);
+        assert_eq!(
+            sanitize_text("hash=abc path=/x host=y handler=z match_h=ok"),
+            "hash=abc path=/x host=y handler=z match_h=ok"
+        );
+
+        for key in [
+            "handle",
+            "clientState",
+            "client_state",
+            "exchangeCode",
+            "exchange_code",
+            "codeVerifier",
+            "code_verifier",
+            "codeChallenge",
+            "code_challenge",
+            "pageToken",
+            "page_token",
+        ] {
+            assert!(is_sensitive_key(key), "expected {key} to be sensitive");
+        }
+
+        let sanitized = sanitize_value(json!({
+            "h": "secret-handle-value",
+            "host": "cairn.example.com",
+            "path": "/v1/auth/device-login/start",
+            "client_state": "state-123",
+            "codeVerifier": "verifier-456",
+            "url": "https://cairn.example.com/v1/auth/oidc/device-authorize?h=abcdef",
+            "msg": "exchangeCode=xyz&page_token=tok",
+        }));
+        assert_eq!(sanitized["h"], REDACTED);
+        assert_eq!(sanitized["host"], "cairn.example.com");
+        assert_eq!(sanitized["path"], "/v1/auth/device-login/start");
+        assert_eq!(sanitized["client_state"], REDACTED);
+        assert_eq!(sanitized["codeVerifier"], REDACTED);
+        assert_eq!(sanitized["url"], REDACTED);
+        assert_eq!(sanitized["msg"], REDACTED);
     }
 }

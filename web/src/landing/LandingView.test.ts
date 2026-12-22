@@ -7,6 +7,7 @@ type Props = {
   signedIn?: boolean
   oidcEnabled?: boolean
   oidcLoginUrl?: string | null
+  providers?: { slug: string; kind: string; displayName: string; loginUrl: string }[]
   canBootstrap?: boolean
   canonicalOrigin?: string
 }
@@ -168,4 +169,39 @@ it('renders signed-in CTA that emits enter-workbench', () => {
   expect(enterBtn.textContent?.trim()).toBe('进入工作台')
   enterBtn.click()
   expect(onEnterWorkbench).toHaveBeenCalledOnce()
+})
+
+it('implements Scheme A hero CTA for 0, 1 valid, 1 invalid, and multiple providers', async () => {
+  // 1 valid provider -> direct login button
+  const one = mountLanding({
+    providers: [{ slug: 'google', kind: 'google', displayName: 'Google', loginUrl: '/v1/auth/oidc/providers/google/login' }],
+  })
+  const direct = one.host.querySelector<HTMLAnchorElement>('.hero-ctas a.oidc-login')!
+  expect(direct.textContent?.trim()).toBe('使用 Google 登录')
+  expect(direct.getAttribute('href')).toBe('/v1/auth/oidc/providers/google/login')
+  app!.unmount(); app = undefined; one.host.remove()
+
+  // 1 invalid provider URL -> falls back to /login button
+  const invalid = mountLanding({
+    providers: [{ slug: 'google', kind: 'google', displayName: 'Google', loginUrl: 'https://evil.example.test/steal' }],
+  })
+  expect(invalid.host.querySelector('.hero-ctas a.oidc-login')).toBeNull()
+  const fallbackBtn = invalid.host.querySelector<HTMLButtonElement>('.hero-ctas button.btn-primary')!
+  expect(fallbackBtn.textContent?.trim()).toBe('登录工作台')
+  fallbackBtn.click()
+  expect(invalid.onOpenLogin).toHaveBeenCalledOnce()
+  app!.unmount(); app = undefined; invalid.host.remove()
+
+  // >= 2 valid providers -> single 登录工作台 button navigating to /login
+  const multi = mountLanding({
+    providers: [
+      { slug: 'google', kind: 'google', displayName: 'Google', loginUrl: '/v1/auth/oidc/providers/google/login' },
+      { slug: 'github', kind: 'github', displayName: 'GitHub', loginUrl: '/v1/auth/oidc/providers/github/login' },
+    ],
+  })
+  expect(multi.host.querySelector('.hero-ctas a.oidc-login')).toBeNull()
+  const signInBtn = multi.host.querySelector<HTMLButtonElement>('.hero-ctas button.btn-primary')!
+  expect(signInBtn.textContent?.trim()).toBe('登录工作台')
+  signInBtn.click()
+  expect(multi.onOpenLogin).toHaveBeenCalledOnce()
 })

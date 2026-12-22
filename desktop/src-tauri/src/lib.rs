@@ -9,6 +9,7 @@ pub mod db;
 pub mod engine;
 pub mod error;
 pub mod events;
+pub mod external_login;
 pub mod index_text;
 pub mod outbox;
 pub mod path_rules;

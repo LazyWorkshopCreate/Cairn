@@ -17,6 +17,7 @@ use serde_json::Value;
 mod agent_rules;
 mod diagnostics;
 mod download;
+mod external_login;
 mod raw_body;
 mod shares;
 mod task_attachment;
@@ -401,6 +402,18 @@ impl ApiMethod {
 
 #[derive(Subcommand)]
 enum AuthAction {
+    /// Sign in through your browser using a configured external identity provider.
+    Login {
+        /// Preferred external provider slug (optional).
+        #[arg(long)]
+        provider: Option<String>,
+        /// Display name for this CLI device authorization.
+        #[arg(long)]
+        device_name: Option<String>,
+        /// Do not auto-open a browser; use manual one-time code entry.
+        #[arg(long)]
+        no_browser: bool,
+    },
     #[command(group(clap::ArgGroup::new("pairing_code").required(true).args(["code_stdin", "code_env", "code"])))]
     Pair {
         #[arg(long)]
@@ -538,6 +551,7 @@ async fn run_main() {
 fn command_label(command: &Command) -> String {
     match command {
         Command::Auth { action } => match action {
+            AuthAction::Login { .. } => "auth login".into(),
             AuthAction::Pair { .. } => "auth pair".into(),
             AuthAction::Status => "auth status".into(),
             AuthAction::Logout => "auth logout".into(),
@@ -593,6 +607,23 @@ async fn run(args: Args, server: Url, command_label: &str, request_id: &str) -> 
     let upload_client = download::build_upload_client(command_label, request_id)?;
     match args.command {
         Command::Auth { action } => match action {
+            AuthAction::Login {
+                provider,
+                device_name,
+                no_browser,
+            } => {
+                if current_server_source() != ServerSource::Explicit {
+                    return Err(failure("登录需要 --server 或 CAIRN_URL").into());
+                }
+                external_login::login(
+                    &client,
+                    &server,
+                    provider.as_deref(),
+                    device_name.as_deref(),
+                    no_browser,
+                )
+                .await?;
+            }
             AuthAction::Pair {
                 code_stdin,
                 code_env,

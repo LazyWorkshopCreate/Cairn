@@ -1,8 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
-import { advanceWebAuthBoundary, api, onSessionExpired, refreshWebSession, type BrowserAuthConfig, type Me, type Workspace } from './api'
+import { advanceWebAuthBoundary, api, onSessionExpired, refreshWebSession, type BrowserAuthConfig, type BrowserAuthProvider, type Me, type Workspace } from './api'
 import { defineLazyView } from './asyncView'
+import {
+  externalAuthErrorText,
+  externalAuthIcon,
+  externalProviderButtonLabel,
+  filterValidProviders,
+  validatedProviderLoginUrl,
+} from './ExternalAuthIcons'
 import { isDesktopShell } from './platform'
 import { startLayoutTracking, stopLayoutTracking } from './mobile/layout'
 import CairnLogo from './shared/CairnLogo.vue'
@@ -35,51 +42,58 @@ const canBootstrap = ref(false)
 const configPaired = ref(false)
 const canonicalOrigin = ref('')
 const oidcEnabled = ref(false)
+const externalAuthEnabled = ref(false)
+const autoBootstrapAllowed = ref(false)
 const oidcLoginPath = ref<string | null>(null)
-const oidcPath = '/v1/auth/oidc/login'
+const authProviders = ref<BrowserAuthProvider[]>([])
 const signedOutKey = 'cairn.browser.signedOut'
 
-const oidcLoginUrl = computed(() => {
-  if (!oidcEnabled.value || !oidcLoginPath.value) return null
+function appendReturnTo(baseUrl: string) {
   const destination = new URL(route.fullPath, location.origin)
-  if (destination.origin !== location.origin) return oidcLoginPath.value
+  if (destination.origin !== location.origin) return baseUrl
   destination.searchParams.delete('oidc_error')
   destination.searchParams.delete('oidcError')
   const returnTo = destination.pathname + destination.search + destination.hash
   if (returnTo === '/' || returnTo === '/login' || returnTo === '/welcome'
-    || returnTo.startsWith('//') || returnTo.includes('\\')) return oidcLoginPath.value
-  return oidcLoginPath.value + '?' + new URLSearchParams({ returnTo })
+    || returnTo.startsWith('//') || returnTo.includes('\\')) return baseUrl
+  return baseUrl + '?' + new URLSearchParams({ returnTo })
+}
+
+const providerLinks = computed(() =>
+  authProviders.value.map(provider => ({
+    ...provider,
+    href: appendReturnTo(provider.loginUrl),
+    label: externalProviderButtonLabel(provider),
+    icon: externalAuthIcon(provider.kind),
+  })),
+)
+
+const oidcLoginUrl = computed(() => {
+  if (!oidcEnabled.value || !oidcLoginPath.value) return null
+  return appendReturnTo(oidcLoginPath.value)
 })
 
-function validatedOidcLoginPath(config: BrowserAuthConfig) {
-  if (config.oidcLoginUrl === oidcPath) return oidcPath
-  if (config.oidcLoginUrl !== config.canonicalOrigin + oidcPath) return null
-  try {
-    const origin = new URL(config.canonicalOrigin)
-    if ((origin.protocol === 'http:' || origin.protocol === 'https:') && origin.origin === config.canonicalOrigin)
-      return config.oidcLoginUrl
-  } catch {
-    return null
+const hasAnyExternalAuth = computed(() => externalAuthEnabled.value || oidcEnabled.value || providerLinks.value.length > 0)
+
+function resolveProviders(config: BrowserAuthConfig): BrowserAuthProvider[] {
+  const origin = config.canonicalOrigin || ''
+  if (Array.isArray(config.providers)) {
+    return filterValidProviders(config.providers, origin)
   }
-  return null
+  const legacyUrl = config.oidcEnabled ? validatedProviderLoginUrl(config.oidcLoginUrl, origin) : null
+  return legacyUrl ? [{ slug: 'legacy-env', kind: 'oidc', displayName: 'OIDC', loginUrl: legacyUrl }] : []
 }
 
 function oidcErrorText(value: unknown) {
-  switch (value) {
-    case 'access_denied': return 'OIDC 登录被拒绝。此身份无法登录 Cairn。'
-    case 'provider_error': return 'OIDC 登录已取消或被身份提供方拒绝。'
-    case 'provider_unavailable': return '暂时无法连接 OIDC 身份提供方，请稍后重试。'
-    case 'invalid_callback': return 'OIDC 登录未完成，请重新登录。'
-    default: return ''
-  }
+  return externalAuthErrorText(value)
 }
 
 const shell = isDesktopShell()
 const hasOidcError = computed(() => Boolean(oidcErrorText(route.query.oidc_error ?? route.query.oidcError)))
 const isWelcomeRoute = computed(() => !shell && route.name === 'welcome')
-const showLanding = computed(() => !shell && (
+const showLanding = computed(() => !shell && !hasOidcError.value && (
   isWelcomeRoute.value
-  || (route.name === 'home' && !loading.value && !me.value && !configError.value && !hasOidcError.value)
+  || (route.name === 'home' && !loading.value && !me.value && !configError.value)
 ))
 const access = ref<DesktopAccessStatus>('unpaired')
 const pending = ref<PairingPreview | null>(null)
@@ -213,16 +227,23 @@ async function start(explicit = false) {
       configPaired.value = config.paired
       canBootstrap.value = config.loopbackBootstrap
       oidcEnabled.value = config.oidcEnabled
-      oidcLoginPath.value = validatedOidcLoginPath(config)
+      externalAuthEnabled.value = Boolean(config.externalAuthEnabled)
+      const autoAllowed = typeof config.autoLoopbackBootstrap === 'boolean'
+        ? config.autoLoopbackBootstrap
+        : (!config.externalAuthEnabled && !config.oidcEnabled && config.loopbackBootstrap)
+      autoBootstrapAllowed.value = autoAllowed
       canonicalOrigin.value = config.canonicalOrigin || ''
-      if (route.name === 'welcome' && !explicit) return
+      authProviders.value = resolveProviders(config)
+      oidcLoginPath.value = config.oidcEnabled ? validatedProviderLoginUrl(config.oidcLoginUrl, canonicalOrigin.value) : null
+      if (route.name === 'welcome' && !explicit && !hasOidcError.value) return
       if (!config.paired) {
-        if (!explicit && config.oidcEnabled)
+        if (!explicit && (config.externalAuthEnabled || config.oidcEnabled || hasOidcError.value))
           error.value = oidcErrorText(route.query.oidc_error ?? route.query.oidcError)
         if (!explicit && sessionStorage.getItem(signedOutKey)) return
         const restored = config.refreshAvailable && await refreshWebSession() === 'refreshed'
         if (!restored) {
-          if (!config.loopbackBootstrap || config.oidcEnabled && !explicit) return
+          if (!explicit && !autoAllowed) return
+          if (explicit && !config.loopbackBootstrap) return
           await api('/v1/auth/bootstrap')
           configPaired.value = true
         }
@@ -280,7 +301,7 @@ watch(() => route.name, name => {
     return
   }
   if (!me.value && !loading.value && name !== 'welcome' && name !== 'login' && name !== 'home') {
-    if (!sessionStorage.getItem(signedOutKey) && (configPaired.value || (canBootstrap.value && !oidcEnabled.value))) {
+    if (!sessionStorage.getItem(signedOutKey) && (configPaired.value || autoBootstrapAllowed.value)) {
       void start()
     }
   }
@@ -313,6 +334,7 @@ onMounted(() => {
     :signed-in="Boolean(me) || configPaired"
     :oidc-enabled="oidcEnabled"
     :oidc-login-url="oidcLoginUrl"
+    :providers="providerLinks.map(p => ({ slug: p.slug, kind: p.kind, displayName: p.displayName, loginUrl: p.loginUrl }))"
     :can-bootstrap="canBootstrap"
     :canonical-origin="canonicalOrigin"
     @enter-workbench="enterWorkbench"
@@ -336,7 +358,12 @@ onMounted(() => {
           <p class="form-error">{{ configError }}</p>
           <button type="button" class="secondary-button" @click="start()">重试</button>
         </div>
-        <a v-if="oidcLoginUrl" :href="oidcLoginUrl" class="primary-button oidc-login">使用 OIDC 登录</a>
+        <div v-if="providerLinks.length" class="provider-login-list">
+          <a v-for="item in providerLinks" :key="item.slug" :href="item.href"
+            class="primary-button oidc-login" :data-provider="item.slug"><svg width="18" height="18"
+              :viewBox="item.icon.viewBox" fill="currentColor" aria-hidden="true" focusable="false"><path
+              v-for="(d, idx) in item.icon.paths" :key="idx" :d="d" /></svg><span>{{ item.label }}</span></a>
+        </div>
         <p>在已连接的浏览器中打开「设置 → 连接与配对」，选择「浏览器」，生成一次性配对链接。</p>
         <p>用此浏览器打开链接，或粘贴到下方，确认后即可连接。</p>
         <form @submit.prevent="openPairingLink">
@@ -344,10 +371,10 @@ onMounted(() => {
           <input id="pairing-link" v-model="link" autocomplete="off" autocapitalize="off" spellcheck="false"
             :aria-describedby="error ? 'pairing-error' : undefined" required />
           <p v-if="error" id="pairing-error" class="form-error" role="alert">{{ error }}</p>
-          <button :class="oidcLoginUrl ? 'text-button' : 'primary-button'">继续配对 <UiIcon name="right" :size="16" /></button>
+          <button :class="providerLinks.length ? 'text-button' : 'primary-button'">继续配对 <UiIcon name="right" :size="16" /></button>
         </form>
         <button v-if="canBootstrap" class="secondary-button" @click="start(true)">
-          {{ oidcEnabled ? '使用本机恢复登录' : '进入本机工作台' }}
+          {{ hasAnyExternalAuth ? '使用本机恢复登录' : '进入本机工作台' }}
         </button>
         <details>
           <summary>没有链接或链接已失效？</summary>
@@ -392,5 +419,7 @@ onMounted(() => {
 .pairing-welcome-link a:hover { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 4px; }
 .pairing-config-error { display: grid; gap: 8px; margin-top: 16px; }
 .pairing-config-error .form-error { margin: 0; }
+.provider-login-list { display: grid; gap: 10px; margin-top: 16px; }
+.provider-login-list .oidc-login svg { flex: none; }
 .pairing-guide :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>

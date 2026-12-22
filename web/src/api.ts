@@ -7,13 +7,91 @@ export interface Me {
   displayName: string
   defaultWorkspaceId: string
 }
+export interface BrowserAuthProvider {
+  slug: string
+  kind: 'google' | 'github' | 'oidc' | string
+  displayName: string
+  loginUrl: string
+}
 export interface BrowserAuthConfig {
   paired: boolean
   loopbackBootstrap: boolean
+  autoLoopbackBootstrap?: boolean
   refreshAvailable: boolean
   oidcEnabled: boolean
   oidcLoginUrl: string | null
+  externalAuthEnabled?: boolean
+  externalAuthConfigured?: boolean
+  deviceBrowserLoginEnabled?: boolean
+  providers?: BrowserAuthProvider[]
   canonicalOrigin: string
+}
+export interface OwnerExternalIdentityDto {
+  id: string
+  providerId?: string | null
+  originKind: 'host_managed' | 'database' | string
+  providerKind: 'google' | 'github' | 'oidc' | string
+  issuer: string
+  subject: string
+  externalEmail?: string | null
+  externalLogin?: string | null
+  displayName?: string | null
+  boundAt: string
+  lastLoginAt?: string | null
+}
+export interface ExternalAuthProviderDto {
+  id: string | null
+  slug: string
+  kind: 'google' | 'github' | 'oidc'
+  gitHubAppType?: 'classic_oauth_app' | 'github_app' | null
+  displayName: string
+  enabled: boolean
+  hostManaged: boolean
+  authority: string
+  normalizedIssuer: string
+  clientId: string
+  hasSecret: boolean
+  secretNeedsReentry: boolean
+  scopes: string
+  allowedOwnerSubject?: string | null
+  allowedOwnerEmail?: string | null
+  allowedGoogleHostedDomain?: string | null
+  googleSelectAccount: boolean
+  gitHubSelectAccount: boolean
+  displayOrder: number
+  version: number
+  readyToEnable: boolean
+  isBound: boolean
+  callbackUri: string
+  binding?: OwnerExternalIdentityDto | null
+  createdAt?: string | null
+  updatedAt?: string | null
+}
+export interface ExternalAuthSettingsResponse {
+  hostManagedPolicy: boolean
+  allowLocalLoopbackWithoutLogin: boolean
+  loopbackRequirePairing: boolean
+  canonicalOrigin: string
+  publicOriginIsHttps: boolean
+  outboundProxyConfigured: boolean
+  proxyAllowCustomOidc: boolean
+  allowPrivateOidcHosts: boolean
+  disableDbExternalAuth: boolean
+  externalAuthConfigured: boolean
+  providers: ExternalAuthProviderDto[]
+  bindings: OwnerExternalIdentityDto[]
+}
+export interface ExternalAuthCheckDto {
+  name: string
+  ok: boolean
+  detail: string
+}
+export interface ExternalAuthTestResult {
+  ok: boolean
+  kind: string
+  checks: ExternalAuthCheckDto[]
+  warnings: string[]
+  durationMs: number
 }
 export interface Workspace {
   id: string
@@ -117,8 +195,15 @@ export function searchResources(params: SearchQueryParams, init?: ApiRequestInit
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public error?: string, public field?: string,
-    public details?: Record<string, unknown>) { super(message) }
+  constructor(
+    public status: number,
+    message: string,
+    public error?: string,
+    public field?: string,
+    public details?: Record<string, unknown>,
+    public canonicalOrigin?: string,
+    public currentVersion?: number,
+  ) { super(message) }
 
   static async from(response: Response) {
     const fallback = new ApiError(response.status, `请求失败（${response.status}）`)
@@ -126,9 +211,15 @@ export class ApiError extends Error {
     try {
       const body = await response.json()
       if (!body || typeof body !== 'object') return fallback
-      return new ApiError(response.status, typeof body.message === 'string' ? body.message.slice(0, 500) : fallback.message,
-        typeof body.error === 'string' ? body.error : undefined, typeof body.field === 'string' ? body.field : undefined,
-        body.details && typeof body.details === 'object' && !Array.isArray(body.details) ? body.details : undefined)
+      return new ApiError(
+        response.status,
+        typeof body.message === 'string' ? body.message.slice(0, 500) : fallback.message,
+        typeof body.error === 'string' ? body.error : undefined,
+        typeof body.field === 'string' ? body.field : undefined,
+        body.details && typeof body.details === 'object' && !Array.isArray(body.details) ? body.details : undefined,
+        typeof body.canonicalOrigin === 'string' ? body.canonicalOrigin : undefined,
+        typeof body.currentVersion === 'number' ? body.currentVersion : undefined,
+      )
     } catch { return fallback }
   }
 }

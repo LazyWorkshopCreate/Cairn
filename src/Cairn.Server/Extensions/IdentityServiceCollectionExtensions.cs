@@ -25,17 +25,14 @@ internal static class IdentityServiceCollectionExtensions
         services.AddScoped<PairingCodes>();
         services.AddScoped<WebSessionIssuer>();
         services.AddSingleton<OidcTransactionCookie>();
-        services.AddSingleton<IPersonalAuthStrategy, PersonalOidcService>();
-        services.AddHttpClient(PersonalOidcService.ClientName, client =>
-            {
-                client.Timeout = TimeSpan.FromSeconds(10);
-                client.MaxResponseContentBufferSize = 1024 * 1024;
-            })
-            .RemoveAllLoggers()
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
-            {
-                AllowAutoRedirect = false, UseCookies = false, UseProxy = false, ActivityHeadersPropagator = null
-            });
+        services.AddSingleton<ExternalAuthConfigState>();
+        services.AddSingleton<ExternalAuthSecretProtector>();
+        services.AddScoped<ExternalAuthConfigurationResolver>();
+        var outbound = ExternalAuthOutboundOptions.Read(configuration);
+        ExternalAuthHttpClient.Register(services, outbound);
+        services.AddSingleton<OidcExternalAuthAdapter>();
+        services.AddSingleton<GitHubExternalAuthAdapter>();
+        services.AddScoped<ExternalAuthSettingsService>();
         services.AddScoped<AuthorizationCatalog>();
         services.AddScoped<DeviceGrant>();
         services.AddScoped<BrowserAntiforgeryFilter>();
@@ -61,17 +58,24 @@ internal static class IdentityServiceCollectionExtensions
                     var clock = context.HttpContext.RequestServices.GetRequiredService<TimeProvider>();
                     var ct = context.HttpContext.RequestAborted;
                     var origins = context.HttpContext.RequestServices.GetRequiredService<CanonicalOriginResolver>();
-                    var auth = context.HttpContext.RequestServices.GetRequiredService<PersonalAuthOptions>();
+                    var resolver = context.HttpContext.RequestServices.GetRequiredService<ExternalAuthConfigurationResolver>();
                     var trustedOrigin = origins.ForRequest(context.Request) is not null;
-                    var direct = auth.CanUseLoopback(context.Request, origins);
                     if (!Guid.TryParse(principal?.FindFirstValue("cairn_session_id"), out var sessionId)
                         || !trustedOrigin
                         || context.Request.Headers["Sec-Fetch-Site"].ToString() is "none" or "cross-site"
-                        || !Guid.TryParse(principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var ownerId)
-                        || !await db.WebSessions.AnyAsync(session => session.Id == sessionId && session.UserId == ownerId
-                            && (session.LoginMethod != "loopback" || direct)
-                            && session.ExpiresAt > clock.GetUtcNow() && session.RevokedAt == null
-                            && db.Owners.Any(owner => owner.Id == ownerId && owner.AuthVersion == session.AuthVersion), ct))
+                        || !Guid.TryParse(principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var ownerId))
+                    {
+                        context.RejectPrincipal();
+                        return;
+                    }
+                    var session = await db.WebSessions.AsNoTracking()
+                        .Where(row => row.Id == sessionId && row.UserId == ownerId
+                            && row.ExpiresAt > clock.GetUtcNow() && row.RevokedAt == null
+                            && db.Owners.Any(owner => owner.Id == ownerId && owner.AuthVersion == row.AuthVersion))
+                        .Select(row => new { row.LoginMethod })
+                        .SingleOrDefaultAsync(ct);
+                    if (session is null
+                        || session.LoginMethod == "loopback" && !await resolver.CanUseLoopbackAsync(context.Request, origins, ct))
                         context.RejectPrincipal();
                 };
             });
@@ -83,7 +87,9 @@ internal static class IdentityServiceCollectionExtensions
                     ?? $"http://127.0.0.1:{configuration.GetValue("CAIRN_PORT", 18760)}";
                 options.SetIssuer(new Uri(issuer + "/"));
                 options.SetTokenEndpointUris("connect/token");
-                options.AllowCustomFlow(PairingCodes.GrantType).AllowRefreshTokenFlow();
+                options.AllowCustomFlow(PairingCodes.GrantType)
+                    .AllowCustomFlow(ExternalAuthConstants.DeviceBrowserLoginGrantType)
+                    .AllowRefreshTokenFlow();
                 options.SetRefreshTokenReuseLeeway(TimeSpan.FromSeconds(10));
                 options.RegisterScopes(McpAuthConstants.ReadScope, McpAuthConstants.WriteScope, Scopes.OfflineAccess);
                 options.UseReferenceAccessTokens().UseReferenceRefreshTokens();

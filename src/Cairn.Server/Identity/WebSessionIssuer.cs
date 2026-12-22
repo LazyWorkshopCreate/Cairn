@@ -8,7 +8,15 @@ namespace Cairn.Server.Identity;
 
 public sealed class WebSessionIssuer(CairnDbContext db, AuthSessionPolicyService policy, BrowserCsrf csrf, TimeProvider clock)
 {
-    internal async Task<(WebSession Session, string? Secret)> CreateAsync(LocalOwner owner, string loginMethod, string? userAgent, CancellationToken ct)
+    internal async Task<(WebSession Session, string? Secret)> CreateAsync(
+        LocalOwner owner,
+        string loginMethod,
+        string? userAgent,
+        CancellationToken ct,
+        Guid? externalIdentityId = null,
+        string? authIssuer = null,
+        string? authProviderSlug = null,
+        string? authProviderDisplayName = null)
     {
         var now = clock.GetUtcNow();
         var lifetimes = await policy.GetAsync(ct);
@@ -20,7 +28,11 @@ public sealed class WebSessionIssuer(CairnDbContext db, AuthSessionPolicyService
             RefreshExpiresAt = now + (secret is null ? lifetimes.SessionLifetime : lifetimes.RefreshTokenLifetime),
             LoginMethod = loginMethod,
             UserAgent = userAgent?[..Math.Min(userAgent.Length, 256)],
-            RefreshTokenHash = PairingCodes.Hash(secret ?? PairingCodes.NewSecret())
+            RefreshTokenHash = PairingCodes.Hash(secret ?? PairingCodes.NewSecret()),
+            ExternalIdentityId = externalIdentityId,
+            AuthIssuer = authIssuer,
+            AuthProviderSlug = authProviderSlug,
+            AuthProviderDisplayName = authProviderDisplayName
         };
         db.WebSessions.Add(session);
         await db.SaveChangesAsync(ct);
@@ -34,7 +46,7 @@ public sealed class WebSessionIssuer(CairnDbContext db, AuthSessionPolicyService
             return null;
         var now = clock.GetUtcNow();
         var hash = PairingCodes.Hash(credential[33..]);
-        var active = db.WebSessions.AsNoTracking().Where(row => row.Id == id && (row.LoginMethod == "pairing" || row.LoginMethod == "oidc")
+        var active = db.WebSessions.AsNoTracking().Where(row => row.Id == id && (row.LoginMethod == "pairing" || row.LoginMethod == "oidc" || row.LoginMethod == "oauth")
             && row.RevokedAt == null && row.RefreshExpiresAt > now
             && db.Owners.Any(owner => owner.Id == row.UserId && owner.AuthVersion == row.AuthVersion));
         var lifetimes = await policy.GetAsync(ct);

@@ -94,6 +94,7 @@ public sealed class PairingPagesController(CanonicalOriginResolver origins, Cano
             <title>Cairn</title><style nonce="{{nonce}}">{{PageStyles}}</style></head>
             <body><main>{{BrandLockup}}<h1>Cairn</h1><p id="status" role="status"></p>
             <p id="oidc-error" role="alert" hidden></p>
+            <div id="provider-list"></div>
             <p><a id="oidc-login" class="action-link" hidden>使用 OIDC 登录</a></p>
             <form id="pair" hidden><label for="link">浏览器配对链接</label>
             <input id="link" type="url" autocomplete="off" required><button type="submit">继续配对</button></form>
@@ -102,8 +103,10 @@ public sealed class PairingPagesController(CanonicalOriginResolver origins, Cano
             const pair = document.querySelector('#pair');
             const status = document.querySelector('#status');
             const login = document.querySelector('#oidc-login');
+            const providerList = document.querySelector('#provider-list');
             const alert = document.querySelector('#oidc-error');
             const recovery = document.querySelector('#recovery');
+            const providerPattern = /^\/v1\/auth\/oidc\/providers\/[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\/login$/;
             pair.addEventListener('submit', event => {
                 event.preventDefault();
                 const url = new URL(document.querySelector('#link').value);
@@ -113,6 +116,7 @@ public sealed class PairingPagesController(CanonicalOriginResolver origins, Cano
             function connected() {
                 status.textContent = '此浏览器已连接。';
                 pair.hidden = login.hidden = alert.hidden = recovery.hidden = true;
+                providerList.replaceChildren();
             }
             async function bootstrap() {
                 if (!(await fetch('/v1/auth/bootstrap')).ok) return false;
@@ -129,34 +133,68 @@ public sealed class PairingPagesController(CanonicalOriginResolver origins, Cano
                     recovery.disabled = false;
                 }
             });
+            function safeLoginUrl(url, canonicalOrigin) {
+                const legacy = '/v1/auth/oidc/login';
+                if (url === legacy || providerPattern.test(url)) return url;
+                if (!canonicalOrigin || typeof url !== 'string' || !url.startsWith(canonicalOrigin)) return null;
+                try {
+                    const origin = new URL(canonicalOrigin);
+                    if (!['http:', 'https:'].includes(origin.protocol) || origin.origin !== canonicalOrigin) return null;
+                } catch { return null; }
+                const path = url.slice(canonicalOrigin.length);
+                return path === legacy || providerPattern.test(path) ? url : null;
+            }
+            function withReturnTo(baseUrl, destination) {
+                const returnTo = destination.pathname + destination.search + destination.hash;
+                if (returnTo === '/' || returnTo === '/login' || returnTo === '/welcome' || returnTo.startsWith('//') || returnTo.includes('\\'))
+                    return baseUrl;
+                return baseUrl + '?' + new URLSearchParams({returnTo});
+            }
+            function providerLabel(item) {
+                if (item.kind === 'google') return '使用 Google 登录';
+                if (item.kind === 'github') return '使用 GitHub 登录';
+                return !item.displayName || item.displayName === 'OIDC' ? '使用 OIDC 登录' : '使用 ' + item.displayName + ' 登录';
+            }
             function showOidc(config) {
                 const destination = new URL(location.href);
                 const errors = {
                     access_denied: 'OIDC 登录被拒绝。此身份无法登录 Cairn。',
                     provider_error: 'OIDC 登录已取消或被身份提供方拒绝。',
-                    provider_unavailable: '暂时无法连接 OIDC 身份提供方，请稍后重试。',
-                    invalid_callback: 'OIDC 登录未完成，请重新登录。'
+                    provider_unavailable: '暂时无法连接身份提供方，请稍后重试。',
+                    invalid_callback: '登录回调无效或已过期，请重新登录。',
+                    provider_disabled: '该登录方式当前不可用或密钥需要重新录入。',
+                    binding_required: '此账号尚未绑定或未命中预授权规则。',
+                    already_bound: '该提供商已绑定外部身份，请先解绑后再试。',
+                    bind_session_mismatch: '绑定请求与当前浏览器会话不匹配，请重试。',
+                    canonical_origin_required: '请在规范管理域名下执行此操作。'
                 };
                 const error = destination.searchParams.get('oidc_error') ?? destination.searchParams.get('oidcError');
                 if (Object.hasOwn(errors, error)) {
                     alert.textContent = errors[error];
                     alert.hidden = false;
                 }
-                recovery.hidden = !config.loopbackBootstrap;
-                const path = '/v1/auth/oidc/login';
-                const url = config.oidcLoginUrl;
-                if (url !== path) {
-                    if (url !== config.canonicalOrigin + path) return;
-                    try {
-                        const origin = new URL(config.canonicalOrigin);
-                        if (!['http:', 'https:'].includes(origin.protocol) || origin.origin !== config.canonicalOrigin) return;
-                    } catch { return; }
-                }
                 destination.searchParams.delete('oidc_error');
                 destination.searchParams.delete('oidcError');
-                const returnTo = destination.pathname + destination.search + destination.hash;
-                login.href = returnTo !== '/' && !returnTo.startsWith('//') && !returnTo.includes('\\')
-                    ? url + '?' + new URLSearchParams({returnTo}) : url;
+                recovery.hidden = !config.loopbackBootstrap;
+                providerList.replaceChildren();
+                const items = Array.isArray(config.providers) ? config.providers : [];
+                let shown = 0;
+                for (const item of items) {
+                    const safeUrl = safeLoginUrl(item?.loginUrl, config.canonicalOrigin);
+                    if (!safeUrl) continue;
+                    const p = document.createElement('p');
+                    const a = document.createElement('a');
+                    a.className = 'action-link';
+                    a.href = withReturnTo(safeUrl, destination);
+                    a.textContent = providerLabel(item);
+                    p.append(a);
+                    providerList.append(p);
+                    shown++;
+                }
+                if (shown > 0) { login.hidden = true; return; }
+                const url = safeLoginUrl(config.oidcLoginUrl, config.canonicalOrigin);
+                if (!url) return;
+                login.href = withReturnTo(url, destination);
                 login.hidden = false;
             }
             (async () => {
@@ -165,10 +203,13 @@ public sealed class PairingPagesController(CanonicalOriginResolver origins, Cano
                     if (!response.ok) throw new Error();
                     const config = await response.json();
                     if (config.paired) return connected();
-                    if (!config.oidcEnabled && config.loopbackBootstrap && await bootstrap()) return;
+                    const autoAllowed = typeof config.autoLoopbackBootstrap === 'boolean'
+                        ? config.autoLoopbackBootstrap
+                        : (!(config.externalAuthEnabled || config.oidcEnabled) && config.loopbackBootstrap);
+                    if (autoAllowed && await bootstrap()) return;
                     status.textContent = '请使用服务端生成的一次性链接配对此浏览器。';
                     pair.hidden = false;
-                    if (config.oidcEnabled) showOidc(config);
+                    if (config.externalAuthEnabled || config.oidcEnabled) showOidc(config);
                 } catch {
                     status.textContent = '无法连接 Cairn 服务端。';
                 }

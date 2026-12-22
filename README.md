@@ -6,10 +6,11 @@
     One-time key pairing · 3-level sharing &amp; dual-mode site isolation · Desktop, CLI &amp; Agent Skill
   </p>
   <p>
+    <a href="https://cairn.lazyworkshop.site/">Homepage</a> ·
     <a href="#quick-start">Quick Start</a> ·
     <a href="#key-capabilities">Key Capabilities</a> ·
     <a href="docs/README.md">Architecture &amp; Docs</a> ·
-    <a href="docs/releases/v0.1.0-rc.2.md">Releases</a> ·
+    <a href="docs/releases/v0.1.0-rc.3.md">Releases</a> ·
     <a href="CONTRIBUTING.md">Contributing</a> ·
     <a href="README.zh-CN.md">简体中文</a>
   </p>
@@ -43,7 +44,7 @@
 - **Single-Owner Security, One-Time Pairing & `PersonalOidc`**
   - Default-deny authentication across all data routes, raw socket peer inspection *before* `UseForwardedHeaders`, and startup-enforced `https://` + HSTS for public `CAIRN_PUBLIC_BASE_URL` and `CAIRN_SITES_BASE_URL`.
   - Short-lived SHA-256-hashed one-time pairing keys claimed atomically in a single DB transaction: `cairn://pair?s=...&k=...` for desktop clients and fragment links `/pair-web#k=...` confirmed via explicit `POST` for Host-only `HttpOnly` browser sessions.
-  - Optional `CAIRN_AUTH_MODE=PersonalOidc` browser sign-in with PKCE `S256`, JWKS signature and `nonce` verification, and pre-authorized `OwnerSubject` / verified `OwnerEmail` locked to `(iss, sub)` on first bind (loopback bypass disabled by default).
+  - Multi-provider external sign-in (Google OIDC, GitHub OAuth 2.0 Classic/App, and custom OIDC) with encrypted DB secret storage, two-stage bind/unbind, `CAIRN_DISABLE_DB_EXTERNAL_AUTH` fallback, native BFF `external_browser_login` grant (`PKCE S256`) for Desktop and `cairn auth login`, plus optional `CAIRN_AUTH_MODE=PersonalOidc` locked to `(iss, sub)` (loopback bypass disabled by default).
 - **Cross-Platform Desktop, Rust CLI, Offline Skill & `/mcp`**
   - **Tauri 2 Desktop Client (`io.cairn.desktop`)**: Cold/warm `cairn://pair` deep links, flush-on-close persistence, and three-state offline handling (offline / lease expired / revoked preserving drafts) backed by SQLCipher + XChaCha20 Blob + Outbox conflict recovery.
   - **CLI & Offline Skill**: Dynamic `/agent-setup.md` via `CanonicalOriginResolver`, `cairn auth pair --server <url> --code-stdin`, OS Keyring persistence, and 4-platform offline Skill+CLI bundles (`windows-x64`, `macos-arm64`, `macos-x64`, `linux-x64`).
@@ -62,9 +63,9 @@ Download the package for your platform and `SHA256SUMS` from [GitHub Releases](h
 sha256sum --check SHA256SUMS --ignore-missing
 ```
 
-The default server URL is `http://127.0.0.1:18760`. See the [v0.1.0-rc.2 Release Notes](docs/releases/v0.1.0-rc.2.md) and [03 · Packaging and Platforms](docs/architecture/03-packaging-and-platforms.md) for the full 15-asset inventory and upgrade notes.
+The default server URL is `http://127.0.0.1:18760`. Visit the [product homepage](https://cairn.lazyworkshop.site/), and see the [v0.1.0-rc.3 Release Notes](docs/releases/v0.1.0-rc.3.md) and [03 · Packaging and Platforms](docs/architecture/03-packaging-and-platforms.md) for the full 15-asset inventory and upgrade notes.
 
-> **RC Signing Notice**: `v0.1.0-rc.2` is published without commercial code-signing certificates yet—Windows `.exe` installers are unsigned, and macOS `.pkg` / `.dmg` bundles are ad-hoc signed and unnotarized. Always verify `SHA256SUMS` before running.
+> **RC Signing Notice**: `v0.1.0-rc.3` is published without commercial code-signing certificates yet—Windows `.exe` installers are unsigned, and macOS `.pkg` / `.dmg` bundles are ad-hoc signed and unnotarized. Always verify `SHA256SUMS` before running.
 
 ### 2. Deploy with Docker Compose
 
@@ -99,6 +100,7 @@ Cairn/
 - [Contributing Guide](CONTRIBUTING.md) (Chinese)
 - [Coding Agent Collaboration & Docs Guide](docs/guides/coding-agent-guide.md) (Chinese)
 - [Public Repository Sync Policy & Provenance](docs/guides/public-repository-sync.md) (Chinese)
+- [v0.1.0-rc.3 Release Notes](docs/releases/v0.1.0-rc.3.md) (Chinese)
 - [v0.1.0-rc.2 Release Notes](docs/releases/v0.1.0-rc.2.md) (Chinese)
 - [v0.1.0-rc.1 Release Notes](docs/releases/v0.1.0-rc.1.md) (Chinese)
 - [Visual Identity & Icon Spec](docs/guides/visual-identity/README.md) · [Interactive Workbench Prototype](docs/guides/visual-identity/workbench/README.md) (Chinese)

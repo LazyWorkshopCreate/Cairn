@@ -27,8 +27,8 @@ server {
     proxy_buffering off;
     proxy_read_timeout 300s;
 
-    # OIDC 请求和错误日志可能包含仅供回调使用的授权码及 state。
-    location ~* ^/v1/auth/oidc(/|$) {
+    # 外部认证、回调、绑定与设备登录请求日志可能包含一次性授权码、handle 或 state。
+    location ~* ^/v1/auth/(oidc|external-settings|device-login)(/|$) {
         access_log off;
         error_log /dev/null;
         proxy_pass http://127.0.0.1:18760;

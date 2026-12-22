@@ -22,6 +22,10 @@ services:
       Auth__Oidc__OwnerSubject: ${Auth__Oidc__OwnerSubject:-}
       Auth__Oidc__OwnerEmail: ${Auth__Oidc__OwnerEmail:-}
       Auth__Oidc__AllowLocalLoopbackWithoutLogin: ${Auth__Oidc__AllowLocalLoopbackWithoutLogin:-false}
+      CAIRN_AUTH_OUTBOUND_PROXY: ${CAIRN_AUTH_OUTBOUND_PROXY:-}
+      CAIRN_AUTH_PROXY_ALLOW_CUSTOM_OIDC: ${CAIRN_AUTH_PROXY_ALLOW_CUSTOM_OIDC:-false}
+      CAIRN_ALLOW_PRIVATE_OIDC_HOSTS: ${CAIRN_ALLOW_PRIVATE_OIDC_HOSTS:-false}
+      CAIRN_DISABLE_DB_EXTERNAL_AUTH: ${CAIRN_DISABLE_DB_EXTERNAL_AUTH:-false}
       ConnectionStrings__Main: "Host=postgres;Database=cairn;Username=cairn;Password=${CAIRN_POSTGRES_PASSWORD:?Set a random hex password}"
       TZ: Asia/Shanghai
     ports:

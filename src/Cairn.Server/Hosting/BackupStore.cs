@@ -114,6 +114,21 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
 
             var dump = Path.Combine(staging, DumpName);
             var script = Path.Combine(staging, ".restore.sql");
+            const string invalidatePendingExternalAuthSql = """
+                DO $$
+                BEGIN
+                    IF to_regclass('public.device_login_requests') IS NOT NULL THEN
+                        UPDATE public.device_login_requests
+                        SET "Status" = 'expired', "ExchangeCodeHash" = NULL, "CodeExpiresAt" = NULL
+                        WHERE "Status" IN ('pending', 'verified', 'approved');
+                    END IF;
+                    IF to_regclass('public.pending_external_binds') IS NOT NULL THEN
+                        UPDATE public.pending_external_binds
+                        SET "ConsumedAt" = COALESCE("ConsumedAt", NOW()), "ExpiresAt" = LEAST("ExpiresAt", NOW())
+                        WHERE "ConsumedAt" IS NULL;
+                    END IF;
+                END $$;
+                """;
             if (revokeAll)
             {
                 await RunPgAsync("pg_restore", ["--no-owner", "--no-acl", "--file", script, dump], ct, connect: false);
@@ -123,7 +138,7 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
                     UPDATE public.web_sessions SET "RevokedAt" = COALESCE("RevokedAt", NOW()) WHERE "RevokedAt" IS NULL;
                     UPDATE public.device_pairing_codes SET revoked_at = COALESCE(revoked_at, NOW()) WHERE revoked_at IS NULL;
                     UPDATE public."OpenIddictAuthorizations" SET "Status" = 'revoked' WHERE "Status" = 'valid';
-                    """, ct);
+                    """ + "\n" + invalidatePendingExternalAuthSql + "\n", ct);
             }
 
             using (DataDirectory.CreateFile(marker)) { }
@@ -141,8 +156,13 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
             if (revokeAll)
                 await RunPgAsync("psql", ["--no-psqlrc", "--single-transaction", "--set", "ON_ERROR_STOP=1", "--file", script], ct);
             else
+            {
                 await RunPgAsync("pg_restore", ["--no-owner", "--no-acl", "--exit-on-error", "--single-transaction", "--dbname",
                     new NpgsqlConnectionStringBuilder(storage.Connection).Database!, dump], ct);
+                await using var db = await ConnectAsync(ct);
+                await using var cmd = new NpgsqlCommand(invalidatePendingExternalAuthSql, db);
+                await cmd.ExecuteNonQueryAsync(ct);
+            }
             databaseRestored = true;
         }
         finally

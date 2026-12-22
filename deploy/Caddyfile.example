@@ -18,6 +18,10 @@
 }
 
 cairn.example.com {
+    # 生产建议在全局/站点 log 块中跳过敏感认证路径，避免记录一次性授权码、handle 或 state：
+    # log_skip /v1/auth/oidc/*
+    # log_skip /v1/auth/external-settings*
+    # log_skip /v1/auth/device-login*
     import cairn_upstream
 }
 

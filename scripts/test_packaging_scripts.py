@@ -44,7 +44,7 @@ def resolve_bash():
 class PackagingTests(unittest.TestCase):
     def test_shell_syntax(self):
         bash = resolve_bash()
-        scripts = [*ROOT.glob("deploy/**/*.sh"), *ROOT.glob("scripts/*.sh"), ROOT / ".github/scripts/check-release-assets.sh"]
+        scripts = [*ROOT.glob("deploy/**/*.sh"), *ROOT.glob("scripts/*.sh"), *ROOT.glob(".github/scripts/*.sh")]
         scripts += [ROOT / name for name in ("deploy/macos/scripts/preinstall", "deploy/macos/scripts/postinstall", "deploy/linux/postinst", "deploy/linux/prerm", "deploy/linux/postrm")]
         for script in scripts:
             with self.subTest(script=script.name):
@@ -355,6 +355,91 @@ class PackagingTests(unittest.TestCase):
                                          capture_output=True, text=True, check=False)
             self.assertNotEqual(bad_missing.returncode, 0)
             self.assertIn("Missing or invalid release asset", bad_missing.stderr)
+
+    def test_pages_workflow_visibility_gate_and_pinning(self):
+        workflow = read(".github/workflows/pages.yml")
+        for expected in (
+            "github.event.repository.private == false && github.event.repository.fork == false",
+            "branches: [main]",
+            "landing/**",
+            "docs/releases/**",
+            "workflow_dispatch:",
+            "group: pages",
+            "cancel-in-progress: false",
+            "name: github-pages",
+            "pages: write",
+            "id-token: write",
+            ".github/scripts/stage-pages-site.sh",
+            "Settings -> Pages -> Custom domain",
+        ):
+            self.assertIn(expected, workflow)
+        uses_entries = re.findall(r"uses:\s+(\S+)", workflow)
+        self.assertGreaterEqual(len(uses_entries), 4)
+        for entry in uses_entries:
+            self.assertRegex(entry, r"^[^@]+@[0-9a-f]{40}$", entry)
+
+    def test_stage_pages_site_script_and_landing_contract(self):
+        bash = resolve_bash()
+        script = ROOT / ".github/scripts/stage-pages-site.sh"
+        expected_domain = "cairn.lazyworkshop.site"
+        expected_url = f"https://{expected_domain}/"
+        expected_repo = "https://github.com/LazyWorkshopCreate/Cairn"
+        required_files = ("index.html", "styles.css", "main.js", "404.html", "robots.txt", "sitemap.xml", "CNAME")
+
+        with tempfile.TemporaryDirectory(prefix="cairn-pages-stage-") as tmp:
+            root = Path(tmp)
+            staged = root / "staged"
+            subprocess.run([bash, script.as_posix(), (ROOT / "landing").as_posix(), staged.as_posix()], check=True)
+            for name in required_files:
+                self.assertTrue((staged / name).is_file(), name)
+            self.assertTrue((staged / "assets").is_dir())
+            self.assertFalse((staged / "README.md").exists())
+            self.assertEqual((staged / "CNAME").read_text(encoding="utf-8"), f"{expected_domain}\n")
+            index_html = (staged / "index.html").read_text(encoding="utf-8")
+            self.assertIn(expected_url, index_html)
+            self.assertIn(expected_repo, index_html)
+            self.assertNotIn("deron" + "qi", index_html.lower())
+
+            # Negative fixtures: each violation must fail non-zero.
+            cases = [
+                ("invalid-cname", lambda d: (d / "CNAME").write_text(f"{expected_url}\n", encoding="utf-8")),
+                (
+                    "private-repo-leak",
+                    lambda d: (d / "index.html").write_text(
+                        (d / "index.html").read_text(encoding="utf-8") + f"\n<!-- {'Deron' + 'Qi'}/Cairn -->\n",
+                        encoding="utf-8",
+                    ),
+                ),
+                (
+                    "inline-style",
+                    lambda d: (d / "index.html").write_text(
+                        (d / "index.html").read_text(encoding="utf-8").replace("<body>", '<body style="margin:0">', 1),
+                        encoding="utf-8",
+                    ),
+                ),
+                (
+                    "inline-script",
+                    lambda d: (d / "index.html").write_text(
+                        (d / "index.html").read_text(encoding="utf-8").replace("</head>", "<script>1</script></head>", 1),
+                        encoding="utf-8",
+                    ),
+                ),
+                ("missing-asset", lambda d: (d / "assets/favicon.svg").unlink()),
+            ]
+            for label, mutate in cases:
+                with self.subTest(case=label):
+                    source_copy = root / f"src-{label}"
+                    shutil.copytree(ROOT / "landing", source_copy)
+                    mutate(source_copy)
+                    out_dir = root / f"out-{label}"
+                    result = subprocess.run(
+                        [bash, script.as_posix(), source_copy.as_posix(), out_dir.as_posix()],
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0, f"{label} unexpectedly succeeded")
+                    self.assertFalse(out_dir.exists(), f"{label} must not create output dir on failure")
 
 
 

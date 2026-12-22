@@ -6,10 +6,11 @@
     一次性密钥安全配对 · 知识库三级分享与双模式站点隔离 · 桌面端 / CLI / Agent Skill 协同
   </p>
   <p>
+    <a href="https://cairn.lazyworkshop.site/">产品官网</a> ·
     <a href="#快速开始">快速开始</a> ·
     <a href="#核心能力">核心能力</a> ·
     <a href="#目录结构">目录结构</a> ·
-    <a href="docs/releases/v0.1.0-rc.2.md">发布说明</a> ·
+    <a href="docs/releases/v0.1.0-rc.3.md">发布说明</a> ·
     <a href="CONTRIBUTING.md">贡献指南</a> ·
     <a href="README.md">English</a>
   </p>
@@ -43,7 +44,7 @@
 4. **单 Owner 安全认证、一次性配对与 `PersonalOidc`**
    - 全路由默认鉴权，在 `UseForwardedHeaders` 前捕捉原始 Socket 来源判定代理流量；公网 `CAIRN_PUBLIC_BASE_URL` 与 `CAIRN_SITES_BASE_URL` 强制 `https://` 与 HSTS。
    - 单事务签发与抢占 SHA-256 哈希短时一次性密钥：桌面端走 `cairn://pair?s=...&k=...`，远端/公网浏览器走 Fragment 链接 `/pair-web#k=...` 并经用户确认 `POST` 换发 Host-only `HttpOnly` 会话。
-   - 支持设置 `CAIRN_AUTH_MODE=PersonalOidc` 启用浏览器 OIDC 登录（PKCE `S256`、JWKS 签名与 `nonce` 校验、预授权 `OwnerSubject` / verified `OwnerEmail` 首绑锁定 `(iss, sub)`，回环免登默认关闭）。
+   - 支持 Google OIDC、GitHub OAuth 2.0（Classic / GitHub App）与自定义 OIDC 多提供商配置（数据库密钥加密存储、两阶段绑定/解绑、`CAIRN_DISABLE_DB_EXTERNAL_AUTH` 应急回退），支持桌面端与 `cairn auth login` 的原生 BFF `external_browser_login` grant（PKCE `S256`），以及可选的 `CAIRN_AUTH_MODE=PersonalOidc` 单 `(iss, sub)` 锁定登录（回环免登默认关闭）。
 5. **跨平台桌面端、`cairn` CLI、离线 Skill 与 `/mcp`**
    - **Tauri 2 桌面客户端（`io.cairn.desktop`）**：冷热启动 `cairn://pair` Deep Link、窗口关闭前缓冲落盘，以及「网络离线 / 租约到期 / 已撤销保全草稿」三态离线体验与 SQLCipher + XChaCha20 Blob + Outbox 冲突恢复闭环。
    - **CLI 与离线 Skill**：基于 `CanonicalOriginResolver` 提供动态 `/agent-setup.md` 与 `cairn auth pair --server <url> --code-stdin`，内置 4 个目标平台（`windows-x64`、`macos-arm64`、`macos-x64`、`linux-x64`）的 Skill + CLI 离线压缩包。
@@ -62,9 +63,9 @@
 sha256sum --check SHA256SUMS --ignore-missing
 ```
 
-各平台产物清单、默认端口（`http://127.0.0.1:18760`）与升级说明见 [v0.1.0-rc.2 发布说明](docs/releases/v0.1.0-rc.2.md) 和 [03 · 跨平台打包与平台方案](docs/architecture/03-packaging-and-platforms.md)。
+产品官网：<https://cairn.lazyworkshop.site/>。各平台产物清单、默认端口（`http://127.0.0.1:18760`）与升级说明见 [v0.1.0-rc.3 发布说明](docs/releases/v0.1.0-rc.3.md) 和 [03 · 跨平台打包与平台方案](docs/architecture/03-packaging-and-platforms.md)。
 
-> **RC 签名提示**：当前 `v0.1.0-rc.2` 候选版本尚未配置商业代码签名证书——Windows `.exe` 安装包未签名，macOS `.pkg` / `.dmg` 采用 ad-hoc 签名且未公证。安装与运行前请务必通过 `SHA256SUMS` 校验下载文件。
+> **RC 签名提示**：当前 `v0.1.0-rc.3` 候选版本尚未配置商业代码签名证书——Windows `.exe` 安装包未签名，macOS `.pkg` / `.dmg` 采用 ad-hoc 签名且未公证。安装与运行前请务必通过 `SHA256SUMS` 校验下载文件。
 
 ### 2. Docker Compose 快速部署
 
@@ -98,6 +99,7 @@ Cairn/
 - [贡献指南](CONTRIBUTING.md)
 - [Coding Agent 协作与文档治理指南](docs/guides/coding-agent-guide.md)
 - [公开仓库同步规则与来源](docs/guides/public-repository-sync.md)
+- [v0.1.0-rc.3 发布说明](docs/releases/v0.1.0-rc.3.md)
 - [v0.1.0-rc.2 发布说明](docs/releases/v0.1.0-rc.2.md)
 - [v0.1.0-rc.1 发布说明](docs/releases/v0.1.0-rc.1.md)
 - [Cairn 视觉识别与图标规范](docs/guides/visual-identity/README.md) · [工作台交互设计稿与布局对比](docs/guides/visual-identity/workbench/README.md)

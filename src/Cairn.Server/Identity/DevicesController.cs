@@ -22,6 +22,7 @@ public sealed class DevicesController(AuthorizationCatalog catalog) : Controller
         {
             session.Id, session.LoginMethod, session.UserAgent, session.CreatedAt,
             session.ExpiresAt, session.RefreshExpiresAt, session.RevokedAt,
+            session.AuthSource, session.ProviderSlug, session.ProviderDisplayName, session.ExternalIdentityId,
             current = User.HasClaim("cairn_session_id", session.Id.ToString())
         }));
 

@@ -12,6 +12,12 @@ import screenLinuxOffline from '../../../landing/assets/screens/linux-offline.pn
 import screenShare from '../../../landing/assets/screens/share.png'
 import screenPhoneDocument from '../../../landing/assets/screens/phone-document.png'
 import {
+  externalProviderButtonLabel,
+  filterValidProviders,
+  validatedProviderLoginUrl,
+} from '../ExternalAuthIcons'
+import type { BrowserAuthProvider } from '../api'
+import {
   DEPLOY_SNIPPET,
   LANDING_COPY,
   PUBLIC_RELEASES_URL,
@@ -32,6 +38,7 @@ const props = defineProps<{
   signedIn: boolean
   oidcEnabled: boolean
   oidcLoginUrl: string | null
+  providers?: BrowserAuthProvider[]
   canBootstrap: boolean
   canonicalOrigin?: string
 }>()
@@ -82,7 +89,39 @@ const heroImage = computed(() => (heroMode.value === 'summary' ? screenWebSummar
 const heroImageAlt = computed(() =>
   heroMode.value === 'summary' ? copy.value.heroScreenSummaryAlt : copy.value.heroScreenTreeAlt,
 )
-const showOidcCta = computed(() => !props.signedIn && props.oidcEnabled && Boolean(props.oidcLoginUrl))
+const validProviders = computed<BrowserAuthProvider[]>(() => {
+  const origin = props.canonicalOrigin?.trim() ?? ''
+  if (props.providers !== undefined) {
+    return filterValidProviders(props.providers, origin)
+  }
+  if (props.oidcEnabled && props.oidcLoginUrl) {
+    const safeUrl = validatedProviderLoginUrl(props.oidcLoginUrl, origin)
+    if (safeUrl) {
+      return [{ slug: 'legacy-env', kind: 'oidc', displayName: 'OIDC', loginUrl: safeUrl }]
+    }
+  }
+  return []
+})
+const hasRawSingleInvalidProvider = computed(() => {
+  if (props.signedIn) return false
+  if (props.providers !== undefined) {
+    return props.providers.length === 1 && validProviders.value.length === 0
+  }
+  return false
+})
+const singleProviderCta = computed(() =>
+  !props.signedIn && validProviders.value.length === 1 ? validProviders.value[0]! : null,
+)
+const multiProviderCta = computed(() =>
+  !props.signedIn && (validProviders.value.length >= 2 || hasRawSingleInvalidProvider.value),
+)
+const singleProviderLabel = computed(() => {
+  const item = singleProviderCta.value
+  if (!item) return ''
+  return item.kind === 'oidc' && (!item.displayName || item.displayName === 'OIDC')
+    ? copy.value.ctaOidcLogin
+    : externalProviderButtonLabel(item)
+})
 
 let previousDocumentLang = ''
 let previousDocumentTitle = ''
@@ -271,14 +310,23 @@ onBeforeUnmount(() => {
                 </button>
                 <a class="btn btn-secondary" href="#workbench">{{ copy.ctaExploreWorkbench }}</a>
               </template>
-              <template v-else-if="showOidcCta">
-                <a class="btn btn-primary oidc-login" :href="oidcLoginUrl!">{{ copy.ctaOidcLogin }}</a>
+              <template v-else-if="singleProviderCta">
+                <a class="btn btn-primary oidc-login" :href="singleProviderCta.loginUrl">{{ singleProviderLabel }}</a>
                 <button type="button" class="btn btn-secondary" @click="emit('open-login')">
                   {{ copy.ctaPairBrowser }}
                 </button>
                 <button v-if="canBootstrap" type="button" class="btn btn-text" @click="emit('bootstrap')">
                   {{ copy.ctaLocalRecovery }}
                 </button>
+              </template>
+              <template v-else-if="multiProviderCta">
+                <button type="button" class="btn btn-primary" @click="emit('open-login')">
+                  {{ copy.ctaSignInWorkbench }}
+                </button>
+                <button v-if="canBootstrap" type="button" class="btn btn-secondary" @click="emit('bootstrap')">
+                  {{ copy.ctaLocalRecovery }}
+                </button>
+                <a class="btn btn-text" href="#workbench">{{ copy.ctaExploreWorkbench }}</a>
               </template>
               <template v-else>
                 <button type="button" class="btn btn-primary" @click="emit('open-login')">

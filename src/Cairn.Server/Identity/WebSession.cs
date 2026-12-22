@@ -15,4 +15,8 @@ public sealed class WebSession
     public DateTimeOffset? PreviousRefreshGraceUntil { get; set; }
     public string LoginMethod { get; set; } = "pairing";
     public string? UserAgent { get; set; }
+    public Guid? ExternalIdentityId { get; set; }
+    public string? AuthIssuer { get; set; }
+    public string? AuthProviderSlug { get; set; }
+    public string? AuthProviderDisplayName { get; set; }
 }

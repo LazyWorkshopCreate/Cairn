@@ -18,6 +18,7 @@ public sealed class LocalSessionController(CairnDbContext db, PersonalAuthOption
     public sealed record LanSettingsUpdate([property: JsonRequired] bool Enabled);
 
     private LanAccessState Lan => HttpContext.RequestServices.GetRequiredService<LanAccessState>();
+    private ExternalAuthConfigurationResolver ExternalAuth => HttpContext.RequestServices.GetRequiredService<ExternalAuthConfigurationResolver>();
 
     [HttpGet("lan-settings")]
     public IActionResult GetLanSettings()
@@ -38,22 +39,56 @@ public sealed class LocalSessionController(CairnDbContext db, PersonalAuthOption
     }
 
     [HttpGet("config"), PublicSurface]
-    public IActionResult Config()
+    public async Task<IActionResult> Config(CancellationToken ct)
     {
         Response.Headers.CacheControl = "no-store";
+        Response.Headers["Referrer-Policy"] = "no-referrer";
+        var resolved = await ExternalAuth.ResolveAsync(ct);
         var canonicalOrigin = urls.Origin;
-        var requestOrigin = auth.Oidc is null ? null : origins.ForRequest(Request);
-        var oidcLoginUrl = requestOrigin is null || canonicalOrigin.Length == 0 ? null
-            : string.Equals(requestOrigin, canonicalOrigin, StringComparison.Ordinal) ? OidcRequest.LoginPath
-            : canonicalOrigin + OidcRequest.LoginPath;
+        var requestOrigin = origins.ForRequest(Request);
+        var hasLegacyOidc = auth.Oidc is not null;
+        var providers = requestOrigin is null || canonicalOrigin.Length == 0
+            ? []
+            : resolved.PublicProviders.Select(provider =>
+            {
+                var path = provider.HostManaged
+                    ? OidcRequest.LoginPath
+                    : $"/v1/auth/oidc/providers/{provider.Slug}/login";
+                var loginUrl = string.Equals(requestOrigin, canonicalOrigin, StringComparison.Ordinal)
+                    ? path
+                    : canonicalOrigin + path;
+                return new
+                {
+                    slug = provider.Slug,
+                    kind = provider.Kind,
+                    displayName = provider.DisplayName,
+                    loginUrl
+                };
+            }).ToArray();
+        var compatProvider = hasLegacyOidc
+            ? null
+            : resolved.PublicProviders.FirstOrDefault(p => p.Kind is ExternalAuthConstants.KindGoogle or ExternalAuthConstants.KindOidc);
+        var compatOidcEnabled = hasLegacyOidc || compatProvider is not null;
+        var compatMode = compatOidcEnabled ? nameof(PersonalAuthMode.PersonalOidc) : auth.Mode.ToString();
+        var oidcLoginUrl = !compatOidcEnabled || requestOrigin is null || canonicalOrigin.Length == 0 ? null
+            : hasLegacyOidc
+                ? (string.Equals(requestOrigin, canonicalOrigin, StringComparison.Ordinal) ? OidcRequest.LoginPath : canonicalOrigin + OidcRequest.LoginPath)
+                : (string.Equals(requestOrigin, canonicalOrigin, StringComparison.Ordinal)
+                    ? $"/v1/auth/oidc/providers/{compatProvider!.Slug}/login"
+                    : $"{canonicalOrigin}/v1/auth/oidc/providers/{compatProvider!.Slug}/login");
         return Ok(new
         {
             instanceId = HttpContext.RequestServices.GetRequiredService<ServerInstanceSettings>().InstanceId,
-            mode = auth.Mode.ToString(),
-            oidcEnabled = auth.Oidc is not null,
+            mode = compatMode,
+            oidcEnabled = compatOidcEnabled,
             oidcLoginUrl,
+            externalAuthConfigured = resolved.ExternalAuthConfigured,
+            externalAuthEnabled = resolved.ExternalAuthConfigured,
+            deviceBrowserLoginEnabled = resolved.PublicProviders.Count > 0,
+            providers,
             paired = User.HasClaim(claim => claim.Type == "cairn_session_id"),
-            loopbackBootstrap = CanBootstrap(),
+            autoLoopbackBootstrap = resolved.CanAutoLoopback(Request, origins),
+            loopbackBootstrap = resolved.CanUseLoopback(Request, origins),
             refreshAvailable = Request.Cookies.ContainsKey(BrowserCookieNames.Refresh),
             canonicalOrigin,
             lanHttpEnabled = Lan.EffectiveLanHttpEnabled
@@ -63,7 +98,7 @@ public sealed class LocalSessionController(CairnDbContext db, PersonalAuthOption
     [HttpGet("bootstrap"), PublicSurface, EnableRateLimiting("auth")]
     public async Task<IActionResult> Bootstrap(CancellationToken ct)
     {
-        if (!CanBootstrap() || Request.Headers["Sec-Fetch-Site"] != "same-origin") return Unauthorized();
+        if (!await CanBootstrapAsync(ct) || Request.Headers["Sec-Fetch-Site"] != "same-origin") return Unauthorized();
         if (User.HasClaim(claim => claim.Type == "cairn_session_id"))
         {
             Response.Headers.CacheControl = "no-store";
@@ -123,10 +158,10 @@ public sealed class LocalSessionController(CairnDbContext db, PersonalAuthOption
         await db.WebSessions.Where(row => row.Id == id && row.RevokedAt == null)
             .ExecuteUpdateAsync(set => set.SetProperty(row => row.RevokedAt, clock.GetUtcNow()), ct);
         await WebSessionIssuer.ClearCookiesAsync(HttpContext);
-        if (auth.Oidc is not null) HttpContext.RequestServices.GetRequiredService<OidcTransactionCookie>().Delete(HttpContext);
+        HttpContext.RequestServices.GetRequiredService<OidcTransactionCookie>().DeleteAll(HttpContext);
         Response.Headers.CacheControl = "no-store";
         return NoContent();
     }
 
-    private bool CanBootstrap() => auth.CanUseLoopback(Request, origins);
+    private Task<bool> CanBootstrapAsync(CancellationToken ct) => ExternalAuth.CanUseLoopbackAsync(Request, origins, ct);
 }

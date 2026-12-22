@@ -20,6 +20,11 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
     public DbSet<DevicePairingCode> DevicePairingCodes => Set<DevicePairingCode>();
     public DbSet<WebSession> WebSessions => Set<WebSession>();
     public DbSet<AuthPolicySetting> AuthPolicySettings => Set<AuthPolicySetting>();
+    public DbSet<ExternalAuthSetting> ExternalAuthSettings => Set<ExternalAuthSetting>();
+    public DbSet<ExternalAuthProvider> ExternalAuthProviders => Set<ExternalAuthProvider>();
+    public DbSet<OwnerExternalIdentity> OwnerExternalIdentities => Set<OwnerExternalIdentity>();
+    public DbSet<PendingExternalBind> PendingExternalBinds => Set<PendingExternalBind>();
+    public DbSet<DeviceLoginRequest> DeviceLoginRequests => Set<DeviceLoginRequest>();
     public DbSet<Workspace> Workspaces => Set<Workspace>();
     public DbSet<FileNode> FileNodes => Set<FileNode>();
     public DbSet<FileRevision> FileRevisions => Set<FileRevision>();
@@ -93,9 +98,152 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
             entity.Property(x => x.PreviousRefreshTokenHash).HasMaxLength(128);
             entity.Property(x => x.LoginMethod).HasMaxLength(32).IsRequired();
             entity.Property(x => x.UserAgent).HasMaxLength(256);
+            entity.Property(x => x.AuthIssuer).HasMaxLength(512);
+            entity.Property(x => x.AuthProviderSlug).HasMaxLength(64);
+            entity.Property(x => x.AuthProviderDisplayName).HasMaxLength(80);
+            entity.HasOne<OwnerExternalIdentity>().WithMany().HasForeignKey(x => x.ExternalIdentityId)
+                .OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(x => new { x.UserId, x.ExpiresAt });
             entity.HasIndex(x => new { x.UserId, x.RefreshExpiresAt });
             entity.HasIndex(x => x.CreatedAt);
+        });
+        modelBuilder.Entity<ExternalAuthSetting>(entity =>
+        {
+            entity.ToTable("external_auth_settings", table =>
+                table.HasCheckConstraint("ck_external_auth_settings_singleton", """ "Id" = 1 """));
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Id).ValueGeneratedNever();
+            entity.Property(x => x.AllowLocalLoopbackWithoutLogin).HasDefaultValue(false);
+        });
+        modelBuilder.Entity<ExternalAuthProvider>(entity =>
+        {
+            entity.ToTable("external_auth_providers", table =>
+            {
+                table.HasCheckConstraint("ck_external_auth_providers_slug_format",
+                    """ "Slug" COLLATE "C" ~ '^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$' """);
+                table.HasCheckConstraint("ck_external_auth_providers_kind",
+                    """ "Kind" IN ('google', 'github', 'oidc') """);
+                table.HasCheckConstraint("ck_external_auth_providers_github_app_type",
+                    """ ("Kind" = 'github' AND "GitHubAppType" IS NOT NULL AND "GitHubAppType" IN ('classic_oauth_app', 'github_app')) OR ("Kind" <> 'github' AND "GitHubAppType" IS NULL) """);
+                table.HasCheckConstraint("ck_external_auth_providers_authority_nonempty",
+                    """ char_length("Authority") > 0 """);
+                table.HasCheckConstraint("ck_external_auth_providers_normalized_issuer_nonempty",
+                    """ char_length("NormalizedIssuer") > 0 """);
+                table.HasCheckConstraint("ck_external_auth_providers_google_slug",
+                    """ "Kind" <> 'google' OR ("Slug" = 'google' AND "Authority" = 'https://accounts.google.com') """);
+                table.HasCheckConstraint("ck_external_auth_providers_github_slug",
+                    """ "Kind" <> 'github' OR ("Slug" = 'github' AND "Authority" = 'https://github.com') """);
+                table.HasCheckConstraint("ck_external_auth_providers_version",
+                    """ "Version" >= 1 """);
+            });
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Slug).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Kind).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.GitHubAppType).HasMaxLength(32);
+            entity.Property(x => x.DisplayName).HasMaxLength(80).IsRequired();
+            entity.Property(x => x.Enabled).HasDefaultValue(false);
+            entity.Property(x => x.Authority).HasMaxLength(512).IsRequired();
+            entity.Property(x => x.NormalizedIssuer).HasMaxLength(512).IsRequired();
+            entity.Property(x => x.ClientId).HasMaxLength(256).IsRequired();
+            entity.Property(x => x.ClientSecretProtected).HasColumnType("text");
+            entity.Property(x => x.Scopes).HasMaxLength(512).IsRequired().HasDefaultValue("");
+            entity.Property(x => x.AllowedOwnerSubject).HasMaxLength(255);
+            entity.Property(x => x.AllowedOwnerEmail).HasMaxLength(320);
+            entity.Property(x => x.AllowedGoogleHostedDomain).HasMaxLength(255);
+            entity.Property(x => x.GoogleSelectAccount).HasDefaultValue(true);
+            entity.Property(x => x.GitHubSelectAccount).HasDefaultValue(false);
+            entity.Property(x => x.DisplayOrder).HasDefaultValue(100).HasSentinel(int.MinValue);
+            entity.Property(x => x.Version).HasDefaultValue(1).IsConcurrencyToken();
+            entity.HasIndex(x => x.Slug).IsUnique();
+            entity.HasIndex(x => x.NormalizedIssuer).IsUnique();
+        });
+        modelBuilder.Entity<OwnerExternalIdentity>(entity =>
+        {
+            entity.ToTable("owner_external_identities", table =>
+            {
+                table.HasCheckConstraint("ck_owner_external_identities_owner",
+                    $""" "OwnerId" = '{LocalOwner.OwnerId:D}' """);
+                table.HasCheckConstraint("ck_owner_external_identities_origin",
+                    """ "OriginKind" IN ('host_managed', 'database') """);
+                table.HasCheckConstraint("ck_owner_external_identities_kind",
+                    """ "ProviderKind" IN ('google', 'github', 'oidc') """);
+            });
+            entity.HasKey(x => x.Id);
+            entity.HasOne<LocalOwner>().WithMany().HasForeignKey(x => x.OwnerId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ExternalAuthProvider>().WithMany().HasForeignKey(x => x.ProviderId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.Property(x => x.OriginKind).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.ProviderKind).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Issuer).HasMaxLength(512).IsRequired();
+            entity.Property(x => x.Subject).HasMaxLength(255).IsRequired();
+            entity.Property(x => x.ExternalEmail).HasMaxLength(320);
+            entity.Property(x => x.ExternalLogin).HasMaxLength(128);
+            entity.Property(x => x.DisplayName).HasMaxLength(200);
+            entity.HasIndex(x => x.Issuer).IsUnique();
+        });
+        modelBuilder.Entity<PendingExternalBind>(entity =>
+        {
+            entity.ToTable("pending_external_binds", table =>
+            {
+                table.HasCheckConstraint("ck_pending_external_binds_kind",
+                    """ "ProviderKind" IN ('google', 'github', 'oidc') """);
+            });
+            entity.HasKey(x => x.Id);
+            entity.HasOne<ExternalAuthProvider>().WithMany().HasForeignKey(x => x.ProviderId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.ProviderKind).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Issuer).HasMaxLength(512).IsRequired();
+            entity.Property(x => x.Subject).HasMaxLength(255).IsRequired();
+            entity.Property(x => x.ExternalEmail).HasMaxLength(320);
+            entity.Property(x => x.ExternalLogin).HasMaxLength(128);
+            entity.Property(x => x.DisplayName).HasMaxLength(200);
+            entity.HasIndex(x => x.TokenHash).IsUnique();
+            entity.HasIndex(x => x.ExpiresAt).HasDatabaseName("IX_pending_external_binds_ExpiresAt");
+        });
+        modelBuilder.Entity<DeviceLoginRequest>(entity =>
+        {
+            entity.ToTable("device_login_requests", table =>
+            {
+                table.HasCheckConstraint("ck_device_login_requests_client",
+                    """ "ClientId" IN ('cairn-desktop', 'cairn-cli') """);
+                table.HasCheckConstraint("ck_device_login_requests_code_challenge",
+                    """ "CodeChallenge" COLLATE "C" ~ '^[A-Za-z0-9_-]{43}$' """);
+                table.HasCheckConstraint("ck_device_login_requests_client_state",
+                    """ "ClientState" COLLATE "C" ~ '^[A-Za-z0-9_-]{22,64}$' """);
+                table.HasCheckConstraint("ck_device_login_requests_redirect_mode",
+                    """ "RedirectMode" IN ('loopback', 'manual_code') """);
+                table.HasCheckConstraint("ck_device_login_requests_loopback_port",
+                    """ ("RedirectMode" = 'loopback' AND "LoopbackPort" IS NOT NULL AND "LoopbackPort" BETWEEN 1024 AND 65535) OR ("RedirectMode" = 'manual_code' AND "LoopbackPort" IS NULL) """);
+                table.HasCheckConstraint("ck_device_login_requests_status",
+                    """ "Status" IN ('pending', 'verified', 'approved', 'consumed', 'denied', 'expired') """);
+                table.HasCheckConstraint("ck_device_login_requests_version",
+                    """ "Version" >= 1 """);
+                table.HasCheckConstraint("ck_device_login_requests_status_invariant",
+                    """ ("Status" = 'pending' AND "ExchangeCodeHash" IS NULL AND "CodeExpiresAt" IS NULL AND "ConsumedAt" IS NULL AND "ApprovedAuthVersion" IS NULL AND "DeniedAt" IS NULL) OR ("Status" = 'verified' AND "VerifiedProviderSlug" IS NOT NULL AND "VerifiedIdentitySummary" IS NOT NULL AND "VerifiedBrowserTokenHash" IS NOT NULL AND "VerifiedExternalIdentityId" IS NOT NULL AND "VerifiedIssuer" IS NOT NULL AND "ExchangeCodeHash" IS NULL AND "CodeExpiresAt" IS NULL AND "ConsumedAt" IS NULL AND "ApprovedAuthVersion" IS NULL AND "DeniedAt" IS NULL) OR ("Status" = 'approved' AND "VerifiedProviderSlug" IS NOT NULL AND "VerifiedIdentitySummary" IS NOT NULL AND "VerifiedBrowserTokenHash" IS NOT NULL AND "VerifiedExternalIdentityId" IS NOT NULL AND "VerifiedIssuer" IS NOT NULL AND "ApprovedAuthVersion" IS NOT NULL AND "ExchangeCodeHash" IS NOT NULL AND "CodeExpiresAt" IS NOT NULL AND "CodeExpiresAt" <= "ExpiresAt" AND "ConsumedAt" IS NULL AND "DeniedAt" IS NULL) OR ("Status" = 'consumed' AND "ConsumedAt" IS NOT NULL AND "ExchangeCodeHash" IS NULL AND "CodeExpiresAt" IS NULL AND "ApprovedAuthVersion" IS NOT NULL AND "VerifiedExternalIdentityId" IS NOT NULL AND "VerifiedIssuer" IS NOT NULL AND "DeniedAt" IS NULL) OR ("Status" = 'denied' AND "DeniedAt" IS NOT NULL AND "ExchangeCodeHash" IS NULL AND "CodeExpiresAt" IS NULL AND "ConsumedAt" IS NULL) OR ("Status" = 'expired' AND "ExchangeCodeHash" IS NULL AND "CodeExpiresAt" IS NULL AND "ConsumedAt" IS NULL AND "DeniedAt" IS NULL) """);
+            });
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.HandleHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.ClientId).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.DeviceName).HasMaxLength(80).IsRequired().HasDefaultValue("");
+            entity.Property(x => x.ProviderSlug).HasMaxLength(64);
+            entity.Property(x => x.CodeChallenge).HasMaxLength(43).IsRequired();
+            entity.Property(x => x.ClientState).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.RedirectMode).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Status).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Version).HasDefaultValue(1).IsConcurrencyToken();
+            entity.Property(x => x.PageTokenHash).HasMaxLength(64);
+            entity.Property(x => x.VerifiedIssuer).HasMaxLength(512);
+            entity.Property(x => x.VerifiedProviderSlug).HasMaxLength(64);
+            entity.Property(x => x.VerifiedProviderDisplayName).HasMaxLength(80);
+            entity.Property(x => x.VerifiedIdentitySummary).HasMaxLength(200);
+            entity.Property(x => x.VerifiedBrowserTokenHash).HasMaxLength(64);
+            entity.Property(x => x.ExchangeCodeHash).HasMaxLength(64);
+            entity.HasIndex(x => x.HandleHash).IsUnique();
+            entity.HasIndex(x => x.ExchangeCodeHash).IsUnique()
+                .HasFilter("\"ExchangeCodeHash\" IS NOT NULL");
+            entity.HasIndex(x => x.ExpiresAt).HasDatabaseName("IX_device_login_requests_ExpiresAt");
         });
         modelBuilder.Entity<AuthPolicySetting>(entity =>
         {

@@ -851,3 +851,54 @@ button { font: inherit; color: inherit; cursor: pointer; }
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* 404 Page */
+.not-found-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px 20px;
+  background: var(--canvas);
+}
+.not-found-card {
+  width: min(560px, 100%);
+  padding: 40px 36px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-frame);
+  background: var(--surface);
+  box-shadow: var(--shadow-frame);
+  display: grid;
+  gap: 16px;
+  justify-items: start;
+}
+.not-found-code {
+  margin-top: 4px;
+  font: 700 44px/1 var(--font-code);
+  letter-spacing: -0.02em;
+  color: var(--brand-pine);
+}
+.not-found-card h1 {
+  color: var(--brand-ink);
+  font-size: clamp(22px, 3vw, 28px);
+  line-height: 1.25;
+}
+.not-found-desc {
+  color: var(--ink-2);
+  font-size: 15px;
+  line-height: 1.65;
+}
+.not-found-desc-en {
+  color: var(--muted);
+  font-size: 14px;
+  margin-top: -6px;
+}
+.not-found-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+@media (max-width: 760px) {
+  .not-found-card { padding: 28px 22px; }
+  .not-found-actions { width: 100%; flex-direction: column; align-items: stretch; }
+}

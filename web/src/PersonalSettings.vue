@@ -10,13 +10,21 @@ import DesktopVersionPanel from './desktop/DesktopVersionPanel.vue'
 import UiIcon, { type UiIconName } from './shared/UiIcon.vue'
 import { canToggleShare, shareStatus, useShareExpiry } from './shared/shareState'
 import AgentRuleTemplatesManager from './AgentRuleTemplatesManager.vue'
+import ExternalAuthSettingsPanel from './ExternalAuthSettingsPanel.vue'
+import { authSourceBadgeLabel } from './ExternalAuthIcons'
 import McpTokenPanel from './McpTokenPanel.vue'
 import './settings.css'
 
-type Tab = 'connection' | 'devices' | 'web-sessions' | 'tokens' | 'shares' | 'templates'
+type Tab = 'connection' | 'auth' | 'devices' | 'web-sessions' | 'tokens' | 'shares' | 'templates'
 type Target = 'desktop' | 'cli' | 'web'
-interface Authorization { id: string; name: string; clientId: string; revoked: boolean; expiresAt?: string; scopes: string[] }
-interface Session { id: string; loginMethod: string; userAgent?: string; refreshExpiresAt: string; revokedAt?: string; current: boolean }
+interface Authorization {
+  id: string; name: string; clientId: string; revoked: boolean; expiresAt?: string; scopes: string[]
+  authSource?: string | null; providerSlug?: string | null; providerDisplayName?: string | null
+}
+interface Session {
+  id: string; loginMethod: string; userAgent?: string; refreshExpiresAt: string; revokedAt?: string; current: boolean
+  authSource?: string | null; providerSlug?: string | null; providerDisplayName?: string | null; externalIdentityId?: string | null
+}
 interface Share { id: string; url: string; workspaceId: string; fileNodeId: string; workspaceName: string; scope: 'workspace' | 'subtree' | 'page'; expiresAt?: string; pausedAt?: string; disabledAt?: string; requiresCode: boolean; includeSubpages: boolean }
 interface Pairing { code: string; link?: string; expiresAt: string; setupUrl?: string }
 const props = defineProps<{ railCollapsed?: boolean }>()
@@ -26,19 +34,42 @@ const compact = computed(isCompactLayout)
 const hasRail = ref(false)
 const inRail = computed(() => hasRail.value && !compact.value && !props.railCollapsed)
 const desktopServerOrigin = ref('')
+const initialQuery = (!desktop && typeof window !== 'undefined')
+  ? new URLSearchParams(window.location.search)
+  : null
+const bindStatus = ref<string | null>(initialQuery?.get('bind') ?? null)
+const bindError = ref<string | null>(initialQuery?.get('bind_error') ?? null)
+const currentSessionIsLoopback = computed(() =>
+  sessions.value.some(s => s.current && s.loginMethod === 'loopback'),
+)
+const currentSessionIdentityId = computed(() =>
+  sessions.value.find(s => s.current)?.externalIdentityId ?? null,
+)
+
+function clearBindQueryParams() {
+  bindStatus.value = null
+  bindError.value = null
+  if (typeof window === 'undefined') return
+  const url = new URL(window.location.href)
+  if (!url.searchParams.has('bind') && !url.searchParams.has('bind_error')) return
+  url.searchParams.delete('bind')
+  url.searchParams.delete('bind_error')
+  window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+}
+
 onMounted(async () => {
   hasRail.value = !!document.getElementById('module-navigation')
   if (!desktop) return
   try { desktopServerOrigin.value = (await sessionStatus()).server || '' }
   catch { /* ignore when offline */ }
 })
-const allTabs: Record<Tab, string> = { connection: '连接与配对', devices: '已配对设备', 'web-sessions': '浏览器会话',
+const allTabs: Record<Tab, string> = { connection: '连接与配对', auth: '登录与认证', devices: '已配对设备', 'web-sessions': '浏览器会话',
   tokens: 'MCP 令牌', shares: '分享链接', templates: 'Agent 规则模板' }
-const tabIcons: Record<Tab, UiIconName> = { connection: 'link', devices: 'monitor', 'web-sessions': 'globe',
+const tabIcons: Record<Tab, UiIconName> = { connection: 'link', auth: 'lock', devices: 'monitor', 'web-sessions': 'globe',
   tokens: 'key', shares: 'share', templates: 'rules' }
 const tabs: Tab[] = desktop ? ['shares', 'templates'] : Object.keys(allTabs) as Tab[]
 const emit = defineEmits<{ logout: [] }>()
-const tab = ref<Tab>(desktop ? 'shares' : 'connection')
+const tab = ref<Tab>(desktop ? 'shares' : (initialQuery?.get('tab') === 'auth' ? 'auth' : 'connection'))
 const tabList = ref<HTMLElement>()
 const panel = ref<HTMLElement>()
 
@@ -96,9 +127,24 @@ const keylessPrompt = computed(() => {
 const scopeLabels = { workspace: '整库', subtree: '子树', page: '单页' }
 
 function sessionName(item: Session) {
-  if (item.loginMethod === 'oidc') return item.current ? '当前浏览器 · OIDC 登录' : 'OIDC 登录'
+  if (item.loginMethod === 'oauth' || item.providerSlug === 'github') {
+    return item.current ? '当前浏览器 · GitHub 登录' : 'GitHub 登录'
+  }
+  if (item.providerSlug === 'google') {
+    return item.current ? '当前浏览器 · Google 登录' : 'Google 登录'
+  }
+  if (item.loginMethod === 'oidc') {
+    const label = item.providerDisplayName && item.providerDisplayName !== 'OIDC'
+      ? `OIDC · ${item.providerDisplayName}`
+      : 'OIDC 登录'
+    return item.current ? `当前浏览器 · ${label}` : label
+  }
   if (item.current) return '当前浏览器'
   return item.loginMethod === 'loopback' ? '本机浏览器' : '已配对浏览器'
+}
+
+function deviceSourceLabel(item: Authorization) {
+  return authSourceBadgeLabel(item.authSource ?? 'pairing_code', item.providerSlug, item.providerDisplayName)
 }
 
 async function copyText(value: string, message: string) {
@@ -134,6 +180,15 @@ watch([tab, reload, offline], async ([value], _old, cleanup) => {
   loadError.value = ''
   loading.value = false
   if (offline.value || value === 'templates' || value === 'tokens') return
+  if (value === 'auth') {
+    if (!desktop && !sessions.value.length) {
+      try {
+        const rows = await api<Session[]>('/v1/auth/web-sessions', options)
+        if (!controller.signal.aborted) sessions.value = rows
+      } catch { /* panel renders its own auth errors */ }
+    }
+    return
+  }
   loading.value = true
   try {
     if (!desktop && value === 'connection') {
@@ -346,7 +401,7 @@ async function changeShare(link: Share, state: 'active' | 'paused' | 'disabled')
             <UiIcon name="monitor" :size="20" />
             <div class="settings-copy">
               <strong>{{ item.name || item.clientId }}</strong>
-              <p>{{ item.clientId }} · {{ item.revoked ? '已撤销' : displayDate(item.expiresAt) }}</p>
+              <p>{{ item.clientId }} · {{ deviceSourceLabel(item) }} · {{ item.revoked ? '已撤销' : displayDate(item.expiresAt) }}</p>
             </div>
             <button v-if="!item.revoked" class="text-button danger" :disabled="busy" @click="revoke('devices', item.id)">撤销设备</button>
           </div>
@@ -383,6 +438,13 @@ async function changeShare(link: Share, state: 'active' | 'paused' | 'disabled')
             </div>
           </div>
         </section>
+        <ExternalAuthSettingsPanel v-else-if="tab === 'auth' && !desktop"
+          :bind-status="bindStatus"
+          :bind-error="bindError"
+          :is-loopback-session="currentSessionIsLoopback"
+          :current-session-identity-id="currentSessionIdentityId"
+          @bind-handled="clearBindQueryParams"
+          @logout="emit('logout')" />
         <McpTokenPanel v-else-if="tab === 'tokens'" class="settings-pane" />
         <AgentRuleTemplatesManager v-if="tab === 'templates'" />
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>

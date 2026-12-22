@@ -21,6 +21,7 @@ if (maintenanceCommand) return await ServerCommands.RunAsync(args, config);
 var frontend = FrontendAssets.Discover(builder.Environment.ContentRootPath, config);
 builder.Services.AddSingleton(frontend);
 var auth = PersonalAuthOptions.Read(config);
+_ = ExternalAuthOutboundOptions.Read(config);
 var siteOrigin = CanonicalOriginResolver.ReadOrigin(config, "CAIRN_SITES_BASE_URL")
     ?? CanonicalOriginResolver.ReadOrigin(config, "Sites:BaseUrl");
 config["Sites:BaseUrl"] = siteOrigin;
@@ -141,9 +142,21 @@ using var appShutdown = startup.Token.Register(app.Lifetime.StopApplication);
 app.Use((context, next) =>
 {
     RequestTransport.Capture(context, proxies, proxyPort);
+    if (context.Request.Path.StartsWithSegments("/v1/auth"))
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
+        context.Response.OnStarting(() =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers["Referrer-Policy"] = "no-referrer";
+            return Task.CompletedTask;
+        });
+    }
     if (DiagnosticSanitizer.SuppressRequestDetails(context.Request))
     {
         OidcRequest.Capture(context);
+        ExternalAuthDeleteOptions.Capture(context);
         context.Request.QueryString = QueryString.Empty;
     }
     return next(context);
@@ -158,8 +171,7 @@ app.Use((context, next) =>
 app.UseMiddleware<SurfaceIsolation>();
 app.Use((context, next) =>
 {
-    if (string.Equals(context.Request.Path.Value?.TrimEnd('/'), OidcRequest.CallbackPath,
-        StringComparison.OrdinalIgnoreCase))
+    if (OidcRequest.IsCallbackPath(context.Request.Path, out _))
         OidcAuthController.PrepareCallback(context);
     return next(context);
 });
@@ -182,11 +194,14 @@ app.UseRateLimiter();
 app.UseMiddleware<WriteFreezeMiddleware>();
 app.Use(async (context, next) =>
 {
-    if (context.Request.Path.StartsWithSegments("/connect/token"))
+    var isToken = context.Request.Path.StartsWithSegments("/connect/token");
+    var isDeviceStart = context.Request.Path.StartsWithSegments("/v1/auth/device-login/start");
+    if (isToken || isDeviceStart)
     {
         context.Response.Headers.CacheControl = "no-store";
+        context.Response.Headers["Referrer-Policy"] = "no-referrer";
         var size = context.Features.Get<Microsoft.AspNetCore.Http.Features.IHttpMaxRequestBodySizeFeature>();
-        if (size is { IsReadOnly: false }) size.MaxRequestBodySize = 16 * 1024;
+        if (size is { IsReadOnly: false }) size.MaxRequestBodySize = isDeviceStart ? 4 * 1024 : 16 * 1024;
         if (context.Request.Headers.ContainsKey("Origin") || context.Request.Headers.ContainsKey("Sec-Fetch-Site")
             || context.Request.Headers.ContainsKey("Cookie") || context.Request.Headers.ContainsKey("Authorization"))
         {

@@ -303,6 +303,190 @@ pub async fn confirm_pairing(
 }
 
 #[tauri::command]
+pub async fn fetch_server_auth_providers(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+    server: String,
+    allow_private_http: bool,
+) -> Result<crate::external_login::ServerAuthProvidersInfo, String> {
+    require_local(&window)?;
+    state
+        .fetch_auth_providers(&server, allow_private_http)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn start_external_login(
+    window: WebviewWindow,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    server: String,
+    provider_slug: Option<String>,
+    device_name: String,
+    allow_private_http: bool,
+) -> Result<SessionStatus, String> {
+    require_local(&window)?;
+
+    struct CancelSlotGuard<'a> {
+        state: &'a DesktopState,
+        attempt_id: u64,
+        cleared: bool,
+    }
+    impl<'a> CancelSlotGuard<'a> {
+        fn clear(&mut self) {
+            if !self.cleared {
+                self.state.clear_external_login_cancel(self.attempt_id);
+                self.cleared = true;
+            }
+        }
+    }
+    impl Drop for CancelSlotGuard<'_> {
+        fn drop(&mut self) {
+            self.clear();
+        }
+    }
+
+    let (attempt_id, mut cancel_rx) = state.begin_external_login_cancel();
+    let mut cancel_guard = CancelSlotGuard {
+        state: &state,
+        attempt_id,
+        cleared: false,
+    };
+
+    async fn wait_cancelled(rx: &mut tokio::sync::watch::Receiver<bool>) {
+        while !*rx.borrow() {
+            if rx.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+    async fn race_cancel<T, F: std::future::Future<Output = Result<T, crate::error::AppError>>>(
+        cancel_rx: &mut tokio::sync::watch::Receiver<bool>,
+        fut: F,
+    ) -> Result<T, String> {
+        if *cancel_rx.borrow() {
+            return Err("已取消浏览器登录。".into());
+        }
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(cancel_rx) => Err("已取消浏览器登录。".into()),
+            res = fut => res.map_err(|error| error.to_string()),
+        }
+    }
+
+    race_cancel(&mut cancel_rx, state.require_disconnected()).await?;
+    let trimmed_name = crate::auth::validate_device_name(Some(&device_name))
+        .map_err(|error| error.to_string())?
+        .to_owned();
+    let (normalized, transport) =
+        crate::config::normalize_server(&server).map_err(|error| error.to_string())?;
+    let private_http = transport == crate::config::Transport::Consent;
+    let consent = (private_http && allow_private_http).then(|| crate::config::origin(&normalized));
+    let server_url = crate::config::consented_server(normalized.as_str(), consent.as_deref())
+        .map_err(|error| error.to_string())?;
+    let http = crate::config::http_client(Some(&server_url)).map_err(|error| error.to_string())?;
+
+    let info = race_cancel(
+        &mut cancel_rx,
+        crate::external_login::fetch_server_auth_providers(&server_url, &http, private_http),
+    )
+    .await?;
+    if !info.device_browser_login_enabled {
+        return Err("服务端当前未启用第三方浏览器登录。".into());
+    }
+
+    let (verifier, challenge) =
+        crate::external_login::generate_pkce().map_err(|error| error.to_string())?;
+    let client_state =
+        crate::external_login::generate_client_state().map_err(|error| error.to_string())?;
+    let (listener, port) = crate::external_login::bind_loopback_listener()
+        .await
+        .map_err(|error| error.to_string())?;
+    let slug = provider_slug
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let started = race_cancel(
+        &mut cancel_rx,
+        crate::external_login::start_device_login(
+            &server_url,
+            &http,
+            &trimmed_name,
+            slug,
+            &challenge,
+            &client_state,
+            port,
+        ),
+    )
+    .await?;
+
+    let authorize_url = crate::external_login::validate_authorize_url(
+        &started.authorize_url,
+        &server_url,
+        Some(&info.canonical_origin),
+    )
+    .map_err(|error| error.to_string())?;
+    race_cancel(
+        &mut cancel_rx,
+        crate::external_login::verify_canonical_origin_if_needed(
+            &authorize_url,
+            &server_url,
+            &info.instance_id,
+            &http,
+        ),
+    )
+    .await?;
+
+    if *cancel_rx.borrow() {
+        return Err("已取消浏览器登录。".into());
+    }
+    if let Err(error) = app.opener().open_url(authorize_url.as_str(), None::<&str>) {
+        return Err(format!("无法打开系统默认浏览器：{error}"));
+    }
+
+    let code = crate::external_login::await_loopback_callback(
+        listener,
+        port,
+        client_state,
+        cancel_rx.clone(),
+        crate::external_login::TOTAL_TIMEOUT,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+
+    if *cancel_rx.borrow() {
+        return Err("已取消浏览器登录。".into());
+    }
+
+    let status = state
+        .install_external_login(
+            &server_url,
+            &http,
+            &info.instance_id,
+            consent,
+            code,
+            verifier,
+            Some((attempt_id, cancel_rx)),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    cancel_guard.clear();
+    spawn_initial_sync(app);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn cancel_external_login(
+    window: WebviewWindow,
+    state: State<'_, DesktopState>,
+) -> Result<(), String> {
+    require_local(&window)?;
+    state.cancel_external_login();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn reconnect_desktop(
     window: WebviewWindow,
     app: AppHandle,
@@ -3238,7 +3422,7 @@ mod tests {
         let cargo = read("Cargo.toml");
         let lock = read("Cargo.lock");
         let version = DESKTOP_VERSION;
-        assert_eq!(version, "0.1.0-rc.2");
+        assert_eq!(version, "0.1.0-rc.3");
         assert_eq!(env!("CARGO_PKG_VERSION"), version);
         assert!(cargo.contains(&format!("version = \"{version}\"")));
         assert!(read("../../cli/Cargo.toml").contains(&format!("version = \"{version}\"")));
@@ -3274,7 +3458,7 @@ mod tests {
         let bundle: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(serialized["version"], bundle["version"]);
-        assert_eq!(serialized["version"], "0.1.0-rc.2");
+        assert_eq!(serialized["version"], "0.1.0-rc.3");
         assert_eq!(serialized["platform"], current_desktop_platform());
     }
 

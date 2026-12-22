@@ -26,6 +26,7 @@ export interface LandingDict {
   ctaEnterWorkbench: string
   ctaPairBrowser: string
   ctaOidcLogin: string
+  ctaSignInWorkbench: string
   ctaLocalRecovery: string
   ctaLocalWorkbench: string
   ctaExploreWorkbench: string
@@ -119,6 +120,7 @@ export const LANDING_COPY: Record<LandingLang, LandingDict> = {
     ctaEnterWorkbench: '进入工作台',
     ctaPairBrowser: '配对此浏览器',
     ctaOidcLogin: '使用 OIDC 登录',
+    ctaSignInWorkbench: '登录工作台',
     ctaLocalRecovery: '使用本机恢复登录',
     ctaLocalWorkbench: '进入本机工作台',
     ctaExploreWorkbench: '浏览工作台',
@@ -277,6 +279,7 @@ export const LANDING_COPY: Record<LandingLang, LandingDict> = {
     ctaEnterWorkbench: 'Open Workbench',
     ctaPairBrowser: 'Pair this browser',
     ctaOidcLogin: 'Sign in with OIDC',
+    ctaSignInWorkbench: 'Sign in to Workbench',
     ctaLocalRecovery: 'Local recovery sign-in',
     ctaLocalWorkbench: 'Open local workbench',
     ctaExploreWorkbench: 'Explore Workbench',

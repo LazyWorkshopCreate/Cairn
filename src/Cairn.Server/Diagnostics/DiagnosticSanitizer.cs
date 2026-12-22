@@ -30,13 +30,14 @@ public static partial class DiagnosticSanitizer
         "password", "pairingcode", "passwd", "secret", "token", "apikey", "authorization",
         "cookie", "webhook", "otp", "code", "pepper", "aes", "credential",
         "privatekey", "signing", "passphrase", "sessionid", "ticket", "prompt",
-        "phone", "mobile", "email", "captcha", "nonce", "verifier"
+        "phone", "mobile", "email", "captcha", "nonce", "verifier",
+        "clientstate", "exchangecode", "codeverifier", "codechallenge", "pagetoken"
     ];
 
     [GeneratedRegex(@"Bearer\s+[A-Za-z0-9\-._~+/]+=*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BearerRegex();
 
-    [GeneratedRegex(@"(?i)(?:\b)(k|key|pairing_code|access_token|refresh_token|id_token|token|client_secret|secret|password|code|state|nonce|code_verifier|ticket|sig|signature)=([^&\s""']+)", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?i)(?:\b)(h|k|key|handle|pairing_code|access_token|refresh_token|id_token|token|client_secret|secret|password|code|state|client_state|clientState|exchange_code|exchangeCode|code_challenge|codeChallenge|page_token|pageToken|nonce|code_verifier|codeVerifier|ticket|sig|signature)=([^&\s""']+)", RegexOptions.CultureInvariant)]
     private static partial Regex QuerySecretRegex();
 
     [GeneratedRegex(@"(?i)/v1/viewer/html-preview-assets/[^\s""'?#]+", RegexOptions.CultureInvariant)]
@@ -53,6 +54,8 @@ public static partial class DiagnosticSanitizer
     public static bool SuppressRequestDetails(HttpRequest request) =>
         request.Path.StartsWithSegments("/v1/auth/pairing-codes")
         || request.Path.StartsWithSegments("/v1/auth/oidc")
+        || request.Path.StartsWithSegments("/v1/auth/external-settings")
+        || request.Path.StartsWithSegments("/v1/auth/device-login")
         || request.Path.StartsWithSegments("/connect/token")
         || request.Path.StartsWithSegments("/v1/auth/refresh")
         || request.Path.StartsWithSegments("/pair-web")
@@ -92,7 +95,7 @@ public static partial class DiagnosticSanitizer
     {
         if (string.IsNullOrWhiteSpace(key)) return false;
         var compact = new string(key.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
-        if (compact is "k" or "q" or "query" or "keyword" or "searchterm" or "target" or "fieldvalue" or "state") return true;
+        if (compact is "h" or "k" or "q" or "query" or "keyword" or "searchterm" or "target" or "fieldvalue" or "state" or "handle" or "devicehandle") return true;
         foreach (var token in SensitiveTokens)
         {
             if (compact.Contains(token, StringComparison.Ordinal))

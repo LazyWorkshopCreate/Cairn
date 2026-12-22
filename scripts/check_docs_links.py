@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate local Markdown links across the repository.
 
-Scans README.md, README.zh-CN.md, CONTRIBUTING.md, AGENTS.md, docs/, deploy/, desktop/, cli/ and skills/.
+Scans README.md, README.zh-CN.md, CONTRIBUTING.md, AGENTS.md, docs/, deploy/, desktop/, cli/, skills/ and landing/.
 Fenced code blocks and inline code spans are skipped, as are external
 (http/https/mailto) and pure-anchor targets. Exits 1 when a local link
 does not resolve to an existing file or directory.
@@ -25,7 +25,7 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parent.parent
 
-SCAN_ROOTS = ["README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "docs", "deploy", "desktop", "cli", "skills"]
+SCAN_ROOTS = ["README.md", "README.zh-CN.md", "CONTRIBUTING.md", "AGENTS.md", "docs", "deploy", "desktop", "cli", "skills", "landing"]
 SKIP_DIR_NAMES = {".git", "node_modules", "bin", "obj", "target", "dist"}
 ARCHIVE_PREFIXES = ("docs/archive", "deploy/archive")
 

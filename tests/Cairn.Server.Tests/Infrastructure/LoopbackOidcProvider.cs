@@ -91,7 +91,9 @@ internal sealed class LoopbackOidcProvider : IAsyncDisposable
             || query["code_challenge"].ToString().Length != 43
             || !Uri.TryCreate(query["redirect_uri"].ToString(), UriKind.Absolute, out var callback)
             || callback.IdnHost is not ("127.0.0.1" or "localhost" or "cairn.example.test")
-            || callback.AbsolutePath != "/v1/auth/oidc/callback")
+            || !(callback.AbsolutePath == "/v1/auth/oidc/callback"
+                || (callback.AbsolutePath.StartsWith("/v1/auth/oidc/providers/", StringComparison.Ordinal)
+                    && callback.AbsolutePath.EndsWith("/callback", StringComparison.Ordinal))))
             return Results.BadRequest();
 
         if (request.GetTypedHeaders().Accept.Any(value => value.MediaType.Value == "text/html")

@@ -1,0 +1,55 @@
+name: Deploy Landing Page
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'landing/**'
+      - 'docs/releases/**'
+      - '.github/workflows/pages.yml'
+      - '.github/scripts/stage-pages-site.sh'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy landing page to GitHub Pages
+    if: ${{ github.event.repository.private == false && github.event.repository.fork == false }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - name: Stage and validate landing site
+        env:
+          PAGES_HOST: ${{ steps.pages.outputs.host }}
+        run: |
+          expected_host="$(tr -d '\r\n' < landing/CNAME)"
+          if [[ "$PAGES_HOST" != "$expected_host" ]]; then
+            echo "::warning::GitHub Pages host is '${PAGES_HOST:-unset}'; bind '${expected_host}' under Settings -> Pages -> Custom domain."
+          fi
+          rm -rf -- "$RUNNER_TEMP/pages-site"
+          bash .github/scripts/stage-pages-site.sh landing "$RUNNER_TEMP/pages-site"
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/pages-site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

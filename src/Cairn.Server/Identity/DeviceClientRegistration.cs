@@ -28,6 +28,7 @@ internal static class DeviceClientRegistration
                 descriptor.Permissions.Add(Permissions.Endpoints.Token);
                 descriptor.Permissions.Add(Permissions.GrantTypes.RefreshToken);
                 descriptor.Permissions.Add(Permissions.Prefixes.GrantType + PairingCodes.GrantType);
+                descriptor.Permissions.Add(Permissions.Prefixes.GrantType + ExternalAuthConstants.DeviceBrowserLoginGrantType);
                 descriptor.Permissions.Add(Permissions.Prefixes.Scope + Scopes.OfflineAccess);
             }
             descriptor.Permissions.Add(Permissions.Prefixes.Scope + McpAuthConstants.ReadScope);

@@ -53,7 +53,7 @@ it('moves a single tablist in and out of the rail without resetting the pairing 
   name.dispatchEvent(new Event('input'))
   const tabs = rail.querySelectorAll<HTMLButtonElement>('[role=tab]')
   expect(Array.from(tabs, button => button.textContent)).toEqual([
-    '连接与配对', '已配对设备', '浏览器会话', 'MCP 令牌', '分享链接', 'Agent 规则模板',
+    '连接与配对', '登录与认证', '已配对设备', '浏览器会话', 'MCP 令牌', '分享链接', 'Agent 规则模板',
   ])
   tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
   expect(document.activeElement).toBe(tabs[1])
@@ -67,7 +67,7 @@ it('moves a single tablist in and out of the rail without resetting the pairing 
   await nextTick()
   expect(root.querySelector('[role=tablist]')?.getAttribute('aria-orientation')).toBe('horizontal')
   tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))
-  expect(document.activeElement).toBe(tabs[5])
+  expect(document.activeElement).toBe(tabs[6])
   layoutState.level = 'wide'
   await nextTick()
   expect(rail.querySelector('[role=tab]')).toBe(tabs[0])
@@ -187,4 +187,32 @@ it('filters empty userAgent values in browser sessions and shows a copy link but
     expect(meta.startsWith(' · ')).toBe(false)
     expect(meta.length).toBeGreaterThan(0)
   })
+})
+
+it('initializes auth tab synchronously from query without wasted connection requests and loads web sessions', async () => {
+  const prevUrl = window.location.href
+  window.history.replaceState(null, '', '/settings?tab=auth')
+  try {
+    const sessions = [{ id: 's1', current: true, loginMethod: 'loopback', userAgent: 'UA', refreshExpiresAt: '2026-06-20T00:00:00Z' }]
+    request.mockImplementation(async path => {
+      if (path === '/v1/auth/web-sessions') return sessions
+      if (path === '/v1/auth/external-settings') return {
+        hostManagedPolicy: false, allowLocalLoopbackWithoutLogin: false, loopbackRequirePairing: false,
+        canonicalOrigin: 'https://cairn.example.test', publicOriginIsHttps: true,
+        outboundProxyConfigured: false, proxyAllowCustomOidc: false, allowPrivateOidcHosts: false,
+        disableDbExternalAuth: false, externalAuthConfigured: false, providers: [], bindings: [],
+      }
+      return {}
+    })
+    const root = document.createElement('div')
+    document.body.append(root)
+    const mounted = createApp({ render: () => h(PersonalSettings) })
+    mounted.mount(root)
+    apps.push(mounted)
+    await vi.waitFor(() => expect(root.textContent).toContain('全局策略'))
+    expect(request.mock.calls.some(([path]) => path === '/v1/auth/lan-settings')).toBe(false)
+    expect(request.mock.calls.some(([path]) => path === '/v1/auth/web-sessions')).toBe(true)
+  } finally {
+    window.history.replaceState(null, '', prevUrl)
+  }
 })

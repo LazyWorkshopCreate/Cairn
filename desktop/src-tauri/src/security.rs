@@ -21,6 +21,10 @@ use std::{
 
 const DATA_KEY_ACCOUNT_SUFFIX: &str = "data-key";
 
+pub fn data_key_account(account: &str) -> String {
+    format!("{account}|{DATA_KEY_ACCOUNT_SUFFIX}")
+}
+
 /// 每个「服务器 + 用户」一个 32 字节数据密钥，只存系统凭据库（§6.3）。
 /// 密钥丢失等同于缓存丢失：已同步内容可重新下载，未同步草稿不可恢复。
 pub fn load_or_create_data_key(
@@ -28,7 +32,7 @@ pub fn load_or_create_data_key(
     account: &str,
     directory: &Path,
 ) -> Result<[u8; 32]> {
-    let key_account = format!("{account}|{DATA_KEY_ACCOUNT_SUFFIX}");
+    let key_account = data_key_account(account);
     if let Some(raw) = credentials.get(&key_account)? {
         return decode_key(&raw).ok_or_else(|| AppError::Storage("本地数据密钥格式有误。".into()));
     }
@@ -176,7 +180,7 @@ fn derive_policy_key(data_key: &[u8; 32]) -> [u8; 32] {
     hkdf_sha256(&[], data_key, b"policy-snapshot-v1")
 }
 
-const POLICY_SNAPSHOT_FILE: &str = "policy.bin";
+pub const POLICY_SNAPSHOT_FILE: &str = "policy.bin";
 
 #[derive(Debug, Serialize, Deserialize)]
 struct PersistedPolicyEnvelope {

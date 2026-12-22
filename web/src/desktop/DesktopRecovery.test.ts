@@ -49,10 +49,10 @@ describe('desktop pairing and recovery', () => {
       connected: false,
       onPending: value => { pending.value = value },
     }))
-    const input = host.querySelector('input')!
+    const input = host.querySelector<HTMLInputElement>('form.pairing-form input[type="password"]')!
     input.value = 'cairn://pair?s=http%3A%2F%2F192.168.0.4%3A18760&k=fixture'
     input.dispatchEvent(new Event('input'))
-    host.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }))
+    host.querySelector('form.pairing-form')!.dispatchEvent(new Event('submit', { cancelable: true }))
     await vi.waitFor(() => expect(host.textContent).toContain(preview.server))
     expect(input.value).toBe('')
     const confirm = host.querySelector<HTMLButtonElement>('button.primary-button')!

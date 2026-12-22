@@ -83,3 +83,36 @@ export async function sessionLogout(confirmedVersion?: number): Promise<void> {
 export async function configureServer(server: string, confirmedVersion?: number): Promise<DesktopSession> {
   return invoke<DesktopSession>('configure_server', { server, confirmedVersion: confirmedVersion ?? null })
 }
+
+export interface DesktopAuthProvider {
+  slug: string
+  kind: 'google' | 'github' | 'oidc' | string
+  displayName: string
+  loginUrl: string
+}
+
+export interface ServerAuthProvidersInfo {
+  instanceId: string
+  server: string
+  canonicalOrigin: string
+  deviceBrowserLoginEnabled: boolean
+  privateHttp: boolean
+  providers: DesktopAuthProvider[]
+}
+
+export function fetchServerAuthProviders(server: string, allowPrivateHttp: boolean): Promise<ServerAuthProvidersInfo> {
+  return invoke<ServerAuthProvidersInfo>('fetch_server_auth_providers', { server, allowPrivateHttp })
+}
+
+export function startExternalLogin(
+  server: string,
+  providerSlug: string | null,
+  deviceName: string,
+  allowPrivateHttp: boolean,
+): Promise<DesktopSession> {
+  return invoke<DesktopSession>('start_external_login', { server, providerSlug, deviceName, allowPrivateHttp })
+}
+
+export function cancelExternalLogin(): Promise<void> {
+  return invoke<void>('cancel_external_login')
+}

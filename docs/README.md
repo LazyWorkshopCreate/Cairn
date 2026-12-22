@@ -27,11 +27,11 @@
 
 - **功能专题四文档包（`docs/features/<slug>/`）**：
   - 仅在 `docs/features/<slug>/` 维护真实在途或待发版的中大型专题（`01-调研报告.md`、`02-需求文档.md`、`03-技术设计文档.md`、`04-切片实现计划.md`，可选附 `05-验收记录.md`），并在本索引列出真实状态。
-  - `S1`–`S7` 规划主线已全部交付，部署和构建验证入口见[打包与平台方案](architecture/03-packaging-and-platforms.md#部署入口与构建验收)，候选版本说明见 [v0.1.0-rc.2 发布说明](releases/v0.1.0-rc.2.md) 与 [v0.1.0-rc.1 发布说明](releases/v0.1.0-rc.1.md)。
+  - `S1`–`S7` 规划主线已全部交付，部署和构建验证入口见[打包与平台方案](architecture/03-packaging-and-platforms.md#部署入口与构建验收)，候选版本说明见 [v0.1.0-rc.3 发布说明](releases/v0.1.0-rc.3.md)、[v0.1.0-rc.2 发布说明](releases/v0.1.0-rc.2.md) 与 [v0.1.0-rc.1 发布说明](releases/v0.1.0-rc.1.md)。
 
 | 专题目录 | 当前状态 | 四文档包入口 |
 | --- | --- | --- |
-| `oidc-and-third-party-auth` | 调研与技术设计已定稿（含 Web / Desktop / CLI），待实施 | [01 调研](features/oidc-and-third-party-auth/01-调研报告.md) · [02 需求](features/oidc-and-third-party-auth/02-需求文档.md) · [03 设计](features/oidc-and-third-party-auth/03-技术设计文档.md) · [04 切片计划](features/oidc-and-third-party-auth/04-切片实现计划.md) |
+| `oidc-and-third-party-auth` | 已完成（A1–A7 全栈合入并通过本地验证，已随 v0.1.0-rc.3 发布） | [01 调研](features/oidc-and-third-party-auth/01-调研报告.md) · [02 需求](features/oidc-and-third-party-auth/02-需求文档.md) · [03 设计](features/oidc-and-third-party-auth/03-技术设计文档.md) · [04 切片计划](features/oidc-and-third-party-auth/04-切片实现计划.md) |
 | `workbench-ui-redesign` | 工作台界面重设计 · U1–U8 已合入并通过本地验收，已随 v0.1.0-rc.2 发布 | [01 调研](features/workbench-ui-redesign/01-调研报告.md) · [02 需求](features/workbench-ui-redesign/02-需求文档.md) · [03 设计](features/workbench-ui-redesign/03-技术设计文档.md) · [04 切片计划](features/workbench-ui-redesign/04-切片实现计划.md) · [05 验收与产品截图](features/workbench-ui-redesign/05-验收记录.md) |
 | `workbench-indexing-and-search-efficiency` | 已完成（`C1`–`C7` 全切片合入并验收，已随 v0.1.0-rc.2 发布） | [01 调研](features/workbench-indexing-and-search-efficiency/01-调研报告.md) · [02 需求](features/workbench-indexing-and-search-efficiency/02-需求文档.md) · [03 设计](features/workbench-indexing-and-search-efficiency/03-技术设计文档.md) · [04 切片计划](features/workbench-indexing-and-search-efficiency/04-切片实现计划.md) · [05 验收报告](features/workbench-indexing-and-search-efficiency/05-验收与性能基准报告.md) |
 - **架构决策记录（`docs/adr/NNNN-<slug>.md`）**：

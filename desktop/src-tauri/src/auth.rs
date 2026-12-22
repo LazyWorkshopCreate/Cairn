@@ -319,6 +319,51 @@ pub async fn redeem(
     Ok(token_from_reply(response.json().await?))
 }
 
+pub async fn exchange_external_browser_login(
+    server: &Url,
+    http: &Client,
+    mut code: zeroize::Zeroizing<String>,
+    mut code_verifier: zeroize::Zeroizing<String>,
+) -> Result<StoredToken> {
+    use zeroize::{Zeroize, Zeroizing};
+    struct ExternalLoginForm(Zeroizing<Vec<u8>>);
+    impl AsRef<[u8]> for ExternalLoginForm {
+        fn as_ref(&self) -> &[u8] {
+            &self.0
+        }
+    }
+    let encoded = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(
+            "grant_type",
+            "urn:cairn:params:oauth:grant-type:external_browser_login",
+        )
+        .append_pair("client_id", DESKTOP_CLIENT_ID)
+        .append_pair("code", &code)
+        .append_pair("code_verifier", &code_verifier)
+        .append_pair("scope", "cairn.read cairn.write offline_access")
+        .finish();
+    code.zeroize();
+    code_verifier.zeroize();
+    let form = Zeroizing::new(encoded.into_bytes());
+    let response = http
+        .post(server.join("connect/token")?)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(bytes::Bytes::from_owner(ExternalLoginForm(form)))
+        .send()
+        .await?;
+    crate::api::reject_redirect(&response)?;
+    if !response.status().is_success() {
+        return Err(AppError::Api(format!(
+            "浏览器授权兑换失败（HTTP {}）。请重新发起登录。",
+            response.status()
+        )));
+    }
+    Ok(token_from_reply(response.json().await?))
+}
+
 pub async fn revoke(server: &Url, http: &Client, access_token: &str) -> Result<()> {
     let response = http
         .delete(validate_api_path(server, "/v1/auth/devices/current")?)

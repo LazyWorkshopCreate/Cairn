@@ -7,10 +7,13 @@ using static OpenIddict.Abstractions.OpenIddictConstants;
 namespace Cairn.Server.Identity;
 
 public sealed record DeviceAuthorization(string Id, string ClientId, string Name, DateTimeOffset? AuthorizedAt,
-    DateTimeOffset? ExpiresAt, bool Revoked, string[] Scopes);
+    DateTimeOffset? ExpiresAt, bool Revoked, string[] Scopes,
+    string? AuthSource = null, string? ProviderSlug = null, string? ProviderDisplayName = null);
 
 public sealed record BrowserSessionEntry(Guid Id, string LoginMethod, string? UserAgent, DateTimeOffset CreatedAt,
-    DateTimeOffset ExpiresAt, DateTimeOffset RefreshExpiresAt, DateTimeOffset? RevokedAt);
+    DateTimeOffset ExpiresAt, DateTimeOffset RefreshExpiresAt, DateTimeOffset? RevokedAt,
+    string? AuthSource = null, string? ProviderSlug = null, string? ProviderDisplayName = null,
+    Guid? ExternalIdentityId = null);
 
 public sealed class AuthorizationCatalog(CairnDbContext db, IOpenIddictAuthorizationManager authorizations,
     IOpenIddictApplicationManager applications, TimeProvider clock)
@@ -31,7 +34,10 @@ public sealed class AuthorizationCatalog(CairnDbContext db, IOpenIddictAuthoriza
                 await authorizations.GetCreationDateAsync(row, ct), expires,
                 await authorizations.GetStatusAsync(row, ct) != Statuses.Valid,
                 properties.TryGetValue("scopes", out var scopes) ? scopes.Deserialize<string[]>() ?? []
-                    : (await authorizations.GetScopesAsync(row, ct)).ToArray()));
+                    : (await authorizations.GetScopesAsync(row, ct)).ToArray(),
+                properties.TryGetValue("auth_source", out var authSource) ? authSource.GetString() : null,
+                properties.TryGetValue("provider_slug", out var providerSlug) ? providerSlug.GetString() : null,
+                properties.TryGetValue("provider_display_name", out var providerName) ? providerName.GetString() : null));
         }
         return result.OrderByDescending(item => item.AuthorizedAt).ToList();
     }
@@ -39,7 +45,8 @@ public sealed class AuthorizationCatalog(CairnDbContext db, IOpenIddictAuthoriza
     internal Task<List<BrowserSessionEntry>> WebSessionsAsync(CancellationToken ct) =>
         db.WebSessions.AsNoTracking().OrderByDescending(row => row.CreatedAt)
             .Select(row => new BrowserSessionEntry(row.Id, row.LoginMethod, row.UserAgent,
-                row.CreatedAt, row.ExpiresAt, row.RefreshExpiresAt, row.RevokedAt)).ToListAsync(ct);
+                row.CreatedAt, row.ExpiresAt, row.RefreshExpiresAt, row.RevokedAt,
+                row.LoginMethod, row.AuthProviderSlug, row.AuthProviderDisplayName, row.ExternalIdentityId)).ToListAsync(ct);
 
     internal async Task<bool> RevokeAsync(string id, bool mcp, CancellationToken ct, bool requireActive = false)
     {
