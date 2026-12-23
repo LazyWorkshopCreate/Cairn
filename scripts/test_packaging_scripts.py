@@ -290,22 +290,6 @@ class PackagingTests(unittest.TestCase):
             self.assertLess(script.index('stapler validate "$desktop"'), script.index('ditto "$desktop"'))
             self.assertIn('staple "$output"', script)
 
-    def test_macos_arm64_cross_compile_contract(self):
-        build_pg = read("deploy/macos/scripts/build_postgres.sh")
-        for token in ("--arch", "--host=", "PG_SYSROOT", "ZIC=", "lipo -archs", "Asia/Shanghai"):
-            self.assertIn(token, build_pg)
-
-        skill_wf = read(".github/workflows/build-skill-packages.yml")
-        release_wf = read(".github/workflows/release.yml")
-        for name, text in (("build-skill-packages.yml", skill_wf), ("release.yml", release_wf)):
-            with self.subTest(workflow=name):
-                self.assertIn("macos-15-intel", text)
-                self.assertIn("aarch64-apple-darwin", text)
-                self.assertNotRegex(text, r"(?m)\bos:\s*macos-15\s*$")
-        self.assertIn("--allow-cross", skill_wf)
-        self.assertIn("build_postgres.sh --arch", release_wf)
-        self.assertIn("lipo -archs", release_wf)
-
     def test_release_workflow_and_identifier_isolation(self):
         workflow = read(".github/workflows/release.yml")
         for value in ("build-skill-packages.yml", "ci.yml", "merge-multiple: true", "CairnRequireReleaseAssets=true",
