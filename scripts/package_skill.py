@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import platform
+import struct
 import subprocess
 import tomllib
 import zipfile
@@ -14,6 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills" / "cairn"
 CAIRN_ACCESS_POLICY = ROOT / "src" / "Cairn.Server" / "Mcp" / "CairnAccessPolicy.md"
 PLATFORMS = {"windows-x64", "macos-arm64", "macos-x64", "linux-x64"}
+MACHO_MAGIC_64 = 0xFEEDFACF
+MACHO_CPU_TYPES = {
+    "macos-arm64": (0x0100000C, "arm64"),
+    "macos-x64": (0x01000007, "x86_64"),
+}
 FIXED_ZIP_TIME = (2020, 1, 1, 0, 0, 0)
 
 
@@ -46,12 +52,34 @@ def add_bytes(archive: zipfile.ZipFile, target: str, data: bytes, executable: bo
     archive.writestr(info, data)
 
 
+def verify_macho_arch(binary: Path, target_platform: str, *, run_lipo: bool = False) -> None:
+    if target_platform not in MACHO_CPU_TYPES:
+        raise ValueError(f"Unsupported Mach-O target platform: {target_platform}")
+    expected_cpu, expected_arch = MACHO_CPU_TYPES[target_platform]
+    with binary.open("rb") as stream:
+        header = stream.read(8)
+    if len(header) < 8:
+        raise ValueError(f"Binary is too small to be a 64-bit Mach-O file: {binary}")
+    magic, cputype = struct.unpack("<II", header)
+    if magic != MACHO_MAGIC_64:
+        raise ValueError(f"Expected 64-bit little-endian Mach-O binary, got magic 0x{magic:08x}")
+    if cputype != expected_cpu:
+        raise ValueError(
+            f"Mach-O CPU type mismatch for {target_platform}: expected 0x{expected_cpu:08x}, got 0x{cputype:08x}"
+        )
+    if run_lipo:
+        actual_arch = subprocess.check_output(["lipo", "-archs", str(binary)], text=True, timeout=15).strip()
+        if actual_arch != expected_arch:
+            raise ValueError(f"lipo -archs mismatch for {target_platform}: expected {expected_arch}, got {actual_arch}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", required=True, choices=sorted(PLATFORMS))
     parser.add_argument("--binary", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--commit", help="Source Git commit; defaults to HEAD")
+    parser.add_argument("--allow-cross", action="store_true", help="Allow macOS cross-packaging with Mach-O validation")
     args = parser.parse_args()
 
     binary = args.binary.absolute()
@@ -91,15 +119,25 @@ def main() -> None:
         "macos-x64": ("Darwin", "x86_64"),
         "linux-x64": ("Linux", "x86_64"),
     }[args.platform]
-    if host != expected_host:
-        parser.error(f"Package platform {args.platform} does not match build host {host}")
     version = cargo["package"]["version"]
-    try:
-        actual_version = subprocess.check_output([binary, "--version"], text=True, timeout=15).rstrip("\n")
-    except (OSError, subprocess.SubprocessError):
-        parser.error("Could not run the native CLI to verify its version")
-    if actual_version != f"cairn {version}":
-        parser.error(f"CLI version mismatch: {actual_version}")
+    if host != expected_host:
+        if not args.allow_cross:
+            parser.error(f"Package platform {args.platform} does not match build host {host}")
+        if host[0] != "Darwin" or args.platform not in MACHO_CPU_TYPES:
+            parser.error(
+                f"Cross-packaging {args.platform} is only supported on macOS build hosts (current host: {host})"
+            )
+        try:
+            verify_macho_arch(binary, args.platform, run_lipo=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            parser.error(str(exc))
+    else:
+        try:
+            actual_version = subprocess.check_output([binary, "--version"], text=True, timeout=15).rstrip("\n")
+        except (OSError, subprocess.SubprocessError):
+            parser.error("Could not run the native CLI to verify its version")
+        if actual_version != f"cairn {version}":
+            parser.error(f"CLI version mismatch: {actual_version}")
     commit = args.commit or subprocess.check_output(
         ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
     ).strip()

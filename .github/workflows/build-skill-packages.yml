@@ -33,15 +33,19 @@ jobs:
         include:
           - platform: windows-x64
             os: windows-latest
+            target: ''
             binary: cairn.exe
           - platform: macos-arm64
-            os: macos-15
+            os: macos-15-intel
+            target: aarch64-apple-darwin
             binary: cairn
           - platform: macos-x64
             os: macos-15-intel
+            target: ''
             binary: cairn
           - platform: linux-x64
             os: ubuntu-24.04
+            target: ''
             binary: cairn
     runs-on: ${{ matrix.os }}
     steps:
@@ -51,15 +55,33 @@ jobs:
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
+      - name: Add Rust cross-compilation target
+        if: matrix.target != ''
+        run: rustup target add "${{ matrix.target }}"
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.12'
       - run: cargo fmt --manifest-path cli/Cargo.toml --check
-      - run: cargo clippy --locked --manifest-path cli/Cargo.toml --all-targets -- -D warnings
-      - run: cargo test --locked --manifest-path cli/Cargo.toml
-      - run: cargo build --release --locked --manifest-path cli/Cargo.toml
-      - run: python scripts/test_package_skill.py
-      - run: python scripts/package_skill.py --platform ${{ matrix.platform }} --binary cli/target/release/${{ matrix.binary }} --output dist/cairn-skill-${{ matrix.platform }}.zip --commit ${{ github.sha }}
+      - if: matrix.target == ''
+        run: cargo clippy --locked --manifest-path cli/Cargo.toml --all-targets -- -D warnings
+      - if: matrix.target == ''
+        run: cargo test --locked --manifest-path cli/Cargo.toml
+      - if: matrix.target == ''
+        run: cargo build --release --locked --manifest-path cli/Cargo.toml
+      - if: matrix.target == ''
+        run: python scripts/test_package_skill.py
+      - if: matrix.target == ''
+        run: python scripts/package_skill.py --platform ${{ matrix.platform }} --binary cli/target/release/${{ matrix.binary }} --output dist/cairn-skill-${{ matrix.platform }}.zip --commit ${{ github.sha }}
+      - if: matrix.target != ''
+        run: cargo clippy --locked --manifest-path cli/Cargo.toml --target "${{ matrix.target }}" --all-targets -- -D warnings
+      - if: matrix.target != ''
+        run: cargo test --locked --manifest-path cli/Cargo.toml --target "${{ matrix.target }}" --no-run
+      - if: matrix.target != ''
+        run: cargo build --release --locked --manifest-path cli/Cargo.toml --target "${{ matrix.target }}"
+      - if: matrix.target != ''
+        run: python scripts/test_package_skill.py --platform "${{ matrix.platform }}" --binary "cli/target/${{ matrix.target }}/release/${{ matrix.binary }}" --allow-cross
+      - if: matrix.target != ''
+        run: python scripts/package_skill.py --platform "${{ matrix.platform }}" --allow-cross --binary "cli/target/${{ matrix.target }}/release/${{ matrix.binary }}" --output "dist/cairn-skill-${{ matrix.platform }}.zip" --commit "${{ github.sha }}"
       - name: Verify checksum
         run: python -c "import hashlib, pathlib; p = pathlib.Path('dist/cairn-skill-${{ matrix.platform }}.zip'); expected = p.with_suffix('.zip.sha256').read_text(encoding='ascii').split(); assert expected == [hashlib.sha256(p.read_bytes()).hexdigest(), p.name]"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
