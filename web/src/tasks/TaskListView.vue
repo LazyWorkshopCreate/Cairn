@@ -76,10 +76,9 @@ function columnLabel(key: Column) {
                 </template>
                 <span v-if="r.attachmentCount" class="att-count">附件 {{ r.attachmentCount }}</span>
               </div>
-              <div v-if="grouped && (r.projectId !== scope || r.assigneeId !== meId || r.needsReassignment)" class="secondary-line">
+              <div v-if="grouped && (r.projectId !== scope || r.assigneeId !== meId)" class="secondary-line">
                 <span v-if="r.projectId !== scope" :title="r.projectName">{{ r.projectName }}</span>
                 <span v-if="r.assigneeId !== meId">{{ r.assigneeDisplayName || '未安排' }}</span>
-                <span v-if="r.needsReassignment" class="warning">需改派</span>
               </div>
               <p v-if="visible('latestProgress') && r.latestProgress" class="progress-sub" :title="r.latestProgress">
                 {{ r.latestProgress }}
@@ -111,7 +110,6 @@ function columnLabel(key: Column) {
             <template v-else-if="col === 'project'">{{ r.projectName }}</template>
             <template v-else-if="col === 'assignee'">
               {{ r.assigneeDisplayName }}
-              <span v-if="r.needsReassignment" class="warning">需改派</span>
             </template>
             <span v-else-if="col === 'workload'" class="numeric"
               :class="{ overdue: r.estimatedPoints != null && (r.spentPoints ?? 0) > r.estimatedPoints }"

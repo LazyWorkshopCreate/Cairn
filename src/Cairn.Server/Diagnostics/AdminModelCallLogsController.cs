@@ -25,8 +25,7 @@ public sealed class AdminModelCallLogsController(CairnDbContext db, ShanghaiBusi
         var first = from ?? through.AddDays(-6);
         if (page is < 1 or > 100_000 || through.DayNumber - first.DayNumber is < 0 or >= 90 || first == DateOnly.MinValue
             || model?.Length > 120 || provider?.Length > 40 || traceId?.Length > 100 || keyword?.Length > 100
-            || purpose is not (null or "agent_plan" or "knowledge_rag" or "support_rag" or "ci_plan" or "ci_enhance"
-                or "index_summary_scan" or "voice_asr")
+            || purpose is not (null or "index_summary_scan")
             || outcome is not (null or "running" or "succeeded" or "failed" or "limited" or "timeout" or "canceled"
                 or "unknown" or "skipped_before_send")
             || channel is not (null or "worker"))

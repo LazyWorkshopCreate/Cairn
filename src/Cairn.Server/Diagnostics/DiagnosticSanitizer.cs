@@ -31,7 +31,7 @@ public static partial class DiagnosticSanitizer
         "cookie", "webhook", "otp", "code", "pepper", "aes", "credential",
         "privatekey", "signing", "passphrase", "sessionid", "ticket", "prompt",
         "phone", "mobile", "email", "captcha", "nonce", "verifier",
-        "clientstate", "exchangecode", "codeverifier", "codechallenge", "pagetoken"
+        "vaultsession", "clientstate", "exchangecode", "codeverifier", "codechallenge", "pagetoken"
     ];
 
     [GeneratedRegex(@"Bearer\s+[A-Za-z0-9\-._~+/]+=*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -49,9 +49,13 @@ public static partial class DiagnosticSanitizer
     [GeneratedRegex(@"(?i)/v1/viewer/html-preview/[^\s""'?#]+", RegexOptions.CultureInvariant)]
     private static partial Regex ViewerDeliveryPathRegex();
 
+    [GeneratedRegex(@"(?i)(""access_?code""|""code_?hash"")\s*:\s*""[^""]*""", RegexOptions.CultureInvariant)]
+    private static partial Regex JsonShareSecretRegex();
+
     private const string RedactedPath = "[REDACTED]";
 
     public static bool SuppressRequestDetails(HttpRequest request) =>
+        request.Path.StartsWithSegments("/v1/vault") ||
         request.Path.StartsWithSegments("/v1/auth/pairing-codes")
         || request.Path.StartsWithSegments("/v1/auth/oidc")
         || request.Path.StartsWithSegments("/v1/auth/external-settings")
@@ -59,8 +63,27 @@ public static partial class DiagnosticSanitizer
         || request.Path.StartsWithSegments("/connect/token")
         || request.Path.StartsWithSegments("/v1/auth/refresh")
         || request.Path.StartsWithSegments("/pair-web")
+        || HttpMethods.IsPost(request.Method) && IsShareCollectionPath(request.Path)
+        || HttpMethods.IsPatch(request.Method) && IsShareEditPath(request.Path)
         || HttpMethods.IsPost(request.Method) && (request.Path.StartsWithSegments("/share")
             || request.Path.StartsWithSegments("/p"));
+
+    private static bool IsShareCollectionPath(PathString path)
+    {
+        var value = path.Value;
+        return value is not null
+            && value.StartsWith("/v1/workspaces/", StringComparison.OrdinalIgnoreCase)
+            && value.EndsWith("/shares", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsShareEditPath(PathString path)
+    {
+        var value = path.Value;
+        return value is not null
+            && (value.StartsWith("/v1/shares/", StringComparison.OrdinalIgnoreCase)
+                || value.StartsWith("/v1/workspaces/", StringComparison.OrdinalIgnoreCase)
+                    && value.Contains("/shares/", StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>
     /// Reports a safe route description: the endpoint route template when routing already ran, or a
@@ -190,6 +213,8 @@ public static partial class DiagnosticSanitizer
         if (string.IsNullOrEmpty(raw)) return null;
         var clean = BearerRegex().Replace(raw, $"Bearer {Redacted}");
         clean = QuerySecretRegex().Replace(clean, m => $"{m.Groups[1].Value}={Redacted}");
+        // Malformed JSON bodies fall through to text sanitization; redact share secrets there too.
+        clean = JsonShareSecretRegex().Replace(clean, m => $"{m.Groups[1].Value}: \"{Redacted}\"");
         // Exception messages can embed the request URL, including one-time viewer capability tokens.
         clean = RedactViewerTokens(clean);
         return TruncateUtf8(clean, maxBytes);

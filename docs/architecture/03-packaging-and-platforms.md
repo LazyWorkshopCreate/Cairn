@@ -21,7 +21,7 @@
 
 ## 2. 预览、知识分享与静态站点（`Sites`）的隔离承载方案
 
-Cairn 彻底移除上游 `SupportHostPolicy` 与独立 `viewer.*` 容器，将原本强制要求 4 个外部域名的复杂运维简化为 **「工作台单域响应级沙箱 + `/_viewer/pdf/` 独立子路径 + 知识分享无脚本 `srcdoc` 隔离 + `Sites` 双模式自适应承载」**。当单域 Kestrel 同时使用 `HttpOnly` `cairn_session` Cookie 时，所有非工作台内容必须在路由鉴权前置层剥离管理 Cookie，并在 HTTP 响应头层面锁定沙箱边界。
+Cairn 采用 **「工作台单域响应级沙箱 + `/_viewer/pdf/` 独立子路径 + 知识分享无脚本 `srcdoc` 隔离 + `Sites` 双模式自适应承载」** 四层隔离方案。当单域 Kestrel 同时使用 `HttpOnly` `cairn_session` Cookie 时，所有非工作台内容必须在路由鉴权前置层剥离管理 Cookie，并在 HTTP 响应头层面锁定沙箱边界。
 
 ### 2.1 工作台四类服务端响应级预览沙箱
 
@@ -39,7 +39,7 @@ Cairn 彻底移除上游 `SupportHostPolicy` 与独立 `viewer.*` 容器，将�
 - 个人设置提供**局域网开关**，将选择写入数据目录的 `server.json`，重启后应用。开启时监听 `0.0.0.0` 并允许私有网络使用明文 HTTP。由 `CAIRN_BIND_HOST` 或 `CAIRN_ALLOW_LAN_HTTP` 管理时，该开关只显示状态。页面分别显示当前的监听范围与明文 HTTP 状态。
 - **字节通道隔离与动态父源**：`viewer` 仅作为可信 PDF 渲染壳（`<iframe sandbox="allow-scripts allow-same-origin">` 允许加载同源 `/_viewer/pdf/` 下的 JS worker 与本地中文字库 `/_viewer/pdf/cmaps/`），父窗口先拉取受权 PDF 字节流并通过一次性 `MessageChannel` 传给子帧，`viewer` 自身绝不访问 Cookie 或业务 API，且始终锁定 `enableScripting: false`、`isEvalSupported: false`；`viewer/src/viewerCore.js:parseAllowedOrigins` 根据服务端受控配置校验 `event.source` 与精确当前 Origin（不再把局域网/公网访客父源错误指向访客自身的 `localhost`）。
 - **Tauri 2 桌面客户端**使用 DOMPurify 净化本地 Markdown 渲染结果，在禁用脚本的 `<iframe srcdoc>` 中展示。[本地预览](../../web/src/desktop/preview.ts)按 `style-src 'self'` 加载随包样式，避免依赖内联样式。Linux 的 WebKitGTK 会将内嵌文档交给[导航回调](../../desktop/src-tauri/src/main.rs)，仅在这一平台额外接受精确的 `about:srcdoc` 标记。附加参数、片段、其他 `about:` 地址、`blob:` 及远端网页不在许可范围内。
-- **桌面授权与查看器生命周期**由[同步状态](../../web/src/desktop/workspaceAccess.ts)和当前设备授权共同约束。工作台卸载后，[独立 PDF 查看器](../../web/src/AssetViewerHost.vue)仍在读取前后、定时同步、联网状态变化和周期检查时校验空间。确认撤权或离线副本不可用时，取消传输、关闭消息端口并卸载查看器。断网预览使用随包的 `viewer/dist` 与 `cmaps/`，仅读取授权有效的本地缓存。
+- **桌面授权与查看器生命周期**由[同步状态](../../web/src/desktop/workspaceAccess.ts)和当前设备授权共同约束。工作台卸载后，[独立 PDF 查看器](../../web/src/AssetViewerHost.vue)仍在读取前后、定时同步、联网状态变化和周期检查时校验空间。确认空间已归档、当前设备授权失效或离线副本不可用时，取消传输、关闭消息端口并卸载查看器。断网预览使用随包的 `viewer/dist` 与 `cmaps/`，仅读取授权有效的本地缓存。
 
 ### 2.3 知识库三级分享（`/share/{slug}`）隔离承载
 - **独立前端入口保留**：保留 `web/vite.config.ts` 的 `share` 入口构建包（`web/src/share/`），支持整库树形/面目录切换、子页面面包屑导航、Mermaid、KaTeX 与代码高亮。
@@ -53,7 +53,7 @@ Cairn 彻底移除上游 `SupportHostPolicy` 与独立 `viewer.*` 容器，将�
 
 | 模式 | 适用场景与触发条件 | 隔离机制与能力边界 |
 | --- | --- | --- |
-| **模式 A：零配置单域沙箱模式** | **未配置 `CAIRN_SITES_BASE_URL`**（本机桌面/回环、家庭局域网 IP、单域名轻量公网部署开箱即用） | 通过主域名 `/s/{siteId}/` 与 `/p/{slug}` 托管站点（不再因未配 `Sites:BaseUrl` 返回 `503`）。路由进入 `/s/*`、`/p/*` 或站点历史预览前自动剥离管理端 Cookie，仅识别限定路径的 `cairn_site_<siteId>` / `cairn_public_<siteId>` 会话；所有站点页面响应下发 `SiteCspPolicy.BuildLegacyApexHeader`（`Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; ...`，**始终省略 `allow-same-origin`**）+ `nosniff`，迫使站点 JS 在无 Cookie、无同源存储的 Opaque Origin 中执行（此模式下自动关闭自定义子域名与非沙箱同源能力；本机回环亦可配置 `http://sites.localhost:18760` 使用独立源）。 |
+| **模式 A：零配置单域沙箱模式** | **未配置 `CAIRN_SITES_BASE_URL`**（本机桌面/回环、家庭局域网 IP、单域名轻量公网部署开箱即用） | 通过主域名 `/s/{siteId}/` 与 `/p/{slug}` 托管站点。路由进入 `/s/*`、`/p/*` 或站点历史预览前自动剥离管理端 Cookie，仅识别限定路径的 `cairn_site_<siteId>` / `cairn_public_<siteId>` 会话；所有站点页面响应下发 `SiteCspPolicy.BuildLegacyApexHeader`（`Content-Security-Policy: sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; ...`，**始终省略 `allow-same-origin`**）+ `nosniff`，迫使站点 JS 在无 Cookie、无同源存储的 Opaque Origin 中执行（此模式下自动关闭自定义子域名与非沙箱同源能力；本机回环亦可配置 `http://sites.localhost:18760` 使用独立源）。 |
 | **模式 B：独立站点域 / 泛子域模式（公网推荐）** | **配置 `CAIRN_SITES_BASE_URL`**（如 `https://sites.example.com`），可选 **`CAIRN_SITES_WILDCARD_ENABLED=true`**（配合泛域名 DNS 与通配符 TLS 证书 `*.sites.example.com`） | 单一 `Cairn.Server` 进程根据 `Host` 头同时承载管理域与站点域；启动期 `ValidateOriginIsolation` 校验 `CAIRN_SITES_BASE_URL` 与 `CAIRN_PUBLIC_BASE_URL` 的 hostname 互不相同。`HostIsolationMiddleware` 在 `sites.*` 及 `*.sites.*` 上仅放行 `/s/*`、`/p/*`、`/_site-host/*` 与 `/robots.txt`，**屏蔽所有 `/v1/*`、`/mcp`、`/pair-web` 与 `/connect/*`（`404`）**。开启 `CAIRN_SITES_WILDCARD_ENABLED=true` 后，每站点独享 `<siteId>.sites.*` 或 `<customSubdomain>.sites.*` 独立 Web Origin，启用非沙箱 `SiteCspPolicy.BuildSubdomainHeader`，完整支持多文件相对路径、WebAssembly、Web Workers、同源存储、`getUserMedia` 与受控外部 `https://` `ScriptOrigins`/`ConnectOrigins`。 |
 
 ## 3. 首期三平台安装包、组件选择与公网部署形态

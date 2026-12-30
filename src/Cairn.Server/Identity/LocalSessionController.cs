@@ -11,7 +11,7 @@ namespace Cairn.Server.Identity;
 [ApiController, Route("v1/auth")]
 public sealed class LocalSessionController(CairnDbContext db, PersonalAuthOptions auth,
     WebSessionIssuer sessions, PairingCodes codes, CanonicalUrlBuilder urls,
-    CanonicalOriginResolver origins, BrowserCsrf csrf, TimeProvider clock) : ControllerBase
+    CanonicalOriginResolver origins, BrowserCsrf csrf) : ControllerBase
 {
     public sealed record PairingRequest(string TargetKind, string? DeviceName);
     public sealed record WebRedemption(string Code);
@@ -91,7 +91,9 @@ public sealed class LocalSessionController(CairnDbContext db, PersonalAuthOption
             loopbackBootstrap = resolved.CanUseLoopback(Request, origins),
             refreshAvailable = Request.Cookies.ContainsKey(BrowserCookieNames.Refresh),
             canonicalOrigin,
-            lanHttpEnabled = Lan.EffectiveLanHttpEnabled
+            lanHttpEnabled = Lan.EffectiveLanHttpEnabled,
+            demoStudioEnabled = HttpContext.RequestServices.GetRequiredService<IConfiguration>()
+                .GetValue("CAIRN_DEMO_STUDIO_ENABLED", false)
         });
     }
 
@@ -155,8 +157,7 @@ public sealed class LocalSessionController(CairnDbContext db, PersonalAuthOption
     public async Task<IActionResult> Logout(CancellationToken ct)
     {
         if (!Guid.TryParse(User.FindFirstValue("cairn_session_id"), out var id)) return Forbid();
-        await db.WebSessions.Where(row => row.Id == id && row.RevokedAt == null)
-            .ExecuteUpdateAsync(set => set.SetProperty(row => row.RevokedAt, clock.GetUtcNow()), ct);
+        await HttpContext.RequestServices.GetRequiredService<AuthorizationCatalog>().RevokeWebAsync(id, ct);
         await WebSessionIssuer.ClearCookiesAsync(HttpContext);
         HttpContext.RequestServices.GetRequiredService<OidcTransactionCookie>().DeleteAll(HttpContext);
         Response.Headers.CacheControl = "no-store";

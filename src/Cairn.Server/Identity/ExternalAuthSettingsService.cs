@@ -127,7 +127,7 @@ internal sealed class ExternalAuthSettingsService(
     GitHubExternalAuthAdapter gitHubAdapter,
     OidcTransactionCookie txCookie,
     CanonicalUrlBuilder urls,
-    TimeProvider clock)
+    TimeProvider clock, Vault.VaultRuntime runtime)
 {
     internal async Task<ExternalAuthSettingsDto> GetAsync(CancellationToken ct)
     {
@@ -741,6 +741,8 @@ internal sealed class ExternalAuthSettingsService(
         if (peek is null)
             return (ExternalAuthOpResult<bool>.Fail(404, "not_found", "未找到指定的外部身份绑定。"), false);
 
+        using var gate = options.RevokeSessions ? await runtime.EnterAsync(ct) : null;
+        List<Guid> affected = [];
         var normalizedIssuer = ExternalAuthConstants.NormalizeIssuer(peek.Issuer);
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         // Lock ordering: local_owner -> external_auth_providers -> owner_external_identities
@@ -791,9 +793,11 @@ internal sealed class ExternalAuthSettingsService(
         {
             var now = clock.GetUtcNow();
             var bindingIssuer = binding.Issuer;
-            currentRevoked = await db.WebSessions.AsNoTracking()
-                .AnyAsync(s => s.Id == currentSessionId
-                    && (s.ExternalIdentityId == id || s.AuthIssuer == bindingIssuer), ct);
+            affected = await db.WebSessions.AsNoTracking().Where(s => s.RevokedAt == null
+                && (s.ExternalIdentityId == id || s.AuthIssuer == bindingIssuer)).Select(s => s.Id).ToListAsync(ct);
+            currentRevoked = affected.Contains(currentSessionId);
+            await db.Set<Vault.ConsumerGrant>().Where(g => !g.Revoked && affected.Contains(g.SessionId))
+                .ExecuteUpdateAsync(s => s.SetProperty(g => g.Revoked, true), ct);
             await db.WebSessions
                 .Where(s => s.RevokedAt == null && (s.ExternalIdentityId == id || s.AuthIssuer == bindingIssuer))
                 .ExecuteUpdateAsync(set => set.SetProperty(s => s.RevokedAt, now), ct);
@@ -803,6 +807,7 @@ internal sealed class ExternalAuthSettingsService(
         await db.SaveChangesAsync(ct);
         await tx.CommitAsync(ct);
 
+        foreach (var session in affected) runtime.Cancel(session: session);
         if (provider is not null && oldProviderVersion is { } ver)
             oidcAdapter.Evict(provider.Id, ver, provider.Authority);
         resolver.ClearRequestCache();

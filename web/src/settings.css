@@ -46,6 +46,12 @@
 .settings-copy p { font-size: 12px; line-height: 18px; color: var(--muted); }
 .settings-page a { text-underline-offset: 3px; }
 .settings-actions { flex-wrap: wrap; }
+.share-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 4px; }
+.share-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.share-filter { border: 1px solid var(--line); background: transparent; color: var(--ink-2); border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.share-filter.active { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.share-search { flex: 1; min-width: 180px; margin: 0; }
+.share-label { margin: 0; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
 .settings-page :is(.primary-button, .secondary-button, .text-button) {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   padding: 5px 10px; font-size: 13px; font-weight: 500;

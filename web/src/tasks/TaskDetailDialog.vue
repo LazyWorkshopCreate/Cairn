@@ -424,7 +424,6 @@ function openChangeAttachment(attachmentId: string) {
             {{ statusLabel(row.status, row.statusName) }}
           </span>
           <span v-if="row.isOverdue" class="warn-pill warn-red">已逾期</span>
-          <span v-if="row.needsReassignment" class="warn-pill warn-amber">需改派</span>
           <span v-for="tag in row.tags || []" :key="tag" class="tag-pill"># {{ tag }}</span>
         </div>
 

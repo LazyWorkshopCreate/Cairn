@@ -10,6 +10,7 @@ type Props = {
   providers?: { slug: string; kind: string; displayName: string; loginUrl: string }[]
   canBootstrap?: boolean
   canonicalOrigin?: string
+  demoStudioEnabled?: boolean
 }
 
 let app: App | undefined
@@ -37,6 +38,7 @@ function mountLanding(props: Props = {}) {
   document.body.append(host)
   const onEnterWorkbench = vi.fn()
   const onOpenLogin = vi.fn()
+  const onOpenDemoStudio = vi.fn()
   const onBootstrap = vi.fn()
   app = createApp(LandingView, {
     signedIn: false,
@@ -47,10 +49,11 @@ function mountLanding(props: Props = {}) {
     ...props,
     onEnterWorkbench,
     onOpenLogin,
+    onOpenDemoStudio,
     onBootstrap,
   })
   app.mount(host)
-  return { host, onEnterWorkbench, onOpenLogin, onBootstrap }
+  return { host, onEnterWorkbench, onOpenLogin, onOpenDemoStudio, onBootstrap }
 }
 
 it('renders Chinese by default, toggles to English, persists language, and restores document metadata on unmount', async () => {
@@ -204,4 +207,22 @@ it('implements Scheme A hero CTA for 0, 1 valid, 1 invalid, and multiple provide
   expect(signInBtn.textContent?.trim()).toBe('登录工作台')
   signInBtn.click()
   expect(multi.onOpenLogin).toHaveBeenCalledOnce()
+})
+
+it('shows Demo Studio CTA only when demoStudioEnabled is true and localizes it', async () => {
+  const hidden = mountLanding()
+  expect(hidden.host.querySelector('.demo-studio-cta')).toBeNull()
+  app!.unmount(); app = undefined; hidden.host.remove()
+
+  const enabled = mountLanding({ demoStudioEnabled: true })
+  const cta = enabled.host.querySelector<HTMLAnchorElement>('.demo-studio-cta')!
+  expect(cta).not.toBeNull()
+  expect(cta.getAttribute('href')).toBe('/demo/studio')
+  expect(cta.textContent?.trim()).toBe('交互式工作台示例')
+  cta.click()
+  expect(enabled.onOpenDemoStudio).toHaveBeenCalledOnce()
+
+  enabled.host.querySelector<HTMLButtonElement>('.site-header .lang-btn[data-lang="en"]')!.click()
+  await nextTick()
+  expect(cta.textContent?.trim()).toBe('Interactive Studio Demo')
 })

@@ -1,0 +1,775 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cairn — 单所有者架构与安全边界全景</title>
+  <meta name="description" content="Cairn 单所有者架构与安全边界交互全景：四域安全拓扑、部署形态与隔离策略模拟器、请求安全闸门步进演练。">
+  <meta name="theme-color" content="#0b6b5f">
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+  <link rel="stylesheet" href="architecture.css">
+  <script src="architecture.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="skip">跳到主要内容</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand-link" href="index.html" aria-label="Cairn 首页" data-i18n-aria="brand.home">
+        <img src="assets/cairn.svg" alt="" width="96" height="28">
+      </a>
+
+      <nav class="desktop-nav" aria-label="主导航" data-i18n-aria="nav.label">
+        <a href="#topology" data-i18n="nav.topology">安全拓扑</a>
+        <a href="#simulator" data-i18n="nav.simulator">隔离模拟器</a>
+        <a href="#pipeline" data-i18n="nav.pipeline">请求闸门</a>
+        <a class="nav-home" href="index.html" data-i18n="nav.home">返回首页</a>
+      </nav>
+
+      <div class="header-actions">
+        <div class="lang-switch" role="group" aria-label="语言切换" data-i18n-aria="lang.label">
+          <button type="button" class="lang-btn" data-lang="zh" aria-pressed="true">中</button>
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+        <button type="button" class="menu-toggle" aria-expanded="false" aria-controls="mobile-nav" aria-label="展开菜单" data-i18n-aria="nav.openMenu">
+          <svg class="icon icon-menu" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 7h16M4 12h16M4 17h16"/>
+          </svg>
+          <svg class="icon icon-close" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M6 6l12 12M18 6 6 18"/>
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <div id="mobile-nav" class="mobile-drawer" hidden>
+      <nav aria-label="移动端导航" data-i18n-aria="nav.mobileLabel">
+        <a href="#topology" data-i18n="nav.topology">安全拓扑</a>
+        <a href="#simulator" data-i18n="nav.simulator">隔离模拟器</a>
+        <a href="#pipeline" data-i18n="nav.pipeline">请求闸门</a>
+        <a href="index.html" data-i18n="nav.home">返回首页</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section id="top" class="hero">
+      <div class="hero-contours" aria-hidden="true"></div>
+      <div class="container">
+        <div class="hero-grid">
+          <div class="hero-copy">
+            <p class="eyebrow">
+              <span class="eyebrow-bar" aria-hidden="true"></span>
+              <span data-i18n="hero.kicker">CAIRN ARCHITECTURE · 单所有者安全模型</span>
+            </p>
+            <h1>
+              <span data-i18n="hero.titleA">一个所有者，</span>
+              <span class="hero-accent" data-i18n="hero.titleB">四条边界。</span>
+            </h1>
+            <p class="hero-lead" data-i18n="hero.lead">Cairn 以无密码表单的默认拒绝边界运行：它把唯一所有者 LocalOwner、一次性 SHA-256 配对与响应级隔离收进同一套信任模型，四个信任域各走一条合法路径，访客与 Agent 只能看到被明确允许的那一页。</p>
+            <div class="hero-ctas">
+              <a class="btn btn-primary" href="#topology">
+                <span data-i18n="hero.ctaTopology">检视安全拓扑</span>
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 12h14M13 6l6 6-6 6"/>
+                </svg>
+              </a>
+              <a class="btn btn-secondary" href="#simulator" data-i18n="hero.ctaSimulator">打开部署模拟器</a>
+              <a class="btn btn-link" href="#pipeline" data-i18n="hero.ctaPipeline">直接演练请求闸门</a>
+            </div>
+            <ul class="hero-meta" aria-label="核心边界" data-i18n-aria="hero.metaLabel">
+              <li data-i18n="hero.meta1">无账密登录表单</li>
+              <li data-i18n="hero.meta2">一次性 SHA-256 配对</li>
+              <li data-i18n="hero.meta3">响应级沙箱隔离</li>
+            </ul>
+          </div>
+
+          <div class="hero-stage">
+            <figure class="hero-figure">
+              <div class="figure-head">
+                <span class="figure-tag">BOUNDARY ATLAS · 01</span>
+                <span class="figure-status">
+                  <span class="status-dot" aria-hidden="true"></span>
+                  <span data-i18n="hero.figureBadge">单所有者 · 默认拒绝</span>
+                </span>
+              </div>
+              <svg class="hero-svg" viewBox="0 0 540 460" role="img" aria-labelledby="hero-svg-title hero-svg-desc">
+                <title id="hero-svg-title" data-i18n="hero.svgTitle">Cairn 单所有者四域边界示意</title>
+                <desc id="hero-svg-desc" data-i18n="hero.svgDesc">中心为 LocalOwner 与 Cairn 核心，四周是本机回环、公网配对、受限访客与离线客户端四个安全域。</desc>
+                <defs>
+                  <pattern id="hero-dots" width="16" height="16" patternUnits="userSpaceOnUse">
+                    <circle cx="1.4" cy="1.4" r="1" fill="#0b6b5f" fill-opacity=".14"/>
+                  </pattern>
+                </defs>
+                <rect x="1" y="1" width="538" height="458" rx="14" fill="#fbf8f1"/>
+                <rect x="1" y="1" width="538" height="458" rx="14" fill="url(#hero-dots)"/>
+                <g fill="none" stroke="#0b6b5f" stroke-opacity=".13" stroke-width="1">
+                  <path d="M270 20C362 18 448 74 478 154C506 230 486 326 414 382C350 432 248 450 164 410C84 372 38 292 56 204C74 118 164 24 270 20Z"/>
+                  <path d="M270 54C348 52 420 100 446 170C470 236 452 316 392 362C338 404 254 420 184 386C116 352 78 286 92 210C106 138 178 58 270 54Z"/>
+                  <path d="M270 88C334 86 392 124 414 182C434 234 418 294 370 330C324 364 258 378 202 350C148 322 116 268 128 208C140 152 194 92 270 88Z"/>
+                </g>
+                <circle cx="270" cy="225" r="112" fill="none" stroke="#0b6b5f" stroke-opacity=".34" stroke-width="1.2" stroke-dasharray="2 7" stroke-linecap="round"/>
+                <circle cx="270" cy="225" r="142" fill="none" stroke="#d8760a" stroke-opacity=".34" stroke-width="1.2"/>
+                <g stroke="#0b6b5f" stroke-opacity=".4" stroke-width="1.2" stroke-linecap="round">
+                  <path d="M270 113v-9M270 337v9M158 225h-9M382 225h9"/>
+                </g>
+                <circle cx="270" cy="83" r="4" fill="#d8760a"/>
+
+                <text x="270" y="142" text-anchor="middle" class="hero-ring-label">DEFAULT-DENY</text>
+
+                <circle cx="270" cy="225" r="66" fill="#102e2a"/>
+                <circle cx="270" cy="225" r="59" fill="none" stroke="#ffc169" stroke-opacity=".48" stroke-width="1.2"/>
+                <g transform="translate(237 193) scale(.66)">
+                  <path fill="#FFC169" d="M32 19 47 6Q50 3.4 54 4L70 6.5Q73 7 75 9L83 17Q87.5 22 81 24L61 29Q58.5 29.6 55 29L34 26Q26 25 32 19Z"/>
+                  <path fill="#FFFFFF" d="M7 52 9 46Q10 43 12 41.5L23 33Q25.5 31 29 31.5L54 35Q61 36 58 42L54.5 48Q53 50.5 50 51.25L14 60.25Q4 62.75 7 52Z"/>
+                  <path fill="#FFFFFF" d="M4 77 11 69Q13 66.5 16 65.75L49 57.5Q54 56.25 58 57.5L79 64.5Q82 65.5 84 68.5L92 80Q98 89 86 89.6L45 92Q41 92.2 38 92L10 90Q-6 89 4 77Z"/>
+                </g>
+                <text x="270" y="322" text-anchor="middle" class="hero-owner">LocalOwner</text>
+                <text x="270" y="338" text-anchor="middle" class="hero-owner-sub" data-i18n="hero.ownerCaption">唯一业务主体 · 单所有者工作台</text>
+
+                <g class="hero-pill">
+                  <rect x="12" y="26" width="164" height="60" rx="10" fill="#ffffff" stroke="#d4d8dd" stroke-width="1.2"/>
+                  <circle cx="30" cy="45" r="10" fill="#edf4f1" stroke="#0b6b5f" stroke-width="1"/>
+                  <text x="30" y="48.5" text-anchor="middle" class="hero-pill-num">01</text>
+                  <text x="48" y="44" class="hero-pill-title">LOOPBACK</text>
+                  <text x="48" y="59" class="hero-pill-sub" data-i18n="hero.pillLoopback">本机直连工作台</text>
+                  <text x="26" y="77" class="hero-pill-meta">127.0.0.1 / ::1</text>
+                </g>
+                <g class="hero-pill">
+                  <rect x="364" y="26" width="164" height="60" rx="10" fill="#ffffff" stroke="#d4d8dd" stroke-width="1.2"/>
+                  <circle cx="382" cy="45" r="10" fill="#fdf1e4" stroke="#d8760a" stroke-width="1"/>
+                  <text x="382" y="48.5" text-anchor="middle" class="hero-pill-num">02</text>
+                  <text x="400" y="44" class="hero-pill-title">PUBLIC</text>
+                  <text x="400" y="59" class="hero-pill-sub" data-i18n="hero.pillPublic">公网配对入口</text>
+                  <text x="378" y="77" class="hero-pill-meta">HTTPS · /pair-web</text>
+                </g>
+                <g class="hero-pill">
+                  <rect x="12" y="372" width="164" height="60" rx="10" fill="#ffffff" stroke="#d4d8dd" stroke-width="1.2"/>
+                  <circle cx="30" cy="391" r="10" fill="#edf4f1" stroke="#0b6b5f" stroke-width="1"/>
+                  <text x="30" y="394.5" text-anchor="middle" class="hero-pill-num">03</text>
+                  <text x="48" y="390" class="hero-pill-title">VISITOR</text>
+                  <text x="48" y="405" class="hero-pill-sub" data-i18n="hero.pillVisitor">受限只读访客</text>
+                  <text x="26" y="423" class="hero-pill-meta">/share · *.sites.*</text>
+                </g>
+                <g class="hero-pill">
+                  <rect x="364" y="372" width="164" height="60" rx="10" fill="#ffffff" stroke="#d4d8dd" stroke-width="1.2"/>
+                  <circle cx="382" cy="391" r="10" fill="#edf4f1" stroke="#0b6b5f" stroke-width="1"/>
+                  <text x="382" y="394.5" text-anchor="middle" class="hero-pill-num">04</text>
+                  <text x="400" y="390" class="hero-pill-title">CLIENTS</text>
+                  <text x="400" y="405" class="hero-pill-sub" data-i18n="hero.pillClients">离线与 AI Agent</text>
+                  <text x="378" y="423" class="hero-pill-meta">SQLCipher · /mcp</text>
+                </g>
+              </svg>
+              <figcaption class="figure-foot">
+                <span data-i18n="hero.figCaption">四域围绕单一核心，任何路径都先经过边界闸门。</span>
+                <span class="figure-code">LocalOwner</span>
+              </figcaption>
+            </figure>
+          </div>
+        </div>
+
+        <div class="pillars" role="list" aria-label="三条架构支柱" data-i18n-aria="pillars.aria">
+          <article class="pillar" role="listitem">
+            <div class="pillar-top">
+              <span class="pillar-icon">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="8" r="3.5"/>
+                  <path d="M4.8 20c.7-3.4 3.5-5.5 7.2-5.5s6.5 2.1 7.2 5.5"/>
+                </svg>
+              </span>
+              <span class="pillar-num">01</span>
+            </div>
+            <h2 data-i18n="pillar.one.title">单所有者</h2>
+            <p data-i18n="pillar.one.desc">唯一 LocalOwner 与单一业务主体，数据模型与界面专为个人自托管设计；所有数据路由默认拒绝鉴权。</p>
+            <p class="pillar-code">LocalOwner · default-deny</p>
+          </article>
+
+          <article class="pillar" role="listitem">
+            <div class="pillar-top">
+              <span class="pillar-icon">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="8" cy="15" r="4"/>
+                  <path d="m10.85 12.15 7.4-7.4M16.5 6.5l2.2 2.2M14.2 8.8l2.2 2.2"/>
+                </svg>
+              </span>
+              <span class="pillar-num">02</span>
+            </div>
+            <h2 data-i18n="pillar.two.title">无账密配对</h2>
+            <p data-i18n="pillar.two.desc">没有密码登录表单。桌面端走 cairn://pair，浏览器通过 /pair-web#k=... 在显式 POST 后换取 HttpOnly 会话；密钥仅存 SHA-256 哈希并单事务认领。</p>
+            <p class="pillar-code">SHA-256 · single transaction</p>
+          </article>
+
+          <article class="pillar" role="listitem">
+            <div class="pillar-top">
+              <span class="pillar-icon">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m12 3 9 5-9 5-9-5 9-5Z"/>
+                  <path d="m3 12 9 5 9-5M3 16l9 5 9-5"/>
+                </svg>
+              </span>
+              <span class="pillar-num">03</span>
+            </div>
+            <h2 data-i18n="pillar.three.title">响应级隔离</h2>
+            <p data-i18n="pillar.three.desc">访客入口先剥离管理 Cookie 与 Authorization；分享正文位于无脚本 iframe srcdoc，静态站点在独立域或不含 allow-same-origin 的 CSP 沙箱运行。</p>
+            <p class="pillar-code">CSP · sandbox · nosniff</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="topology" class="section section-surface">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-index">01</p>
+          <div>
+            <p class="kicker" data-i18n="topo.kicker">BOUNDARY ATLAS · 四域安全拓扑</p>
+            <h2 data-i18n="topo.title">每个入口，只留一条合法路径</h2>
+            <p class="section-lead" data-i18n="topo.lead">点击拓扑中的任意节点，或用键盘聚焦节点、选择下方区域按钮，检视该信任域的认证凭据、剥离与隔离规则、缓解威胁及关键标识符。</p>
+          </div>
+        </div>
+
+        <div class="topology-layout" id="topology-layout" data-active-zone="loopback">
+          <div class="topo-panel">
+            <div class="topo-toolbar">
+              <span class="topo-toolbar-title">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="5" r="2"/>
+                  <circle cx="5" cy="18" r="2"/>
+                  <circle cx="19" cy="18" r="2"/>
+                  <path d="M12 7v3.5M5 16v-2.5h14V16M12 10.5V18"/>
+                </svg>
+                <span data-i18n="topo.panelTitle">CAIRN SERVER CORE · 四域数据流</span>
+              </span>
+              <span class="topo-toolbar-meta">4 ZONES · 1 CORE · PG18</span>
+            </div>
+
+            <div class="topo-canvas" role="region" aria-label="可滚动的四域安全拓扑图" data-i18n-aria="topo.scrollAria" tabindex="0">
+              <svg id="topo-svg" class="topo-svg" viewBox="0 0 900 570" role="group" aria-labelledby="topo-svg-title topo-svg-desc">
+                <title id="topo-svg-title" data-i18n="topo.svgTitle">Cairn 四域安全拓扑图</title>
+                <desc id="topo-svg-desc" data-i18n="topo.svgDesc">四域为 loopback、public、visitor 与 clients，均连接到中央 Cairn Server Core，核心连接 PostgreSQL 18。</desc>
+                <defs>
+                  <pattern id="topo-dots" width="18" height="18" patternUnits="userSpaceOnUse">
+                    <circle cx="1.5" cy="1.5" r="1" fill="#0b6b5f" fill-opacity=".1"/>
+                  </pattern>
+                </defs>
+                <rect x="0.5" y="0.5" width="899" height="569" rx="14" fill="#ffffff"/>
+                <rect x="0.5" y="0.5" width="899" height="569" rx="14" fill="url(#topo-dots)"/>
+
+                <g fill="none" stroke="#0b6b5f" stroke-opacity=".09" stroke-width="1">
+                  <path d="M690 516C724 478 786 470 838 492C872 506 892 528 886 558"/>
+                  <path d="M712 544C742 512 790 506 830 522C856 532 872 544 874 562"/>
+                  <path d="M18 22C58 8 108 18 126 50C138 72 128 100 104 112"/>
+                  <path d="M28 52C58 40 92 48 102 70C108 86 100 102 84 110"/>
+                </g>
+
+                <rect x="306" y="152" width="288" height="360" rx="26" fill="#0b6b5f" fill-opacity=".035" stroke="#0b6b5f" stroke-opacity=".45" stroke-width="1.4" stroke-dasharray="5 7"/>
+                <text x="450" y="138" text-anchor="middle" class="boundary-label" data-i18n="topo.boundaryLabel">DEFAULT-DENY BOUNDARY · 默认拒绝边界</text>
+
+                <g class="flows" fill="none">
+                  <path class="flow-line" data-flow="loopback" d="M268 122C304 122 304 214 340 214"/>
+                  <path class="flow-dash" data-flow="loopback" d="M268 122C304 122 304 214 340 214"/>
+                  <path class="flow-line" data-flow="public" d="M632 122C596 122 596 214 560 214"/>
+                  <path class="flow-dash" data-flow="public" d="M632 122C596 122 596 214 560 214"/>
+                  <path class="flow-line" data-flow="visitor" d="M268 440C302 440 304 255 340 255"/>
+                  <path class="flow-dash" data-flow="visitor" d="M268 440C302 440 304 255 340 255"/>
+                  <path class="flow-line" data-flow="clients" d="M632 440C598 440 596 255 560 255"/>
+                  <path class="flow-dash" data-flow="clients" d="M632 440C598 440 596 255 560 255"/>
+                  <path class="core-db-line" d="M450 288V388"/>
+                </g>
+                <g class="flow-endpoints">
+                  <circle class="flow-dot" data-flow="loopback" cx="340" cy="214" r="4"/>
+                  <circle class="flow-dot" data-flow="public" cx="560" cy="214" r="4"/>
+                  <circle class="flow-dot" data-flow="visitor" cx="340" cy="255" r="4"/>
+                  <circle class="flow-dot" data-flow="clients" cx="560" cy="255" r="4"/>
+                  <circle class="db-dot" cx="450" cy="338" r="3.5"/>
+                </g>
+
+                <g class="flow-tags">
+                  <g class="flow-tag" data-flow-tag="loopback">
+                    <rect x="278" y="138" width="84" height="21" rx="10.5"/>
+                    <text x="320" y="152.5" text-anchor="middle">Host + Port</text>
+                  </g>
+                  <g class="flow-tag" data-flow-tag="public">
+                    <rect x="538" y="138" width="94" height="21" rx="10.5"/>
+                    <text x="585" y="152.5" text-anchor="middle">HTTPS + HSTS</text>
+                  </g>
+                  <g class="flow-tag" data-flow-tag="visitor">
+                    <rect x="256" y="332" width="94" height="21" rx="10.5"/>
+                    <text x="303" y="346.5" text-anchor="middle">CSP sandbox</text>
+                  </g>
+                  <g class="flow-tag" data-flow-tag="clients">
+                    <rect x="548" y="332" width="102" height="21" rx="10.5"/>
+                    <text x="599" y="346.5" text-anchor="middle">Bearer scopes</text>
+                  </g>
+                </g>
+
+                <text x="462" y="342" class="db-link-label">Npgsql</text>
+
+                <g class="core-node">
+                  <rect x="340" y="180" width="220" height="108" rx="16" fill="#102e2a"/>
+                  <rect x="340" y="180" width="220" height="108" rx="16" fill="none" stroke="#ffc169" stroke-opacity=".52" stroke-width="1.2"/>
+                  <g transform="translate(352 202) scale(.42)">
+                    <path fill="#FFC169" d="M32 19 47 6Q50 3.4 54 4L70 6.5Q73 7 75 9L83 17Q87.5 22 81 24L61 29Q58.5 29.6 55 29L34 26Q26 25 32 19Z"/>
+                    <path fill="#FFFFFF" d="M7 52 9 46Q10 43 12 41.5L23 33Q25.5 31 29 31.5L54 35Q61 36 58 42L54.5 48Q53 50.5 50 51.25L14 60.25Q4 62.75 7 52Z"/>
+                    <path fill="#FFFFFF" d="M4 77 11 69Q13 66.5 16 65.75L49 57.5Q54 56.25 58 57.5L79 64.5Q82 65.5 84 68.5L92 80Q98 89 86 89.6L45 92Q41 92.2 38 92L10 90Q-6 89 4 77Z"/>
+                  </g>
+                  <text x="402" y="220" class="core-title">Cairn Server Core</text>
+                  <text x="402" y="238" class="core-sub" data-i18n="topo.coreSub">.NET 10 · 单一进程</text>
+                  <rect x="402" y="250" width="144" height="20" rx="10" fill="#163a35" stroke="#29524c" stroke-width="1"/>
+                  <text x="474" y="264" text-anchor="middle" class="core-pill">LocalOwner · default-deny</text>
+                </g>
+
+                <g class="db-node">
+                  <rect x="358" y="388" width="184" height="82" rx="14" fill="#f3f7f5" stroke="#0b6b5f" stroke-opacity=".35" stroke-width="1.4"/>
+                  <g transform="translate(372 406)" fill="none" stroke="#0b6b5f" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <ellipse cx="9" cy="4" rx="9" ry="3.6"/>
+                    <path d="M0 4v10c0 1.9 4 3.6 9 3.6s9-1.7 9-3.6V4"/>
+                    <path d="M0 9c0 1.9 4 3.6 9 3.6s9-1.7 9-3.6"/>
+                  </g>
+                  <text x="404" y="414" class="db-title">PostgreSQL 18</text>
+                  <text x="404" y="431" class="db-sub">cairn · LocalOwner</text>
+                  <text x="404" y="447" class="db-sub">pg_trgm · tsvector</text>
+                </g>
+
+                <g class="topo-node" data-zone-node="loopback" tabindex="0" role="button" aria-pressed="true" aria-label="Loopback 本机直连工作台">
+                  <rect class="node-aura" x="20" y="54" width="252" height="136" rx="18" fill="#0b6b5f" fill-opacity=".07"/>
+                  <rect class="node-focus" x="18" y="52" width="256" height="140" rx="19" fill="none" stroke="transparent" stroke-width="2.5"/>
+                  <rect class="node-frame" x="24" y="58" width="244" height="128" rx="14" fill="#ffffff" stroke="#d4d8dd" stroke-width="1.4"/>
+                  <text x="44" y="82" class="node-index">DOMAIN 01</text>
+                  <g transform="translate(220 68)" fill="none" stroke="#0b6b5f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="3.5" width="16" height="11" rx="2"/>
+                    <path d="M7 19h6M10 14.5V19"/>
+                  </g>
+                  <text x="44" y="106" class="node-title">LOOPBACK</text>
+                  <text x="44" y="128" class="node-sub" data-i18n="zone.loopback.short">本机直连工作台</text>
+                  <text x="44" y="154" class="node-meta">127.0.0.1 / ::1</text>
+                </g>
+
+                <g class="topo-node" data-zone-node="public" tabindex="0" role="button" aria-pressed="false" aria-label="Public 公网管理面与一次性配对">
+                  <rect class="node-aura" x="628" y="54" width="252" height="136" rx="18" fill="#0b6b5f" fill-opacity=".07"/>
+                  <rect class="node-focus" x="626" y="52" width="256" height="140" rx="19" fill="none" stroke="transparent" stroke-width="2.5"/>
+                  <rect class="node-frame" x="632" y="58" width="244" height="128" rx="14" fill="#ffffff" stroke="#d4d8dd" stroke-width="1.4"/>
+                  <text x="652" y="82" class="node-index">DOMAIN 02</text>
+                  <g transform="translate(828 68)" fill="none" stroke="#0b6b5f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="10" cy="10" r="7.5"/>
+                    <path d="M2.5 10h15M10 2.5c2 2 3.2 4.6 3.2 7.5S12 15.5 10 17.5C8 15.5 6.8 12.9 6.8 10S8 4.5 10 2.5Z"/>
+                  </g>
+                  <text x="652" y="106" class="node-title">PUBLIC</text>
+                  <text x="652" y="128" class="node-sub" data-i18n="zone.public.short">公网管理面与一次性配对</text>
+                  <text x="652" y="154" class="node-meta">/pair-web#k=...</text>
+                </g>
+
+                <g class="topo-node" data-zone-node="visitor" tabindex="0" role="button" aria-pressed="false" aria-label="Visitor 受限访客域">
+                  <rect class="node-aura" x="20" y="372" width="252" height="136" rx="18" fill="#0b6b5f" fill-opacity=".07"/>
+                  <rect class="node-focus" x="18" y="370" width="256" height="140" rx="19" fill="none" stroke="transparent" stroke-width="2.5"/>
+                  <rect class="node-frame" x="24" y="376" width="244" height="128" rx="14" fill="#ffffff" stroke="#d4d8dd" stroke-width="1.4"/>
+                  <text x="44" y="400" class="node-index">DOMAIN 03</text>
+                  <g transform="translate(220 386)" fill="none" stroke="#0b6b5f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M2 10s3.2-5.5 8-5.5S18 10 18 10s-3.2 5.5-8 5.5S2 10 2 10Z"/>
+                    <circle cx="10" cy="10" r="2.4"/>
+                  </g>
+                  <text x="44" y="424" class="node-title">VISITOR</text>
+                  <text x="44" y="446" class="node-sub" data-i18n="zone.visitor.short">受限访客域</text>
+                  <text x="44" y="472" class="node-meta">/share/{slug} · *.sites.*</text>
+                </g>
+
+                <g class="topo-node" data-zone-node="clients" tabindex="0" role="button" aria-pressed="false" aria-label="Clients 离线桌面与 AI Agent">
+                  <rect class="node-aura" x="628" y="372" width="252" height="136" rx="18" fill="#0b6b5f" fill-opacity=".07"/>
+                  <rect class="node-focus" x="626" y="370" width="256" height="140" rx="19" fill="none" stroke="transparent" stroke-width="2.5"/>
+                  <rect class="node-frame" x="632" y="376" width="244" height="128" rx="14" fill="#ffffff" stroke="#d4d8dd" stroke-width="1.4"/>
+                  <text x="652" y="400" class="node-index">DOMAIN 04</text>
+                  <g transform="translate(828 386)" fill="none" stroke="#0b6b5f" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2" y="3" width="16" height="14" rx="2.5"/>
+                    <path d="m6 8 3 2.5L6 13M11 13h3.5"/>
+                  </g>
+                  <text x="652" y="424" class="node-title">CLIENTS</text>
+                  <text x="652" y="446" class="node-sub" data-i18n="zone.clients.short">离线桌面与 AI Agent</text>
+                  <text x="652" y="472" class="node-meta">SQLCipher · /mcp</text>
+                </g>
+              </svg>
+            </div>
+
+            <p class="topo-hint">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/>
+                <circle cx="12" cy="12" r="3.2"/>
+              </svg>
+              <span data-i18n="topo.hint">点击或聚焦任意节点即可切换检视目标；窄屏下可左右滑动拓扑图，或使用下方区域按钮。</span>
+            </p>
+
+            <div class="zone-selector" role="group" aria-label="选择安全区域" data-i18n-aria="topo.selectorAria">
+              <button type="button" class="zone-tab" data-zone="loopback" aria-pressed="true">
+                <span class="zone-tab-num">01</span>
+                <span class="zone-tab-name" data-i18n="zone.loopback.name">本机直连工作台</span>
+                <span class="zone-tab-meta">127.0.0.1 / ::1</span>
+              </button>
+              <button type="button" class="zone-tab" data-zone="public" aria-pressed="false">
+                <span class="zone-tab-num">02</span>
+                <span class="zone-tab-name" data-i18n="zone.public.name">公网管理面与配对</span>
+                <span class="zone-tab-meta">HTTPS · /pair-web</span>
+              </button>
+              <button type="button" class="zone-tab" data-zone="visitor" aria-pressed="false">
+                <span class="zone-tab-num">03</span>
+                <span class="zone-tab-name" data-i18n="zone.visitor.name">受限访客域</span>
+                <span class="zone-tab-meta">/share · /s/* · *.sites.*</span>
+              </button>
+              <button type="button" class="zone-tab" data-zone="clients" aria-pressed="false">
+                <span class="zone-tab-num">04</span>
+                <span class="zone-tab-name" data-i18n="zone.clients.name">离线桌面与 AI Agent</span>
+                <span class="zone-tab-meta">SQLCipher · /mcp</span>
+              </button>
+            </div>
+          </div>
+
+          <aside class="inspector" id="inspector" aria-labelledby="inspector-title">
+            <div class="inspector-head">
+              <div class="inspector-emblem" aria-hidden="true">
+                <span class="emblem-icon" data-emblem="loopback">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4.5" width="18" height="12" rx="2"/>
+                    <path d="M8 20.5h8M12 16.5v4"/>
+                  </svg>
+                </span>
+                <span class="emblem-icon" data-emblem="public">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="8.5"/>
+                    <path d="M3.5 12h17M12 3.5c2.4 2.3 3.7 5.2 3.7 8.5s-1.3 6.2-3.7 8.5c-2.4-2.3-3.7-5.2-3.7-8.5S9.6 5.8 12 3.5Z"/>
+                  </svg>
+                </span>
+                <span class="emblem-icon" data-emblem="visitor">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/>
+                    <circle cx="12" cy="12" r="3"/>
+                  </svg>
+                </span>
+                <span class="emblem-icon" data-emblem="clients">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="2.5"/>
+                    <path d="m7.5 9.5 3 2.5-3 2.5M12.5 15h4"/>
+                  </svg>
+                </span>
+              </div>
+              <div class="inspector-heading">
+                <p class="inspector-kicker" id="inspector-kicker">TRUST DOMAIN 01 / 04</p>
+                <h3 id="inspector-title">本机直连工作台</h3>
+                <p class="inspector-sub" id="inspector-sub">Local Direct Workbench</p>
+              </div>
+            </div>
+
+            <div class="trust-axis" aria-label="信任轴" data-i18n-aria="inspector.axisAria">
+              <span class="axis-item" data-axis="loopback"><i aria-hidden="true"></i><span data-i18n="axis.loopback">本机直连</span></span>
+              <span class="axis-item" data-axis="public"><i aria-hidden="true"></i><span data-i18n="axis.public">一次性配对</span></span>
+              <span class="axis-item" data-axis="visitor"><i aria-hidden="true"></i><span data-i18n="axis.visitor">只读访客</span></span>
+              <span class="axis-item" data-axis="clients"><i aria-hidden="true"></i><span data-i18n="axis.clients">委托客户端</span></span>
+            </div>
+
+            <dl class="inspector-facts">
+              <div class="fact">
+                <dt>
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3 4.5 6v5.2c0 4.4 3 8.3 7.5 9.8 4.5-1.5 7.5-5.4 7.5-9.8V6L12 3Z"/>
+                    <path d="m8.7 12.2 2.2 2.2 4.4-4.6"/>
+                  </svg>
+                  <span data-i18n="inspector.trustLabel">信任等级</span>
+                </dt>
+                <dd><p class="trust-value" id="inspector-trust">高信任 · 仅限直连回环</p></dd>
+              </div>
+              <div class="fact">
+                <dt>
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="15" r="4"/>
+                    <path d="m10.85 12.15 7.4-7.4M16.5 6.5l2.2 2.2M14.2 8.8l2.2 2.2"/>
+                  </svg>
+                  <span data-i18n="inspector.authLabel">认证凭据</span>
+                </dt>
+                <dd><p class="fact-text" id="inspector-auth">PersonalLocal 免密引导仅对已验证的直连回环浏览器生效；会话使用 Host-only 的 cairn_session 与 cairn_csrf。</p></dd>
+              </div>
+              <div class="fact">
+                <dt>
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m12 3 9 5-9 5-9-5 9-5Z"/>
+                    <path d="m3 12 9 5 9-5M3 16l9 5 9-5"/>
+                  </svg>
+                  <span data-i18n="inspector.rulesLabel">剥离 / 隔离规则</span>
+                </dt>
+                <dd><ul class="fact-list" id="inspector-rules"></ul></dd>
+              </div>
+              <div class="fact">
+                <dt>
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 4 2.8 19.5h18.4L12 4Z"/>
+                    <path d="M12 9.5v4.5M12 17h.01"/>
+                  </svg>
+                  <span data-i18n="inspector.threatsLabel">缓解威胁</span>
+                </dt>
+                <dd><ul class="chip-list" id="inspector-threats"></ul></dd>
+              </div>
+              <div class="fact">
+                <dt>
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 7h16M4 12h9M4 17h13"/>
+                    <path d="m16 10 3 2.5-3 2.5"/>
+                  </svg>
+                  <span data-i18n="inspector.routesLabel">关键路由与标识符</span>
+                </dt>
+                <dd>
+                  <ul class="route-list" id="inspector-routes"></ul>
+                  <ul class="id-list" id="inspector-ids"></ul>
+                </dd>
+              </div>
+            </dl>
+            <p class="visually-hidden" id="zone-status" role="status" aria-live="polite"></p>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section id="simulator" class="section section-dark simulator-section">
+      <div class="sim-contours" aria-hidden="true"></div>
+      <div class="container">
+        <div class="section-head">
+          <p class="section-index">02</p>
+          <div>
+            <p class="kicker kicker-dark" data-i18n="sim.kicker">DEPLOYMENT SIMULATOR · 部署形态</p>
+            <h2 data-i18n="sim.title">同一套边界，三种暴露面</h2>
+            <p class="section-lead" data-i18n="sim.lead">切换部署形态，实时查看七项安全态势与生效配置如何收紧或放开；复制按钮会带走当前形态的环境变量示例。</p>
+          </div>
+        </div>
+
+        <div class="mode-tabs" role="group" aria-label="选择部署形态" data-i18n-aria="sim.modesAria">
+          <button type="button" class="mode-tab" data-mode="loopback" aria-pressed="true">
+            <span class="mode-tab-icon">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4.5" width="18" height="12" rx="2"/>
+                <path d="M8 20.5h8M12 16.5v4"/>
+              </svg>
+            </span>
+            <span class="mode-tab-text">
+              <span class="mode-tab-index">MODE 01</span>
+              <strong data-i18n="mode.loopback.name">本机回环</strong>
+              <small data-i18n="mode.loopback.sub">127.0.0.1 / ::1 · 单机直连</small>
+            </span>
+          </button>
+          <button type="button" class="mode-tab" data-mode="lan" aria-pressed="false">
+            <span class="mode-tab-icon">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="6" rx="2"/>
+                <rect x="3" y="14" width="18" height="6" rx="2"/>
+                <path d="M7 7h.01M7 17h.01M11 7h6M11 17h6"/>
+              </svg>
+            </span>
+            <span class="mode-tab-text">
+              <span class="mode-tab-index">MODE 02</span>
+              <strong data-i18n="mode.lan.name">局域网 / NAS</strong>
+              <small data-i18n="mode.lan.sub">显式私网 HTTP · 配对访问</small>
+            </span>
+          </button>
+          <button type="button" class="mode-tab" data-mode="public" aria-pressed="false">
+            <span class="mode-tab-icon">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="8.5"/>
+                <path d="M3.5 12h17M12 3.5c2.4 2.3 3.7 5.2 3.7 8.5s-1.3 6.2-3.7 8.5c-2.4-2.3-3.7-5.2-3.7-8.5S9.6 5.8 12 3.5Z"/>
+              </svg>
+            </span>
+            <span class="mode-tab-text">
+              <span class="mode-tab-index">MODE 03</span>
+              <strong data-i18n="mode.public.name">公网 HTTPS 反代</strong>
+              <small data-i18n="mode.public.sub">独立站点域 · 默认拒绝</small>
+            </span>
+          </button>
+        </div>
+
+        <div class="sim-grid">
+          <div class="matrix-card">
+            <div class="card-head">
+              <div>
+                <p class="card-kicker">SECURITY POSTURE</p>
+                <h3 data-i18n="sim.matrixTitle">安全态势矩阵</h3>
+              </div>
+              <p class="matrix-summary" id="sim-summary">暴露面：仅本机回环 · 无公网入口</p>
+            </div>
+            <div class="table-wrap" role="region" aria-label="安全态势矩阵，可横向滚动" data-i18n-aria="sim.tableAria" tabindex="0">
+              <table class="posture-table">
+                <thead>
+                  <tr>
+                    <th scope="col" data-i18n="sim.colDimension">安全维度</th>
+                    <th scope="col" data-i18n="sim.colStatus">状态</th>
+                    <th scope="col" data-i18n="sim.colPolicy">当前生效策略</th>
+                  </tr>
+                </thead>
+                <tbody id="sim-matrix-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="sim-code-card">
+            <div class="code-head">
+              <div class="code-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+              <span class="code-title">deploy/.env <span class="code-sep">·</span> <span id="sim-code-label">本机回环</span></span>
+              <button type="button" class="copy-btn" id="sim-copy" aria-label="复制当前部署配置" data-i18n-aria="sim.copyAria">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="11" height="11" rx="2"/>
+                  <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                </svg>
+                <span data-i18n="sim.copy">复制配置</span>
+              </button>
+            </div>
+            <pre class="sim-code-pre" tabindex="0" aria-labelledby="sim-code-label"><code id="sim-code"></code></pre>
+            <div class="code-foot">
+              <p class="copy-status" id="sim-copy-status" role="status" aria-live="polite"></p>
+              <p class="code-note" id="sim-note">单机桌面或同机服务端：回环直连可享 PersonalLocal 免密引导，也可随时开启强制配对。</p>
+            </div>
+          </div>
+        </div>
+        <p class="visually-hidden" id="sim-status" role="status" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <section id="pipeline" class="section pipeline-section">
+      <div class="container">
+        <div class="section-head">
+          <p class="section-index">03</p>
+          <div>
+            <p class="kicker" data-i18n="pipe.kicker">GATE WALKTHROUGH · 请求安全闸门</p>
+            <h2 data-i18n="pipe.title">沿着请求，逐闸走完安全路径</h2>
+            <p class="section-lead" data-i18n="pipe.lead">选择「一次性浏览器配对」或「只读分享与站点隔离」，点击步骤或使用上一步 / 下一步 / 自动播放，查看每一道闸门的动作、关键请求与响应安全头，以及被剥离或阻断的内容。</p>
+          </div>
+        </div>
+
+        <div class="pipeline-layout">
+          <div class="pipeline-rail">
+            <div class="flow-switch" role="group" aria-label="选择演练场景" data-i18n-aria="pipe.flowAria">
+              <button type="button" class="flow-btn" data-flow="pair-web" aria-pressed="true">
+                <span class="flow-btn-icon">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="8" cy="15" r="4"/>
+                    <path d="m10.85 12.15 7.4-7.4M16.5 6.5l2.2 2.2M14.2 8.8l2.2 2.2"/>
+                  </svg>
+                </span>
+                <span class="flow-btn-text">
+                  <span class="flow-btn-index">FLOW 01</span>
+                  <strong data-i18n="flow.pair.name">一次性浏览器配对</strong>
+                  <small data-i18n="flow.pair.sub">/pair-web#k=... → HttpOnly 会话</small>
+                </span>
+              </button>
+              <button type="button" class="flow-btn" data-flow="share-site" aria-pressed="false">
+                <span class="flow-btn-icon">
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m12 3 9 5-9 5-9-5 9-5Z"/>
+                    <path d="m3 12 9 5 9-5M3 16l9 5 9-5"/>
+                  </svg>
+                </span>
+                <span class="flow-btn-text">
+                  <span class="flow-btn-index">FLOW 02</span>
+                  <strong data-i18n="flow.share.name">只读分享与站点隔离</strong>
+                  <small data-i18n="flow.share.sub">凭证剥离 → iframe srcdoc → CSP 沙箱</small>
+                </span>
+              </button>
+            </div>
+
+            <p class="rail-label" data-i18n="pipe.stepsTitle">请求路径 · 5 个闸门</p>
+            <ol class="step-list" id="step-list" aria-label="请求闸门步骤" data-i18n-aria="pipe.stepsAria"></ol>
+
+            <div class="pipeline-controls" role="group" aria-label="演练控制" data-i18n-aria="pipe.controlsAria">
+              <button type="button" class="ctrl-btn" id="pipe-prev">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M19 12H5M11 6l-6 6 6 6"/>
+                </svg>
+                <span data-i18n="pipe.prev">上一步</span>
+              </button>
+              <button type="button" class="ctrl-btn ctrl-next" id="pipe-next">
+                <span data-i18n="pipe.next">下一步</span>
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M5 12h14M13 6l6 6-6 6"/>
+                </svg>
+              </button>
+              <button type="button" class="ctrl-btn ctrl-play" id="pipe-play" aria-pressed="false">
+                <span class="play-icon">
+                  <svg class="icon-play" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M8 5.5v13l10-6.5-10-6.5Z"/>
+                  </svg>
+                  <svg class="icon-pause" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M8 5v14M16 5v14"/>
+                  </svg>
+                </span>
+                <span id="pipe-play-label" data-i18n="pipe.autoPlay">自动播放</span>
+              </button>
+            </div>
+            <p class="pipeline-status" id="pipeline-status" role="status" aria-live="polite"></p>
+          </div>
+
+          <div class="gate-console" id="gate-console" data-active-step="0">
+            <div class="gate-top">
+              <div class="gate-meta">
+                <span class="gate-badge" id="gate-badge">GATE 01 / 05</span>
+                <span class="gate-flow" id="gate-flow">PAIR-WEB</span>
+              </div>
+              <h3 class="gate-title" id="gate-title">打开配对链接</h3>
+              <p class="gate-action" id="gate-action">浏览器打开 /pair-web#k=...，一次性密钥仅停留在 URL Fragment，不会随请求发送到服务端。</p>
+              <div class="gate-progress" aria-hidden="true"><span class="gate-progress-fill"></span></div>
+            </div>
+            <div class="gate-body">
+              <div class="gate-block">
+                <h4>
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m5 7 5 5-5 5M12 17h7"/>
+                  </svg>
+                  <span data-i18n="pipe.request">请求</span>
+                </h4>
+                <div class="req-line"><span class="http-method" id="gate-method">GET</span><code id="gate-path">/pair-web#k=&lt;one-time-key&gt;</code></div>
+                <ul class="header-list" id="gate-req-headers"></ul>
+              </div>
+              <div class="gate-block">
+                <h4>
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3 4.5 6v5.2c0 4.4 3 8.3 7.5 9.8 4.5-1.5 7.5-5.4 7.5-9.8V6L12 3Z"/>
+                    <path d="m8.7 12.2 2.2 2.2 4.4-4.6"/>
+                  </svg>
+                  <span data-i18n="pipe.response">响应安全头</span>
+                </h4>
+                <ul class="header-list header-list-resp" id="gate-resp-headers"></ul>
+              </div>
+              <div class="gate-block gate-strip" id="gate-strip-block">
+                <h4>
+                  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="m12 3 9 5-9 5-9-5 9-5Z"/>
+                    <path d="m3 12 9 5 9-5M3 16l9 5 9-5"/>
+                  </svg>
+                  <span data-i18n="pipe.stripped">剥离与阻断</span>
+                </h4>
+                <ul class="strip-list" id="gate-stripped"></ul>
+              </div>
+              <p class="gate-note" id="gate-note">未配对访问管理面只会拿到零数据引导壳页，不返回工作区名称、最近文档或凭据。</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand">
+        <img src="assets/cairn-inverse.svg" alt="Cairn" width="102" height="30">
+        <p data-i18n="footer.tagline">把分散的笔记、站点与待办，叠成只属于你的路标。</p>
+        <p class="footer-stack">.NET 10 · PostgreSQL 18 · Vue 3 · Tauri 2 · Rust</p>
+      </div>
+
+      <div class="footer-links">
+        <a href="index.html" data-i18n="nav.home">返回首页</a>
+        <a href="#topology" data-i18n="nav.topology">安全拓扑</a>
+        <a href="#simulator" data-i18n="nav.simulator">隔离模拟器</a>
+        <a href="#pipeline" data-i18n="nav.pipeline">请求闸门</a>
+      </div>
+
+      <div class="footer-lang">
+        <p class="footer-lang-label" data-i18n="footer.langLabel">语言 / Language</p>
+        <div class="lang-switch lang-switch-dark" role="group" aria-label="语言切换" data-i18n-aria="lang.label">
+          <button type="button" class="lang-btn" data-lang="zh" aria-pressed="true">中</button>
+          <button type="button" class="lang-btn" data-lang="en" aria-pressed="false">EN</button>
+        </div>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

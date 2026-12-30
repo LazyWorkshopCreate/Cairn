@@ -738,6 +738,7 @@ async function visit() {
         </div>
         <div v-else-if="tab === 'releases'" class="site-tab-content">
           <section class="site-card">
+            <p class="form-hint">机密关联只在私有侧栏显示。发布前请检查上传文件中的明文。</p>
             <div class="site-card-heading"><h3>发布与历史版本</h3><button v-if="selected.currentReleaseId" class="text-button" :disabled="busy" @click="visit">打开站点 ↗</button></div>
             <div class="site-publish-actions">
               <button v-if="canPublish" type="button" class="primary-button" :disabled="busy" @click="uploadInput?.click()">

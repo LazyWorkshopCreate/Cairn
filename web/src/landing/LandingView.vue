@@ -41,11 +41,13 @@ const props = defineProps<{
   providers?: BrowserAuthProvider[]
   canBootstrap: boolean
   canonicalOrigin?: string
+  demoStudioEnabled?: boolean
 }>()
 
 const emit = defineEmits<{
   'enter-workbench': []
   'open-login': []
+  'open-demo-studio': []
   bootstrap: []
 }>()
 
@@ -339,6 +341,10 @@ onBeforeUnmount(() => {
                   {{ copy.ctaExploreWorkbench }}
                 </a>
               </template>
+              <a v-if="demoStudioEnabled" class="btn btn-text demo-studio-cta" href="/demo/studio"
+                @click.prevent="emit('open-demo-studio')">
+                {{ copy.ctaDemoStudio }}
+              </a>
             </div>
             <ul class="hero-meta" :aria-label="copy.heroMetaLabel">
               <li>{{ copy.heroMeta1 }}</li>

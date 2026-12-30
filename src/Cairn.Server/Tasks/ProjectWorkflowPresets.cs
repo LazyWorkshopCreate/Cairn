@@ -88,8 +88,8 @@ public static class ProjectWorkflowPresets
     public static readonly WorkflowPresetInfo[] All =
     [
         new(DefaultFourStateKey, "标准四态（默认）", "兼容既有四态自由流转：待办、进行中、已完成、已取消；取消任务需填原因。", DefaultFourState),
-        new(StrictFourStateKey, "规范四态（防跳步）", "禁止从待办直接跳过进行中完成；退回、取消与重开须填原因，仅项目所有者可重开。", StrictFourState),
-        new(DevReviewSixStateKey, "研发交付流程", "待办 → 进行中 → 待评审 → 测试中 → 已完成，支持阻塞态与打回附言，验收完成与重开限项目所有者。", DevReviewSixState)
+        new(StrictFourStateKey, "规范四态（防跳步）", "禁止从待办直接跳过进行中完成；退回、取消与重开须填原因，防止误操作。", StrictFourState),
+        new(DevReviewSixStateKey, "研发交付流程", "待办 → 进行中 → 待评审 → 测试中 → 已完成，支持阻塞态与打回附言，适合完整自检与交付流转。", DevReviewSixState)
     ];
 
     public static WorkflowPresetInfo? TryGet(string? presetKey) =>

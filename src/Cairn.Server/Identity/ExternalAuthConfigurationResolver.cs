@@ -83,7 +83,7 @@ internal sealed class ExternalAuthConfigurationResolver(
     CairnDbContext db,
     PersonalAuthOptions auth,
     ExternalAuthSecretProtector protector,
-    IConfiguration configuration)
+    IConfiguration configuration, Vault.VaultPolicy? vault = null)
 {
     private ResolvedExternalAuthConfig? cached;
     private readonly bool disableDb = configuration.GetValue("CAIRN_DISABLE_DB_EXTERNAL_AUTH", false);
@@ -216,7 +216,7 @@ internal sealed class ExternalAuthConfigurationResolver(
             HostManagedPolicy: hostManagedPolicy,
             EffectiveAllowLocalLoopbackWithoutLogin: effectiveAllowLoopback,
             StoredAllowLocalLoopbackWithoutLogin: storedAllowLoopback,
-            LoopbackRequirePairing: auth.LoopbackRequirePairing,
+            LoopbackRequirePairing: auth.LoopbackRequirePairing || vault?.Current.RequirePairing == true,
             DisableDbExternalAuth: disableDb,
             AllProviders: allProviders,
             PublicProviders: publicProviders,

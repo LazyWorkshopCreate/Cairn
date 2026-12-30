@@ -12,7 +12,7 @@ internal sealed class LiveCairn : IAsyncDisposable
     private readonly Task<string> stdout;
     private readonly Task<string> stderr;
     internal HttpClient Client { get; }
-    internal string? Csrf { get; private set; }
+    internal string? Csrf { get; set; }
 
     private LiveCairn(Process process, int port)
     {

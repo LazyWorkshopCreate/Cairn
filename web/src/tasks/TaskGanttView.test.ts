@@ -200,7 +200,7 @@ describe('TaskGanttView (TV2-4)', () => {
     expect(root.textContent).toContain('仅截止日')
     expect(root.textContent).toContain('1 项逾期')
     expect(root.textContent).toContain('并行 3 天')
-    expect(root.textContent).toContain('1 项需改派')
+    expect(root.textContent).not.toContain('需' + '改派')
     expect(root.textContent).toContain('当前时间窗仅展示前 2 项（共 205 项任务）')
     // Cross-window clipping arrows on Lin Chen's personal span summary bar
     const summaryBars = root.querySelectorAll('.summary-bar')

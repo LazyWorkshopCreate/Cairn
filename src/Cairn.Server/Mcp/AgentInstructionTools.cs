@@ -11,7 +11,7 @@ public sealed class AgentInstructionTools(ResourceAgentInstructionService instru
     McpRequestContext ctx)
 {
     [McpServerTool(Name = "resource_agent_instructions_get", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Read the resource's Markdown Agent instructions before making changes. Projects include visible ancestor rules. Direct sessions allow Admin or Owner edits; guarded delegated sessions reflect Owner-only write eligibility via canEdit."
+    [Description("Read the resource's Markdown Agent instructions before making changes. Projects include inherited ancestor rules. Write eligibility for the current session or token is reflected via canEdit."
         + CairnAccessPolicy.ReadHint)]
     public async Task<AgentInstructionDocument> Get(
         [Description("workspace, project, or site.")] string resourceKind, Guid resourceId, CancellationToken ct = default)
@@ -42,7 +42,7 @@ public sealed class AgentInstructionTools(ResourceAgentInstructionService instru
 
     [McpServerTool(Name = "agent_rule_template_list", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
     [Description("Browse enabled Agent rule templates, or provide one templateId or built-in templateKey to read the full Markdown."
-        + " Template managers can include disabled templates and deleted built-in tombstones.")]
+        + " Write-scope owner sessions can include disabled templates and deleted built-in tombstones.")]
     public async Task<object> ListTemplates(string? resourceKind = null, string? category = null, string? q = null,
         int page = 1, int pageSize = 50, Guid? templateId = null, string? templateKey = null,
         bool includeContent = false, bool includeDisabled = false, bool includeDeletedBuiltIns = false,
@@ -87,7 +87,7 @@ public sealed class AgentInstructionTools(ResourceAgentInstructionService instru
     }
 
     [McpServerTool(Name = "agent_rule_template_delete", ReadOnly = false, Destructive = true, Idempotent = true, OpenWorld = false)]
-    [Description("Soft-delete an Agent rule template using its current ifMatch. Requires template management permission.")]
+    [Description("Soft-delete an Agent rule template using its current ifMatch. Requires owner write permission.")]
     public async Task<object> DeleteTemplate(Guid templateId, string? ifMatch = null, CancellationToken ct = default)
     {
         var result = await templates.DeleteAsync(ctx.RequireAuthorizationSubject(), templateId, ifMatch, ct);

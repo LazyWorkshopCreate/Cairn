@@ -30,6 +30,7 @@ export interface LandingDict {
   ctaLocalRecovery: string
   ctaLocalWorkbench: string
   ctaExploreWorkbench: string
+  ctaDemoStudio: string
   ctaReleases: string
   heroEyebrow: string
   heroTitle: string
@@ -124,10 +125,11 @@ export const LANDING_COPY: Record<LandingLang, LandingDict> = {
     ctaLocalRecovery: '使用本机恢复登录',
     ctaLocalWorkbench: '进入本机工作台',
     ctaExploreWorkbench: '浏览工作台',
+    ctaDemoStudio: '交互式工作台示例',
     ctaReleases: '查看版本发布 ↗',
     heroEyebrow: '单所有者 · 自托管 · 本地优先',
     heroTitle: '一座只属于你的个人知识、站点与任务工作台',
-    heroLead: '像山径上的路标石堆一样清晰、稳固。没有多租户、组织矩阵与客服门户负担——将 64 层知识库、受控静态站点发布、任务台账与 CLI / MCP Agent 协作收进你亲自掌控的服务器与设备。',
+    heroLead: '像山径上的路标石堆一样清晰、稳固。专为唯一所有者打造——将 64 层知识库、受控静态站点发布、任务台账与 CLI / MCP Agent 协作收进你亲自掌控的服务器与设备。',
     heroMetaLabel: '关键特性',
     heroMeta1: '无账密登录 · 一次性配对',
     heroMeta2: '桌面 SQLCipher 离线读写',
@@ -192,7 +194,7 @@ export const LANDING_COPY: Record<LandingLang, LandingDict> = {
       '分享正文位于无脚本 iframe srcdoc，零管理导航泄露',
     ],
     capTitle: '三块路标石，撑起个人数字工作区',
-    capLead: '围绕唯一所有者设计的完整闭环，无冗余权限矩阵，但保留高效整理、发布与交付所需的全部专业能力。',
+    capLead: '围绕唯一所有者设计的完整闭环，集齐高效整理、发布与交付所需的全部专业能力。',
     capKnowledgeTitle: '知识库与三级分享',
     capKnowledgeDesc: '多个人空间、64 层文档树、CodeMirror 6 与 Mermaid / KaTeX、自托管 PDF.js、版本 Diff 与恢复、划词批注，以及确定性本地分块检索。',
     capKnowledgeTags: ['多空间', '三级分享', 'PDF.js 沙箱', '离线同步'],
@@ -283,10 +285,11 @@ export const LANDING_COPY: Record<LandingLang, LandingDict> = {
     ctaLocalRecovery: 'Local recovery sign-in',
     ctaLocalWorkbench: 'Open local workbench',
     ctaExploreWorkbench: 'Explore Workbench',
+    ctaDemoStudio: 'Interactive Studio Demo',
     ctaReleases: 'View Releases ↗',
     heroEyebrow: 'Single-owner · Self-hosted · Local-first',
     heroTitle: 'A personal workspace for your knowledge, sites, and tasks',
-    heroLead: 'Clear and steady like trail-side stacked stones. Free from multi-tenant matrices and enterprise portals — bring a 64-level knowledge base, isolated static site hosting, task ledgers, and CLI / MCP Agent workflows onto servers and devices you control.',
+    heroLead: 'Clear and steady like trail-side stacked stones. Built for a single owner — bring a 64-level knowledge base, isolated static site hosting, task ledgers, and CLI / MCP Agent workflows onto servers and devices you control.',
     heroMetaLabel: 'Key traits',
     heroMeta1: 'Zero password forms · One-time pairing',
     heroMeta2: 'SQLCipher offline desktop sync',
@@ -351,7 +354,7 @@ export const LANDING_COPY: Record<LandingLang, LandingDict> = {
       'Scriptless iframe srcdoc rendering with zero owner navigation leaked',
     ],
     capTitle: 'Three stacked pillars for a personal workspace',
-    capLead: 'Purpose-built around a single owner: no bloated role matrices, yet retaining the full publishing, organizing, and delivery toolkit.',
+    capLead: 'Purpose-built around a single owner, uniting the full publishing, organizing, and delivery toolkit.',
     capKnowledgeTitle: 'Knowledge & 3-Level Sharing',
     capKnowledgeDesc: 'Multi-workspace 64-level trees, CodeMirror 6 with Mermaid / KaTeX, self-hosted PDF.js, revision diff & restore, inline annotations, and deterministic local chunk indexing.',
     capKnowledgeTags: ['Multi-workspace', '3-level share', 'PDF.js sandbox', 'Offline sync'],

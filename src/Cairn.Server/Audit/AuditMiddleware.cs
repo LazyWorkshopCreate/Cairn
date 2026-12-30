@@ -17,7 +17,7 @@ internal sealed class AuditMiddleware(RequestDelegate next)
     public async Task InvokeAsync(HttpContext context, AuditJournal journal, TimeProvider clock, WriteFreeze freeze)
     {
         var request = context.Request;
-        if (!request.Path.StartsWithSegments("/v1") && !request.Path.StartsWithSegments("/mcp")
+        if (request.Path.StartsWithSegments("/v1/vault") || !request.Path.StartsWithSegments("/v1") && !request.Path.StartsWithSegments("/mcp")
             && !request.Path.StartsWithSegments("/share") && !request.Path.StartsWithSegments("/s")
             && !request.Path.StartsWithSegments("/p"))
         {

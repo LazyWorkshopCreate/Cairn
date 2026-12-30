@@ -53,7 +53,7 @@ it('moves a single tablist in and out of the rail without resetting the pairing 
   name.dispatchEvent(new Event('input'))
   const tabs = rail.querySelectorAll<HTMLButtonElement>('[role=tab]')
   expect(Array.from(tabs, button => button.textContent)).toEqual([
-    '连接与配对', '登录与认证', '已配对设备', '浏览器会话', 'MCP 令牌', '分享链接', 'Agent 规则模板',
+    '连接与配对', '登录与认证', '已配对设备', '浏览器会话', '机密库', 'MCP 令牌', '分享链接', 'Agent 规则模板',
   ])
   tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }))
   expect(document.activeElement).toBe(tabs[1])
@@ -67,7 +67,7 @@ it('moves a single tablist in and out of the rail without resetting the pairing 
   await nextTick()
   expect(root.querySelector('[role=tablist]')?.getAttribute('aria-orientation')).toBe('horizontal')
   tabs[0]!.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))
-  expect(document.activeElement).toBe(tabs[6])
+  expect(document.activeElement).toBe(tabs[7])
   layoutState.level = 'wide'
   await nextTick()
   expect(rail.querySelector('[role=tab]')).toBe(tabs[0])
@@ -214,5 +214,146 @@ it('initializes auth tab synchronously from query without wasted connection requ
     expect(request.mock.calls.some(([path]) => path === '/v1/auth/web-sessions')).toBe(true)
   } finally {
     window.history.replaceState(null, '', prevUrl)
+  }
+})
+
+it('filters and searches shares, then writes back an edited share in place', async () => {
+  const root = mount()
+  await vi.waitFor(() => expect(root.querySelector('#pairing-name')).not.toBeNull())
+  const shares = [
+    { id: 'share-active', url: '/share/active-slug', workspaceId: 'w1', fileNodeId: 'n1',
+      workspaceName: '研究空间', nodeName: '指南.md', scope: 'page', label: '发布说明',
+      codeVersion: 1, updatedAt: null, createdAt: '2026-01-01T00:00:00Z', expiresAt: '2099-01-01T00:00:00Z',
+      pausedAt: null, disabledAt: null, requiresCode: false, includeSubpages: false },
+    { id: 'share-active-2', url: '/share/second-slug', workspaceId: 'w1', fileNodeId: 'n2',
+      workspaceName: '个人笔记', nodeName: '', scope: 'workspace', label: '',
+      codeVersion: 1, updatedAt: null, createdAt: '2026-01-02T00:00:00Z', expiresAt: null,
+      pausedAt: null, disabledAt: null, requiresCode: true, includeSubpages: true },
+    { id: 'share-paused', url: '/share/paused-slug', workspaceId: 'w1', fileNodeId: 'n3',
+      workspaceName: '研究空间', nodeName: '草稿.md', scope: 'subtree', label: '暂停中',
+      codeVersion: 1, updatedAt: null, createdAt: '2026-01-03T00:00:00Z', expiresAt: null,
+      pausedAt: '2026-02-01T00:00:00Z', disabledAt: null, requiresCode: false, includeSubpages: true },
+    { id: 'share-expired', url: '/share/expired-slug', workspaceId: 'w1', fileNodeId: 'n4',
+      workspaceName: '研究空间', nodeName: '旧页.md', scope: 'page', label: '',
+      codeVersion: 1, updatedAt: null, createdAt: '2026-01-04T00:00:00Z', expiresAt: '2020-01-01T00:00:00Z',
+      pausedAt: null, disabledAt: null, requiresCode: false, includeSubpages: false },
+    { id: 'share-disabled', url: '/share/disabled-slug', workspaceId: 'w1', fileNodeId: 'n5',
+      workspaceName: '归档', nodeName: '归档.md', scope: 'page', label: '已下线',
+      codeVersion: 1, updatedAt: null, createdAt: '2026-01-05T00:00:00Z', expiresAt: null,
+      pausedAt: null, disabledAt: '2026-02-01T00:00:00Z', requiresCode: false, includeSubpages: false },
+  ]
+  request.mockImplementation(async (path, options) => {
+    if (path === '/v1/shares') return shares
+    if (path === '/v1/shares/share-active' && options?.method === 'PATCH') {
+      return { ...shares[0], label: '新标签', codeVersion: 2 }
+    }
+    return {}
+  })
+  root.querySelector<HTMLButtonElement>('#settings-tab-shares')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('研究空间'))
+  await vi.waitFor(() => expect(root.querySelectorAll('.settings-row')).toHaveLength(5))
+  expect(root.textContent).toContain('全部 (5)')
+  expect(root.textContent).toContain('生效中 (2)')
+  expect(root.textContent).toContain('已暂停 (1)')
+  expect(root.textContent).toContain('已过期 (1)')
+  expect(root.textContent).toContain('已禁用 (1)')
+  expect(root.textContent).toContain('发布说明')
+  expect(root.textContent).toContain('指南.md')
+
+  const filterButton = (label: string) => [...root.querySelectorAll<HTMLButtonElement>('.share-filter')]
+    .find(button => button.textContent?.includes(label))!
+  filterButton('已暂停').click()
+  await nextTick()
+  expect(root.querySelectorAll('.settings-row')).toHaveLength(1)
+  expect(root.textContent).toContain('暂停中')
+  filterButton('全部').click()
+  await nextTick()
+  expect(root.querySelectorAll('.settings-row')).toHaveLength(5)
+
+  const search = root.querySelector<HTMLInputElement>('.share-search')!
+  search.value = '指南'
+  search.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(root.querySelectorAll('.settings-row')).toHaveLength(1)
+  search.value = '发布说明'
+  search.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(root.querySelectorAll('.settings-row')).toHaveLength(1)
+  search.value = 'second-slug'
+  search.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(root.querySelectorAll('.settings-row')).toHaveLength(1)
+  search.value = ''
+  search.dispatchEvent(new Event('input'))
+  await nextTick()
+
+  const activeRow = [...root.querySelectorAll<HTMLElement>('.settings-row')]
+    .find(row => row.textContent?.includes('发布说明'))!
+  const editButton = [...activeRow.querySelectorAll<HTMLButtonElement>('button')]
+    .find(button => button.textContent?.trim() === '编辑')!
+  editButton.click()
+  await vi.waitFor(() => expect(document.body.querySelector('[data-testid="share-edit-label"]')).not.toBeNull())
+  const labelInput = document.body.querySelector<HTMLInputElement>('[data-testid="share-edit-label"]')!
+  expect(labelInput.value).toBe('发布说明')
+  labelInput.value = '新标签'
+  labelInput.dispatchEvent(new Event('input'))
+  const saveButton = [...document.body.querySelectorAll<HTMLButtonElement>('.el-dialog button')]
+    .find(button => button.textContent?.trim() === '保存')!
+  saveButton.click()
+  await vi.waitFor(() => expect(request).toHaveBeenCalledWith('/v1/shares/share-active', expect.objectContaining({
+    method: 'PATCH',
+    body: JSON.stringify({
+      label: '新标签', expiryMode: 'keep', durationHours: null, accessCodeMode: 'keep', accessCode: null,
+    }),
+  })))
+  await vi.waitFor(() => expect(root.textContent).toContain('新标签'))
+  await vi.waitFor(() => expect(document.body.querySelector('[data-testid="share-edit-label"]')).toBeNull())
+})
+
+it('reveals the deep-linked vault tab on mount, horizontal resize and selection without moving focus or ancestors', async () => {
+  const previous = location.href
+  const outside = document.createElement('button')
+  document.body.append(outside)
+  outside.focus()
+  layoutState.level = 'compact'
+  window.history.replaceState(null, '', '/settings?tab=vault')
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ state: 'uninitialized', unlocked: false })))
+  let resize: (() => void) | undefined
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(private callback: () => void) {}
+    observe(el: HTMLElement) { if (el.matches('[role=tablist]')) resize = this.callback }
+    disconnect() {}
+  })
+  let width = 390
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.matches('[role=tablist]')) return new DOMRect(10, 30, width, 56)
+    const x = this.id === 'settings-tab-vault' ? 520 : 12
+    return new DOMRect(10 + x - (this.parentElement?.scrollLeft ?? 0), 36, 95.5, 44)
+  })
+  const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView')
+  try {
+    const root = mount()
+    await nextTick()
+    const list = root.querySelector<HTMLElement>('[role=tablist]')!
+    const vault = root.querySelector<HTMLElement>('#settings-tab-vault')!
+    expect(vault.getAttribute('aria-selected')).toBe('true')
+    expect(vault.getBoundingClientRect().right).toBeLessThanOrEqual(list.getBoundingClientRect().right)
+    width = 320
+    resize!()
+    expect(vault.getBoundingClientRect().right).toBeLessThanOrEqual(list.getBoundingClientRect().right)
+    const offset = list.scrollLeft
+    width = 390
+    resize!()
+    expect(list.scrollLeft).toBe(offset)
+    const first = root.querySelector<HTMLButtonElement>('#settings-tab-connection')!
+    first.click()
+    await nextTick()
+    expect(first.getBoundingClientRect().left).toBeGreaterThanOrEqual(list.getBoundingClientRect().left)
+    expect(scroll).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(outside)
+  } finally {
+    scroll.mockRestore()
+    rect.mockRestore()
+    window.history.replaceState(null, '', previous)
   }
 })

@@ -313,6 +313,10 @@ public sealed class ExternalAuthSettingsA3Tests(SharedPostgresFixture postgres)
                 };
                 externalSessionId = extSession.Id;
                 db.WebSessions.Add(extSession);
+                db.Add(new Vault.ConsumerGrant { SessionId = extSession.Id, WorkspaceId = owner.DefaultWorkspaceId,
+                    Generation = 1, Remaining = 3, ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) });
+                db.Add(new Vault.ConsumerGrant { SessionId = (await db.WebSessions.FirstAsync(Ct)).Id,
+                    WorkspaceId = owner.DefaultWorkspaceId, Generation = 2, Remaining = 2, ExpiresAt = DateTimeOffset.UtcNow.AddHours(1) });
 
                 db.ExternalAuthSettings.Add(new ExternalAuthSetting
                 {
@@ -358,6 +362,9 @@ public sealed class ExternalAuthSettingsA3Tests(SharedPostgresFixture postgres)
                 Assert.Equal(2, providerRow.Version);
                 var revokedSession = await db.WebSessions.SingleAsync(s => s.Id == externalSessionId, Ct);
                 Assert.NotNull(revokedSession.RevokedAt);
+                var grants = await db.Set<Vault.ConsumerGrant>().OrderBy(g => g.Generation).ToArrayAsync(Ct);
+                Assert.True(grants[0].Revoked);
+                Assert.False(grants[1].Revoked);
             }
         }
         finally { directory.Delete(recursive: true); }

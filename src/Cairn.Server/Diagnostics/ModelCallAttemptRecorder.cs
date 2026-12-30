@@ -9,12 +9,12 @@ namespace Cairn.Server.Diagnostics;
 internal sealed class ModelCallStorageException() : InvalidOperationException("Model call logging is temporarily unavailable.");
 
 public sealed class ModelCallAttemptRecorder(IServiceScopeFactory scopes, TimeProvider clock, IConfiguration configuration,
-    ILogger<ModelCallAttemptRecorder> logger)
+    ILogger<ModelCallAttemptRecorder> logger, IServiceProvider? services = null)
 {
     internal async Task<TResult> SendAsync<TResult>(ModelCallContext context, string provider, string? model,
         HttpClient client, HttpRequestMessage request, Func<HttpResponseMessage, ModelCallResponse, Task<TResult>> read,
         CancellationToken callerToken, CancellationToken sendToken, int? inputBytes = null, int? audioDurationMs = null,
-        int attemptNo = 1)
+        int attemptNo = 1, Vault.SummaryAdmission? admission = null)
     {
         var attempt = NewAttempt(context, provider, model, inputBytes, audioDurationMs, attemptNo);
         await InsertAsync(attempt, sendToken);
@@ -26,7 +26,10 @@ public sealed class ModelCallAttemptRecorder(IServiceScopeFactory scopes, TimePr
         short? upstreamStatus = null;
         try
         {
-            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, sendToken);
+            using var response = admission == null
+                ? await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, sendToken)
+                : await admission.SendAsync(client, request, sendToken);
+            if (admission?.Managed == true) metadata = new ModelCallResponse(request.Headers.Authorization?.Parameter);
             upstreamStatus = (short)response.StatusCode;
             if ((int)response.StatusCode == 429)
             {
@@ -43,6 +46,13 @@ public sealed class ModelCallAttemptRecorder(IServiceScopeFactory scopes, TimePr
                 error = null;
             }
             return result;
+        }
+        catch (Vault.SummaryDenied denied) when (!denied.Late)
+        {
+            outcome = "skipped_before_send";
+            error = "model_not_configured";
+            attempt.UsageSource = "not_applicable";
+            throw;
         }
         catch (OperationCanceledException)
         {
@@ -113,14 +123,12 @@ public sealed class ModelCallAttemptRecorder(IServiceScopeFactory scopes, TimePr
             SourceAppUserId = context.SourceAppUserId, SourceAppNameSnapshot = SafeName(context.SourceAppName),
             AgentUserId = context.AgentUserId, AgentNameSnapshot = SafeName(context.AgentName),
             OnBehalfOfKind = context.OnBehalfOfKind, OnBehalfOfId = context.OnBehalfOfId,
-            OnBehalfOfNameSnapshot = context.OnBehalfOfKind == "visitor_profile"
-                ? context.OnBehalfOfId is Guid visitor ? $"访客#{visitor:N}"[..11] : null
-                : SafeName(context.OnBehalfOfName),
+            OnBehalfOfNameSnapshot = SafeName(context.OnBehalfOfName),
             IndexRunId = context.IndexRunId, ParentToolOperationId = context.ParentToolOperationId, ToolRound = context.ToolRound,
-            Provider = provider, RequestedModel = ModelCallResponse.SafeModel(model, configuration["DeepSeek:ApiKey"]?.Trim()),
+            Provider = provider, RequestedModel = ModelCallResponse.SafeModel(model, LegacyKey),
             InputBytes = inputBytes,
             AudioDurationMs = audioDurationMs, TraceId = SafeTrace(context.TraceId),
-            UsageSource = context.CallPurpose == "voice_asr" ? "audio_bytes_only" : "not_reported"
+            UsageSource = "not_reported"
         };
     }
 
@@ -156,7 +164,7 @@ public sealed class ModelCallAttemptRecorder(IServiceScopeFactory scopes, TimePr
         var finishedAt = clock.GetUtcNow();
         var finishReason = metadata.FinishReason is "stop" or "length" or "tool_calls" or "content_filter"
             or "function_call" or "insufficient_system_resource" ? metadata.FinishReason : null;
-        var hasUsage = attempt.UsageSource != "audio_bytes_only" && metadata.HasUsage;
+        var hasUsage = metadata.HasUsage;
         try
         {
             await using var scope = scopes.CreateAsyncScope();
@@ -194,9 +202,12 @@ public sealed class ModelCallAttemptRecorder(IServiceScopeFactory scopes, TimePr
                 .SetProperty(row => row.CompletionTokens, (int?)null)
                 .SetProperty(row => row.TotalTokens, (int?)null), ct);
 
+    private string? LegacyKey => services?.GetService<Vault.VaultPolicy>()?.Current.Source is "Disabled" or "VaultManaged"
+        ? null : configuration["DeepSeek:ApiKey"]?.Trim();
+
     private string? SafeName(string? name)
     {
-        var providerKey = configuration["DeepSeek:ApiKey"]?.Trim();
+        var providerKey = LegacyKey;
         if (string.IsNullOrWhiteSpace(name) || name.Contains(".invalid", StringComparison.OrdinalIgnoreCase)
             || name.Contains("://", StringComparison.Ordinal) || name.Contains('?') && name.Contains('=')
             || name.Any(char.IsControl) || !string.IsNullOrEmpty(providerKey) && name.Contains(providerKey, StringComparison.Ordinal))

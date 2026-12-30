@@ -35,7 +35,7 @@ public sealed class DeepSeekSummaryClient(
     IHttpClientFactory clients,
     IConfiguration configuration,
     ModelCallAttemptRecorder recorder,
-    DeepSeekRateGate? rateGate = null)
+    DeepSeekRateGate? rateGate = null, IServiceProvider? services = null)
 {
     // Earlier projections could carry metadata from a different version. Workers rebuild them on policy mismatch.
     public const string PolicyVersion = "deepseek-flash-summary-v3";
@@ -51,14 +51,18 @@ public sealed class DeepSeekSummaryClient(
         ModelCallContext context,
         CancellationToken cancellationToken,
         RawSecurityScanResult? rawScan = null,
-        bool requireExplicitClearance = false)
+        bool requireExplicitClearance = false, Vault.SummaryAdmission? admission = null)
     {
         if (string.IsNullOrWhiteSpace(text))
         {
             throw new ArgumentException("Index text must not be empty.", nameof(text));
         }
-        var apiKey = configuration["DeepSeek:ApiKey"]?.Trim();
-        if (string.IsNullOrWhiteSpace(apiKey))
+        if (admission == null && services?.GetService<Vault.VaultPolicy>() != null) throw new Vault.SummaryDenied();
+        var managed = admission?.Managed == true;
+        if (managed && (rawScan == null || !rawScan.IsComplete || rawScan.HasSignals || rawScan.ToDeterministicAssessment().IsHighRisk))
+            throw new Vault.SummaryDenied();
+        var apiKey = managed ? null : configuration["DeepSeek:ApiKey"]?.Trim();
+        if (!managed && string.IsNullOrWhiteSpace(apiKey))
         {
             await recorder.SkipAsync(context, "deepseek", RequestedModel, "model_not_configured", cancellationToken);
             throw new DeepSeekSummaryException(
@@ -95,22 +99,37 @@ public sealed class DeepSeekSummaryClient(
                 max_tokens = MaxCompletionTokens
             })
         };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        if (managed) request.RequestUri = new Uri("https://api.deepseek.com/chat/completions");
+        else request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
         if (rateGate is not null && !rateGate.TryAcquire(out var waitDelay))
             throw new DeepSeekRateDeferredException(waitDelay);
 
         var inputBytes = (await request.Content.ReadAsByteArrayAsync(cancellationToken)).Length;
         var client = clients.CreateClient("DeepSeek");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, admission?.Cancellation ?? default);
         deadline.CancelAfter(client.Timeout);
-        return await recorder.SendAsync(context, "deepseek", RequestedModel, client, request,
-            (response, metadata) => ReadAsync(response, metadata, rawScan, requireExplicitClearance, rateGate, deadline.Token),
-            cancellationToken, deadline.Token, inputBytes);
+        try
+        {
+            return await recorder.SendAsync(context, "deepseek", RequestedModel, client, request,
+                (response, metadata) => ReadAsync(response, metadata, rawScan, managed || requireExplicitClearance,
+                    rateGate, deadline.Token, request.Headers.Authorization?.Parameter),
+                cancellationToken, deadline.Token, inputBytes, admission: admission);
+        }
+        catch (Exception ex) when (managed && ex is not (Vault.SummaryDenied or OperationCanceledException))
+        {
+            // Never propagate upstream strings, including response bodies and exception details.
+            throw new DeepSeekSummaryException("Summary request failed.", null, "model_unavailable");
+        }
+        finally
+        {
+            request.Headers.Authorization = null;
+            if (admission != null) await admission.BeforeWriteAsync(cancellationToken);
+        }
     }
 
     private static async Task<GeneratedMetadata> ReadAsync(HttpResponseMessage response, ModelCallResponse metadata,
-        RawSecurityScanResult? rawScan, bool requireExplicitClearance, DeepSeekRateGate? rateGate, CancellationToken ct)
+        RawSecurityScanResult? rawScan, bool requireExplicitClearance, DeepSeekRateGate? rateGate, CancellationToken ct, string? credential)
     {
         if (response.StatusCode == HttpStatusCode.TooManyRequests)
         {
@@ -132,6 +151,8 @@ public sealed class DeepSeekSummaryClient(
         }
         await using var body = await response.Content.ReadAsStreamAsync(ct);
         using var envelope = await JsonDocument.ParseAsync(body, cancellationToken: ct);
+        if (!string.IsNullOrEmpty(credential) && ContainsCredential(envelope.RootElement, credential))
+            throw new DeepSeekSummaryException("Invalid summary response.", null);
         metadata.Read(envelope.RootElement);
         var completion = envelope.RootElement.Deserialize<CompletionResponse>()
             ?? throw new DeepSeekSummaryException("DeepSeek returned an empty response.", null, "model_empty_output");
@@ -173,6 +194,8 @@ public sealed class DeepSeekSummaryClient(
                 finishReason: choice.FinishReason);
         }
 
+        if (!string.IsNullOrEmpty(credential) && ContainsCredential(output.RootElement, credential))
+            throw new DeepSeekSummaryException("Invalid summary response.", null);
         var summary = NormalizeSummary(summaryField.GetString());
         var rawTags = NormalizeTags(tagsField);
         var (llmRisk, llmCats, llmFindings) = ParseLlmSecurity(output.RootElement);
@@ -208,6 +231,14 @@ public sealed class DeepSeekSummaryClient(
         return new GeneratedMetadata(summary, tags,
             metadata.Model ?? RequestedModel, completion.SystemFingerprint, PolicyVersion, usage, security);
     }
+
+    private static bool ContainsCredential(JsonElement element, string credential) => element.ValueKind switch
+    {
+        JsonValueKind.String => element.GetString()!.Contains(credential, StringComparison.Ordinal),
+        JsonValueKind.Array => element.EnumerateArray().Any(x => ContainsCredential(x, credential)),
+        JsonValueKind.Object => element.EnumerateObject().Any(x => ContainsCredential(x.Value, credential)),
+        _ => false
+    };
 
     private static TimeSpan? ResolveRetryAfter(HttpResponseMessage response)
     {

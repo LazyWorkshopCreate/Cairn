@@ -166,6 +166,7 @@ public sealed class SiteEnrichmentWorker(
             TokenUsage? usage = null, ContentSecurityAssessment? security = null) =>
             IndexRunRecorder.FinishAsync(db, run, outcome, clock.GetUtcNow(), model, usage, errorCode, cancellationToken, security);
 
+        using var admission = Vault.SummaryAdmission.For(services, true, job.SiteId, job.TargetReleaseId, leaseId);
         var modelAttempted = false;
         var currentDeterministicScanComplete = job.LexicalReleaseId == job.TargetReleaseId
             && job.LexicalPolicyVersion == policyVersion
@@ -200,7 +201,7 @@ public sealed class SiteEnrichmentWorker(
             var jobRow = db.SiteSearchProjections.Where(x => x.SiteId == job.SiteId
                 && x.TargetReleaseId == job.TargetReleaseId && x.EnrichmentLeaseId == leaseId);
 
-            if (!IndexWorkerPolicy.HasModelApiKey(config))
+            if (!await Vault.SummaryAdmission.EligibleAsync(services, job.SiteId, job.TargetReleaseId, cancellationToken))
             {
                 await services.GetRequiredService<ModelCallAttemptRecorder>().SkipAsync(
                     ModelCallContext.ForIndexRun(run.Id), "deepseek",
@@ -300,10 +301,12 @@ public sealed class SiteEnrichmentWorker(
                 return;
             }
 
+            if (admission?.Managed == true && (security.IsHighRisk || rawScan.HasSignals || !rawScan.IsComplete))
+                throw new Vault.SummaryDenied();
             modelAttempted = true;
             var metadata = await services.GetRequiredService<DeepSeekSummaryClient>()
                 .GenerateAsync(text, ModelCallContext.ForIndexRun(run.Id), cancellationToken, rawScan,
-                    requireExplicitClearance: needsReview || security.IsHighRisk);
+                    requireExplicitClearance: needsReview || security.IsHighRisk, admission: admission);
             var modelSecurity = IndexWorkerPolicy.RetainKnownHighRisk(metadata.Security, security.RiskLevel,
                 security.Categories.ToArray(), security.SerializeFindingsJson());
             var modelTags = ContentSecurityScanner.ApplySecurityTags(metadata.Tags, modelSecurity);
@@ -345,6 +348,7 @@ public sealed class SiteEnrichmentWorker(
                                 job.SiteId, job.TargetReleaseId, extractedText: null,
                                 securityRiskLevel: job.SecurityRiskLevel, lexicalChunksVerified: false, cancellationToken);
                         }
+                        if (updated == 1 && admission != null) await admission.BeforeCommitAsync(cancellationToken);
                         await incompleteTx.CommitAsync(cancellationToken);
                     }
                     await Finish(IndexRunOutcome.Failed, "security_scan_incomplete",
@@ -384,6 +388,7 @@ public sealed class SiteEnrichmentWorker(
                                 job.SiteId, job.TargetReleaseId, extractedText: null,
                                 securityRiskLevel: modelSecurity.RiskLevel, lexicalChunksVerified: false, cancellationToken);
                         }
+                        if (updated == 1 && admission != null) await admission.BeforeCommitAsync(cancellationToken);
                         await unresolvedTx.CommitAsync(cancellationToken);
                     }
                     await Finish(IndexRunOutcome.Failed, "security_scan_unresolved",
@@ -431,8 +436,9 @@ public sealed class SiteEnrichmentWorker(
                     clearForHighRisk ? null : metadata.Summary,
                     clearForHighRisk ? highRiskOnlyTags : modelTags,
                     modelSecurity.RiskLevel,
-                    cancellationToken));
+                    cancellationToken), admission);
 
+            if (completed == 1 && admission != null) await admission.CompleteAsync(cancellationToken);
             await Finish(completed == 1 ? IndexRunOutcome.Succeeded : IndexRunOutcome.Superseded,
                 model: metadata.Model, usage: metadata.Usage, security: modelSecurity);
             if (completed == 1 && modelSecurity.IsHighRisk
@@ -443,6 +449,20 @@ public sealed class SiteEnrichmentWorker(
                     site.Id, site.Title, string.Join(",", modelSecurity.Categories), modelSecurity.Findings.Count);
                 await FileIndexWorker.RecordSecurityAlertAsync(services, "site", site.Id, site.Title, run.Id, completedAt, modelSecurity);
             }
+        }
+        catch (Vault.SummaryDenied denied)
+        {
+            if (!denied.Late)
+                await db.SiteSearchProjections.Where(x => x.SiteId == job.SiteId
+                    && x.TargetReleaseId == job.TargetReleaseId && x.EnrichmentLeaseId == leaseId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.EnrichmentState, EnrichmentState.Skipped)
+                        .SetProperty(x => x.EnrichmentLeaseId, (Guid?)null)
+                        .SetProperty(x => x.EnrichmentLeaseUntil, (DateTimeOffset?)null)
+                        .SetProperty(x => x.State, FileIndexState.Complete)
+                        .SetProperty(x => x.LeaseId, (Guid?)null)
+                        .SetProperty(x => x.LeaseUntil, (DateTimeOffset?)null)
+                        .SetProperty(x => x.EnrichmentErrorCode, "model_not_configured"), cancellationToken);
+            await Finish(IndexRunOutcome.Skipped, "model_not_configured");
         }
         catch (DeepSeekRateDeferredException deferred)
         {

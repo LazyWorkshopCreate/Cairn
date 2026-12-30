@@ -3,7 +3,10 @@ using System.Formats.Tar;
 using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
 using Npgsql;
+using Cairn.Server.Data;
+using Cairn.Server.Vault;
 
 namespace Cairn.Server.Hosting;
 
@@ -14,7 +17,9 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
     private const string SettingsName = "server.json";
     private const string RestoreMarker = ".restore-in-progress";
 
-    private sealed record Manifest(int FormatVersion, string PostgresVersion, Dictionary<string, string> Members);
+    private sealed record VaultSnapshot(Guid VaultId, Guid SlotId, long Generation, DateTimeOffset CapturedAt, int PayloadFormat, string Source, long ConsumerGeneration);
+    private sealed record Manifest(int FormatVersion, string PostgresVersion, Dictionary<string, string> Members,
+        VaultSnapshot? Vault = null);
 
     internal static bool RestoreInterrupted(string dataPath) => File.Exists(Path.Combine(dataPath, RestoreMarker));
 
@@ -33,12 +38,25 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
         try
         {
             string version;
+            VaultSnapshot? vault = null;
             using (await freeze.FreezeAsync(ct))
             {
                 await using var db = await ConnectAsync(ct);
                 version = db.PostgreSqlVersion.ToString();
+                await using var check = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM vault_state WHERE \"SlotId\" IS NOT NULL)", db);
+                if (await check.ExecuteScalarAsync(ct) is true)
+                {
+                    if (passphrase is null) throw new InvalidOperationException("Vault backups require an archive passphrase.");
+                    await using var context = new Data.CairnDbContext(new DbContextOptionsBuilder<Data.CairnDbContext>()
+                        .UseNpgsql(db).UseOpenIddict().Options);
+                    var state = await context.Set<Vault.VaultState>().SingleAsync(ct);
+                    using var slot = new Vault.VaultKeys(storage, configuration).Open(state);
+                    var binding = await context.Set<ConsumerBinding>().SingleAsync(ct);
+                    vault = new VaultSnapshot(state.VaultId, state.SlotId!.Value, state.Generation, DateTimeOffset.UtcNow, 1,
+                        binding.Source, binding.Generation);
+                }
                 var dump = Path.Combine(staging, DumpName);
-                await RunPgAsync("pg_dump", ["--format=custom", "--no-owner", "--no-acl", "--file", dump], ct);
+                await RunPgAsync("pg_dump", ["--exclude-table-data=vault_setup_intents", "--format=custom", "--no-owner", "--no-acl", "--file", dump], ct);
                 CopyTree(storage.BlobPath, Path.Combine(staging, "blobs"), ct);
                 CopyTree(storage.KeyPath, Path.Combine(staging, "keys"), ct);
                 ServerInstanceSettings.Read(storage.DataPath).Save(staging);
@@ -46,11 +64,11 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
 
             await using (var output = DataDirectory.CreateFile(partial))
             {
-                if (passphrase is null) await PackAsync(output, staging, version, ct);
+                if (passphrase is null) await PackAsync(output, staging, version, vault, ct);
                 else
                 {
                     await using var compressed = DataDirectory.CreateFile(Path.Combine(staging, ".archive"));
-                    await PackAsync(compressed, staging, version, ct);
+                    await PackAsync(compressed, staging, version, vault, ct);
                     compressed.Position = 0;
                     await BackupEncryption.EncryptAsync(compressed, output, passphrase, ct);
                 }
@@ -66,8 +84,10 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
         }
     }
 
-    internal async Task RestoreAsync(string archive, string? passphrase, bool revokeAll, CancellationToken ct)
+    internal async Task RestoreAsync(string archive, string? passphrase, bool revokeAll, CancellationToken ct,
+        bool vaultRecovery = false, string? recovery = null, string? newRecovery = null)
     {
+        if (vaultRecovery && !revokeAll) throw new ArgumentException("Vault recovery requires --revoke-all-sessions.");
         var marker = Path.Combine(storage.DataPath, RestoreMarker);
         if (File.Exists(marker)) throw new InvalidOperationException("An interrupted restore requires recovery of its data directory before retrying.");
         await ExternalPostgres.ValidateAsync(storage, ct);
@@ -82,20 +102,25 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
         try
         {
             await using var input = File.OpenRead(archive);
-            if (BackupEncryption.IsEncrypted(input))
+            Manifest manifest;
+            var encrypted = BackupEncryption.IsEncrypted(input);
+            if (encrypted)
             {
                 if (passphrase is null) throw new ArgumentException("This archive requires a passphrase.");
                 await using var decrypted = DataDirectory.CreateFile(Path.Combine(staging, ".archive"));
                 await BackupEncryption.DecryptAsync(input, decrypted, passphrase, ct);
                 decrypted.Position = 0;
-                await ExtractAsync(decrypted, staging, ct);
+                manifest = await ExtractAsync(decrypted, staging, ct);
             }
             else
             {
                 if (passphrase is not null) throw new ArgumentException("The supplied archive is unencrypted.");
-                await ExtractAsync(input, staging, ct);
+                manifest = await ExtractAsync(input, staging, ct);
             }
 
+            if (manifest.Vault != null && (!encrypted || !vaultRecovery || recovery == null || newRecovery == null))
+                throw new InvalidDataException("Encrypted vault recovery requires --vault, --recovery-file and --new-recovery-file.");
+            if (vaultRecovery && hadSettings) throw new InvalidOperationException("Use a fresh vault recovery directory.");
             var restoredSettings = ServerInstanceSettings.Read(staging);
             EnsureEmptyDirectory(storage.BlobPath);
             EnsureEmptyDirectory(storage.KeyPath);
@@ -113,6 +138,7 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
             }
 
             var dump = Path.Combine(staging, DumpName);
+            if (vaultRecovery) await PreflightAsync(dump, manifest, recovery, restoredSettings.InstanceId, ct);
             var script = Path.Combine(staging, ".restore.sql");
             const string invalidatePendingExternalAuthSql = """
                 DO $$
@@ -163,6 +189,35 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
                 await using var cmd = new NpgsqlCommand(invalidatePendingExternalAuthSql, db);
                 await cmd.ExecuteNonQueryAsync(ct);
             }
+            if (vaultRecovery)
+            {
+                await using var context = Context(storage.Connection);
+                await context.Database.MigrateAsync(ct);
+                await using var tx = await context.Database.BeginTransactionAsync(ct);
+                var state = await context.Set<VaultState>().SingleOrDefaultAsync(ct);
+                var binding = await context.Set<ConsumerBinding>().SingleAsync(ct);
+                if (manifest.Vault == null)
+                {
+                    // An intent can create a placeholder before the host ever issues a slot.
+                    await RequireNoVaultAsync(context, state, ct);
+                    if (state != null) context.Remove(state);
+                    state = null;
+                }
+                else if (state?.SlotId != null)
+                {
+                    using var old = VaultKeys.Recovery(recovery!, state);
+                    await VaultMaintenance.RewrapAsync(context, new VaultKeys(storage, configuration),
+                        state, old, newRecovery!, false, ct);
+                }
+                else throw new InvalidDataException("Vault snapshot identity or format mismatch.");
+                await VaultMaintenance.ResetAsync(context, state, binding, true, ct);
+                context.Add(new VaultAudit { Action = "restore", Actor = "host", CreatedAt = DateTimeOffset.UtcNow });
+                await context.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+                var persisted = await context.Set<ConsumerBinding>().AsNoTracking().SingleAsync(ct);
+                if (persisted.Source != "Disabled" || !persisted.RecoveryIsolated || !persisted.RequirePairing)
+                    throw new InvalidDataException("Vault recovery policy verification failed.");
+            }
             databaseRestored = true;
         }
         finally
@@ -187,7 +242,59 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
         }
     }
 
-    private static async Task PackAsync(Stream output, string staging, string pgVersion, CancellationToken ct)
+    private static CairnDbContext Context(string connection) => new(new DbContextOptionsBuilder<CairnDbContext>()
+        .UseNpgsql(connection).UseOpenIddict().Options);
+
+    private static async Task RequireNoVaultAsync(CairnDbContext db, VaultState? state, CancellationToken ct)
+    {
+        if (state is not (null or { SlotId: null, KeyCheck: null, Generation: 0, Verifier: null,
+                Salt: null, Iterations: 0, SessionEpoch: 0, ConsumerEpoch: 0 })
+            || await db.Set<VaultItem>().AnyAsync(ct) || await db.Set<ItemVersion>().AnyAsync(ct))
+            throw new InvalidDataException("Vault snapshot identity or format mismatch.");
+    }
+
+    private async Task PreflightAsync(string dump, Manifest manifest, string? recovery, Guid instance, CancellationToken ct)
+    {
+        var name = $"cairn_preflight_{Guid.NewGuid():N}";
+        await using var admin = await ConnectAsync(ct);
+        await using var create = new NpgsqlCommand($"CREATE DATABASE {name} TEMPLATE template0", admin);
+        try { await create.ExecuteNonQueryAsync(ct); }
+        catch (PostgresException e) when (e.SqlState == PostgresErrorCodes.InsufficientPrivilege)
+        {
+            throw new InvalidOperationException("Vault recovery preflight requires temporary PostgreSQL CREATEDB permission. The target was not modified.");
+        }
+        try
+        {
+            await RunPgAsync("pg_restore", ["--no-owner", "--no-acl", "--exit-on-error", "--single-transaction",
+                "--dbname", name, dump], ct, database: name);
+            var connection = new NpgsqlConnectionStringBuilder(storage.Connection) { Database = name, Pooling = false };
+            await using var db = Context(connection.ConnectionString);
+            await db.Database.MigrateAsync(ct);
+            var state = await db.Set<VaultState>().SingleOrDefaultAsync(ct);
+            var binding = await db.Set<ConsumerBinding>().SingleAsync(ct);
+            if (manifest.Vault == null)
+            {
+                await RequireNoVaultAsync(db, state, ct);
+                return;
+            }
+            if (manifest.Vault is not { PayloadFormat: 1 } snapshot || state == null || state.InstanceId != instance
+                || state.VaultId != snapshot.VaultId || state.SlotId != snapshot.SlotId || state.Generation != snapshot.Generation
+                || binding.Generation != snapshot.ConsumerGeneration || binding.Source != snapshot.Source
+                || await db.Set<VaultItem>().AnyAsync(i => i.State != "purged"
+                    && !db.Set<ItemVersion>().Any(v => v.ItemId == i.Id && v.Version == i.Version), ct))
+                throw new InvalidDataException("Vault snapshot identity or format mismatch.");
+            using var slot = VaultKeys.Recovery(recovery!, state);
+            await foreach (var row in db.Set<ItemVersion>().AsNoTracking().AsAsyncEnumerable().WithCancellation(ct))
+                CryptographicOperations.ZeroMemory(slot.Read(row));
+        }
+        finally
+        {
+            await using var drop = new NpgsqlCommand($"DROP DATABASE {name} WITH (FORCE)", admin);
+            await drop.ExecuteNonQueryAsync(CancellationToken.None);
+        }
+    }
+
+    private static async Task PackAsync(Stream output, string staging, string pgVersion, VaultSnapshot? vault, CancellationToken ct)
     {
         var members = EnumerateTree(Path.Combine(staging, "blobs"))
             .Concat(EnumerateTree(Path.Combine(staging, "keys")))
@@ -204,12 +311,12 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
             await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.RegularFile, name)
                 { DataStream = file, Mode = DataDirectory.FileMode }, ct);
         }
-        using var manifest = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new Manifest(1, pgVersion, hashes), JsonSerializerOptions.Web));
+        using var manifest = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new Manifest(vault == null ? 1 : 2, pgVersion, hashes, vault), JsonSerializerOptions.Web));
         await tar.WriteEntryAsync(new PaxTarEntry(TarEntryType.RegularFile, ManifestName)
             { DataStream = manifest, Mode = DataDirectory.FileMode }, ct);
     }
 
-    private static async Task ExtractAsync(Stream input, string staging, CancellationToken ct)
+    private static async Task<Manifest> ExtractAsync(Stream input, string staging, CancellationToken ct)
     {
         await using var gzip = new GZipStream(input, CompressionMode.Decompress, leaveOpen: true);
         await using var tar = new TarReader(gzip, leaveOpen: true);
@@ -239,12 +346,13 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
             hashes.Add(entry.Name, Convert.ToHexStringLower(await SHA256.HashDataAsync(file, ct)));
         }
         await gzip.CopyToAsync(Stream.Null, ct);
-        if (manifest is not { FormatVersion: 1 } || !Version.TryParse(manifest.PostgresVersion, out _)
+        if (manifest == null || manifest.FormatVersion != (manifest.Vault == null ? 1 : 2) || !Version.TryParse(manifest.PostgresVersion, out _)
             || manifest.Members is null || hashes.Count != manifest.Members.Count
             || !hashes.ContainsKey(DumpName) || !hashes.ContainsKey(SettingsName)
             || !hashes.ContainsKey("keys/device-token-certificate.pfx")
             || hashes.Any(pair => !manifest.Members.TryGetValue(pair.Key, out var hash) || pair.Value != hash))
             throw new InvalidDataException("Archive manifest or checksums do not match.");
+        return manifest;
     }
 
     private static bool ValidMember(string name)
@@ -273,7 +381,7 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
         }
     }
 
-    private async Task RunPgAsync(string tool, string[] options, CancellationToken ct, bool connect = true)
+    private async Task RunPgAsync(string tool, string[] options, CancellationToken ct, bool connect = true, string? database = null)
     {
         var start = PostgresTools.BackupTool(configuration, storage.PgBin, tool);
         foreach (var argument in options) start.ArgumentList.Add(argument);
@@ -282,7 +390,7 @@ internal sealed class BackupStore(ServerStorage storage, WriteFreeze freeze, ICo
             var connection = new NpgsqlConnectionStringBuilder(storage.Connection);
             start.Environment["PGHOST"] = connection.Host;
             start.Environment["PGPORT"] = connection.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            start.Environment["PGDATABASE"] = connection.Database;
+            start.Environment["PGDATABASE"] = database ?? connection.Database;
             start.Environment["PGUSER"] = connection.Username;
             start.Environment["PGPASSWORD"] = connection.Password;
             start.Environment["PGSSLMODE"] = connection.SslMode switch

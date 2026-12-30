@@ -17,6 +17,7 @@ internal static class IdentityServiceCollectionExtensions
     {
         var secure = McpAuthConstants.ConfiguredOrigin(configuration)?.StartsWith("https://", StringComparison.Ordinal) == true;
         services.AddHttpContextAccessor();
+        services.AddSingleton<Vault.VaultRuntime>();
         services.AddSingleton<CanonicalOriginResolver>();
         services.AddSingleton<CanonicalUrlBuilder>();
         services.AddSingleton<BrowserCsrf>();

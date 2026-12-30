@@ -68,10 +68,14 @@ internal sealed record FrontendAssets(string? WebRoot, string? ViewerRoot)
         }));
     }
 
-    internal void MapWorkbench(WebApplication app)
+    internal void MapWorkbench(WebApplication app, bool demoStudioEnabled = false)
     {
+        if (!demoStudioEnabled)
+            app.MapGet("/demo/studio", () => Results.NotFound()).WithMetadata(new PublicSurfaceAttribute());
         if (WorkbenchIndex is not { } index) return;
-        foreach (var route in new[] { "/welcome", "/login", "/knowledge/{**path}", "/tasks/{**path}", "/sites/{**path}", "/settings/{**path}", "/viewer" })
+        var routes = new List<string> { "/welcome", "/login", "/knowledge/{**path}", "/tasks/{**path}", "/sites/{**path}", "/settings/{**path}", "/viewer" };
+        if (demoStudioEnabled) routes.Add("/demo/studio");
+        foreach (var route in routes)
         {
             app.MapGet(route, (HttpContext context) =>
             {

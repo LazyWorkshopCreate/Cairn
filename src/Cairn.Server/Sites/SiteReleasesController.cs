@@ -167,6 +167,7 @@ public sealed class SiteReleasesController(CairnDbContext db, SiteAccessService 
                     var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
                     await SiteIndexQueue.EnqueueAsync(db, siteId, release.Id, clock.GetUtcNow(),
                         quietPeriod, cancellationToken);
+                    await Vault.ConsumerWork.Stamp(db, siteId, release.Id, null, cancellationToken);
                     await SearchDocs.UpsertSiteAsync(siteId, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                     committed = true;
@@ -224,6 +225,7 @@ public sealed class SiteReleasesController(CairnDbContext db, SiteAccessService 
         var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
         await SiteIndexQueue.EnqueueAsync(db, siteId, releaseId, clock.GetUtcNow(),
             quietPeriod, cancellationToken);
+        await db.Set<Vault.ConsumerWork>().Where(w => w.ResourceId == siteId).ExecuteDeleteAsync(cancellationToken);
         await SearchDocs.UpsertSiteAsync(siteId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         wakeupBus?.WakeIfImmediate(IndexWakeupLane.SiteFast, quietPeriod);

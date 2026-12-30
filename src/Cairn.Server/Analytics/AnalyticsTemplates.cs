@@ -177,7 +177,7 @@ public static class AnalyticsTemplates
             "workload-consumed-trend-4w",
             "工作量追踪",
             "近 4 周工作量消耗趋势（按周）",
-            "按周汇总近 28 天（含本周）净消耗点数（含红字冲正轧差），衡量团队迭代吞吐速率。",
+            "按周汇总近 28 天（含本周）净消耗点数（含红字冲正轧差），衡量周期迭代吞吐速率。",
             new
             {
                 schemaVersion = 1,
@@ -222,7 +222,7 @@ public static class AnalyticsTemplates
             "release-frequency-4w",
             "发布质量",
             "近 4 周软件版本登记趋势",
-            "按周统计近 28 天（含本周）软件版本发布频次，反映团队持续交付节奏。",
+            "按周统计近 28 天（含本周）软件版本发布频次，反映持续交付节奏。",
             new
             {
                 schemaVersion = 1,
@@ -242,8 +242,8 @@ public static class AnalyticsTemplates
             new(
                 "weekly-delivery-overview",
                 "交付进度",
-                "研发交付周会总览",
-                "面向研发周会与项目例会，集中展示任务状态分布、逾期风险、近两周到期排期与生产部署成功率。",
+                "每周交付总览",
+                "面向周期复盘与项目巡检，集中展示任务状态分布、逾期风险、近两周到期排期与生产部署成功率。",
                 [
                     new("tasks-by-status", "任务状态分布"),
                     new("overdue-by-project", "逾期任务按项目分布"),

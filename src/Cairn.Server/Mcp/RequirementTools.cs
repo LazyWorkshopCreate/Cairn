@@ -54,7 +54,7 @@ public sealed class RequirementTools(
         string[]? tags = null,
         [Description("Optional document references [{ workspaceId, nodeId }].")] JsonObject[]? documentReferences = null,
         [Description("Optional staged task attachment IDs to bind as native requirement attachments (max 20, same project).")] Guid[]? attachmentIds = null,
-        [Description("Requirement owners. Use an empty array for no owners, or omit to use the legacy ownerId or yourself.")] Guid[]? ownerIds = null,
+        [Description("Requirement owners. Use an empty array for no owner, or omit to use the single ownerId or yourself.")] Guid[]? ownerIds = null,
         CancellationToken ct = default)
     {
         var body = TrackingToolJson.Command(new

@@ -25,6 +25,7 @@ export interface BrowserAuthConfig {
   deviceBrowserLoginEnabled?: boolean
   providers?: BrowserAuthProvider[]
   canonicalOrigin: string
+  demoStudioEnabled?: boolean
 }
 export interface OwnerExternalIdentityDto {
   id: string
@@ -283,7 +284,7 @@ export function prepareBrowserDraftWrite(): Promise<void> {
   return boundary.csrfPreflight
 }
 
-async function performBrowserFetch(path: string, init?: RequestInit): Promise<Response> {
+export async function performBrowserFetch(path: string, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers)
   if (isMutatingMethod(init?.method)) {
     headers.set('X-CSRF-TOKEN', init?.keepalive && sessionBoundary.csrf ? sessionBoundary.csrf : await fetchCsrfToken())

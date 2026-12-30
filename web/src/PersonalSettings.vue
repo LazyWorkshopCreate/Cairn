@@ -13,9 +13,14 @@ import AgentRuleTemplatesManager from './AgentRuleTemplatesManager.vue'
 import ExternalAuthSettingsPanel from './ExternalAuthSettingsPanel.vue'
 import { authSourceBadgeLabel } from './ExternalAuthIcons'
 import McpTokenPanel from './McpTokenPanel.vue'
+import ShareEditDialog from './ShareEditDialog.vue'
+import type { ShareLinkRecord } from './shared/shareTypes'
+import { defineLazyView } from './asyncView'
+import { trustedOrigin } from './vault/session'
 import './settings.css'
 
-type Tab = 'connection' | 'auth' | 'devices' | 'web-sessions' | 'tokens' | 'shares' | 'templates'
+const VaultPanel = defineLazyView(() => import('./vault/VaultPanel.vue'))
+type Tab = 'connection' | 'auth' | 'devices' | 'web-sessions' | 'tokens' | 'shares' | 'templates' | 'vault'
 type Target = 'desktop' | 'cli' | 'web'
 interface Authorization {
   id: string; name: string; clientId: string; revoked: boolean; expiresAt?: string; scopes: string[]
@@ -25,7 +30,13 @@ interface Session {
   id: string; loginMethod: string; userAgent?: string; refreshExpiresAt: string; revokedAt?: string; current: boolean
   authSource?: string | null; providerSlug?: string | null; providerDisplayName?: string | null; externalIdentityId?: string | null
 }
-interface Share { id: string; url: string; workspaceId: string; fileNodeId: string; workspaceName: string; scope: 'workspace' | 'subtree' | 'page'; expiresAt?: string; pausedAt?: string; disabledAt?: string; requiresCode: boolean; includeSubpages: boolean }
+interface Share extends ShareLinkRecord {
+  workspaceId: string
+  fileNodeId: string
+  workspaceName: string
+  scope: 'workspace' | 'subtree' | 'page'
+}
+type ShareFilter = 'all' | 'active' | 'paused' | 'expired' | 'disabled'
 interface Pairing { code: string; link?: string; expiresAt: string; setupUrl?: string }
 const props = defineProps<{ railCollapsed?: boolean }>()
 const desktop = isDesktopShell()
@@ -34,6 +45,12 @@ const compact = computed(isCompactLayout)
 const hasRail = ref(false)
 const inRail = computed(() => hasRail.value && !compact.value && !props.railCollapsed)
 const desktopServerOrigin = ref('')
+const vaultOrigin = computed(() => {
+  try {
+    const url = new URL(desktopServerOrigin.value)
+    return trustedOrigin(url) ? url.origin : ''
+  } catch { return '' }
+})
 const initialQuery = (!desktop && typeof window !== 'undefined')
   ? new URLSearchParams(window.location.search)
   : null
@@ -64,12 +81,13 @@ onMounted(async () => {
   catch { /* ignore when offline */ }
 })
 const allTabs: Record<Tab, string> = { connection: '连接与配对', auth: '登录与认证', devices: '已配对设备', 'web-sessions': '浏览器会话',
-  tokens: 'MCP 令牌', shares: '分享链接', templates: 'Agent 规则模板' }
+  vault: '机密库', tokens: 'MCP 令牌', shares: '分享链接', templates: 'Agent 规则模板' }
 const tabIcons: Record<Tab, UiIconName> = { connection: 'link', auth: 'lock', devices: 'monitor', 'web-sessions': 'globe',
-  tokens: 'key', shares: 'share', templates: 'rules' }
+  vault: 'lock', tokens: 'key', shares: 'share', templates: 'rules' }
 const tabs: Tab[] = desktop ? ['shares', 'templates'] : Object.keys(allTabs) as Tab[]
 const emit = defineEmits<{ logout: [] }>()
-const tab = ref<Tab>(desktop ? 'shares' : (initialQuery?.get('tab') === 'auth' ? 'auth' : 'connection'))
+const requestedTab = initialQuery?.get('tab')
+const tab = ref<Tab>(desktop ? 'shares' : requestedTab === 'auth' || requestedTab === 'vault' ? requestedTab : 'connection')
 const tabList = ref<HTMLElement>()
 const panel = ref<HTMLElement>()
 
@@ -84,9 +102,31 @@ function moveTabFocus(event: KeyboardEvent, current: Tab) {
 }
 
 function revealTab() {
-  tabList.value?.querySelector<HTMLElement>('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  const list = tabList.value
+  const selected = list?.querySelector<HTMLElement>('[aria-selected=true]')
+  // Only move the navigation scroller. scrollIntoView can also move the page.
+  const scroller = inRail.value ? list?.parentElement : list
+  if (!selected || !scroller) return
+  const bounds = scroller.getBoundingClientRect()
+  const button = selected.getBoundingClientRect()
+  if (inRail.value) {
+    if (button.top < bounds.top) scroller.scrollTop += button.top - bounds.top
+    else if (button.bottom > bounds.bottom) scroller.scrollTop += button.bottom - bounds.bottom
+    return
+  }
+  const inset = parseFloat(getComputedStyle(scroller).paddingLeft) || 0
+  if (button.left < bounds.left) scroller.scrollLeft += Math.floor(button.left - bounds.left - inset)
+  else if (button.right > bounds.right) scroller.scrollLeft += Math.ceil(button.right - bounds.right + inset)
 }
-watch([tab, inRail], revealTab, { flush: 'post' })
+watch([tabList, inRail], ([list, vertical], _, cleanup) => {
+  const scroller = vertical ? list?.parentElement : list
+  if (!scroller) return
+  revealTab()
+  const observer = new ResizeObserver(revealTab)
+  observer.observe(scroller)
+  cleanup(() => observer.disconnect())
+}, { flush: 'post' })
+watch(tab, revealTab, { flush: 'post' })
 watch(tab, () => { if (panel.value) panel.value.scrollTop = 0 })
 
 async function openPairing(kind: Target) {
@@ -155,12 +195,40 @@ const devices = ref<Authorization[]>([])
 const sessions = ref<Session[]>([])
 const shares = ref<Share[]>([])
 const shareTime = useShareExpiry(() => tab.value === 'shares' ? shares.value : [])
+const shareFilter = ref<ShareFilter>('all')
+const shareSearch = ref('')
+const editingShare = ref<Share | null>(null)
+const shareFilterKeys: ShareFilter[] = ['all', 'active', 'paused', 'expired', 'disabled']
+const shareFilterLabels: Record<ShareFilter, string> = {
+  all: '全部', active: '生效中', paused: '已暂停', expired: '已过期', disabled: '已禁用',
+}
+function shareFilterState(link: Share): Exclude<ShareFilter, 'all'> {
+  const status = shareStatus(link, shareTime.value)
+  if (status === '已暂停') return 'paused'
+  if (status === '已过期') return 'expired'
+  if (status === '已禁用') return 'disabled'
+  return 'active'
+}
+const shareCounts = computed<Record<ShareFilter, number>>(() => {
+  const counts: Record<ShareFilter, number> = { all: shares.value.length, active: 0, paused: 0, expired: 0, disabled: 0 }
+  for (const link of shares.value) counts[shareFilterState(link)] += 1
+  return counts
+})
+const filteredShares = computed(() => {
+  const keyword = shareSearch.value.trim().toLowerCase()
+  return shares.value.filter(link => {
+    if (shareFilter.value !== 'all' && shareFilterState(link) !== shareFilter.value) return false
+    if (!keyword) return true
+    return [link.workspaceName, link.nodeName ?? '', link.label ?? '', link.url]
+      .some(value => value.toLowerCase().includes(keyword))
+  })
+})
 const busy = ref(false)
 const error = ref('')
 const loading = ref(false)
 const loadError = ref('')
 const reload = ref(0)
-const displayDate = (date?: string) => date ? new Date(date).toLocaleString() : '长期有效'
+const displayDate = (date?: string | null) => date ? new Date(date).toLocaleString() : '长期有效'
 
 async function perform(action: () => Promise<void>) {
   if (busy.value) return
@@ -179,7 +247,7 @@ watch([tab, reload, offline], async ([value], _old, cleanup) => {
   error.value = ''
   loadError.value = ''
   loading.value = false
-  if (offline.value || value === 'templates' || value === 'tokens') return
+  if (offline.value || value === 'vault' || value === 'templates' || value === 'tokens') return
   if (value === 'auth') {
     if (!desktop && !sessions.value.length) {
       try {
@@ -273,6 +341,26 @@ async function changeShare(link: Share, state: 'active' | 'paused' | 'disabled')
     shares.value = shares.value.map(row => row.id === updated.id ? { ...updated, workspaceName: row.workspaceName, scope: row.scope } : row)
   })
 }
+
+async function copyShare(link: Share) {
+  await copyText(resolvedShareUrl(link.url), '链接已复制。')
+}
+
+function editShare(link: Share) {
+  editingShare.value = link
+}
+
+function onShareUpdated(updated: ShareLinkRecord) {
+  shares.value = shares.value.map(row => {
+    if (row.id !== updated.id) return row
+    const merged = { ...row, ...updated } as Share
+    if (!updated.workspaceName) merged.workspaceName = row.workspaceName
+    if (!updated.scope) merged.scope = row.scope
+    if (updated.nodeName === undefined) merged.nodeName = row.nodeName
+    if (updated.label === undefined) merged.label = row.label
+    return merged
+  })
+}
 </script>
 
 <template>
@@ -303,6 +391,9 @@ async function changeShare(link: Share, state: 'active' | 'paused' | 'disabled')
           <button type="button" class="text-button" :disabled="offline" @click="openInBrowser('/settings')">
             在浏览器中管理连接与设备 <UiIcon name="open" :size="16" />
           </button>
+          <button v-if="vaultOrigin" type="button"
+            class="text-button" :disabled="offline" @click="openExternal(vaultOrigin + '/settings?tab=vault')">在浏览器中单独登录并打开机密库</button>
+          <p v-else>机密库请在浏览器通过管理 HTTPS 或本机回环地址另行登录。</p>
         </section>
         <div v-if="offline" class="settings-message" role="status">
           <UiIcon name="cloud" :size="22" />当前离线，请联网后管理{{ allTabs[tab] }}。
@@ -423,20 +514,37 @@ async function changeShare(link: Share, state: 'active' | 'paused' | 'disabled')
         </section>
         <section v-else-if="tab === 'shares'" class="settings-pane">
           <div class="settings-heading"><h2>知识分享 · {{ shares.length }}</h2></div>
+          <div class="share-toolbar">
+            <div class="share-filters" role="group" aria-label="按状态筛选分享链接">
+              <button v-for="key in shareFilterKeys" :key="key" type="button" class="share-filter"
+                :class="{ active: shareFilter === key }" :aria-pressed="shareFilter === key" @click="shareFilter = key">
+                {{ shareFilterLabels[key] }} ({{ shareCounts[key] }})
+              </button>
+            </div>
+            <input v-model="shareSearch" type="search" class="share-search" aria-label="搜索分享链接"
+              placeholder="搜索工作空间、节点、标签或链接" />
+          </div>
           <p v-if="!shares.length" class="settings-message">暂无分享链接。可在知识库中分享空间或文档。</p>
-          <div v-for="link in shares" :key="link.id" class="settings-row">
+          <p v-else-if="!filteredShares.length" class="settings-message">没有匹配当前筛选条件或搜索关键字的分享链接。</p>
+          <div v-for="link in filteredShares" :key="link.id" class="settings-row">
             <UiIcon name="share" :size="20" />
             <div class="settings-copy">
-              <strong>{{ link.workspaceName }} · {{ scopeLabels[link.scope] }}</strong>
+              <strong>{{ link.workspaceName }}<template v-if="link.nodeName"> · {{ link.nodeName }}</template> · {{ scopeLabels[link.scope] }}</strong>
+              <p v-if="link.label" class="share-label">{{ link.label }}</p>
               <p>{{ shareStatus(link, shareTime) }} · {{ link.requiresCode ? '需要密码' : '无需密码' }} · {{ displayDate(link.expiresAt) }}</p>
               <a v-if="!desktop" :href="link.url" target="_blank" rel="noopener noreferrer">{{ link.url }}</a>
               <a v-else :href="resolvedShareUrl(link.url)" @click.prevent="openInBrowser(link.url)">{{ resolvedShareUrl(link.url) }}</a>
             </div>
-            <div v-if="!link.disabledAt" class="settings-actions">
-              <button class="secondary-button" :disabled="busy || !canToggleShare(link, shareTime)" @click="changeShare(link, link.pausedAt ? 'active' : 'paused')">{{ link.pausedAt ? '恢复' : '暂停' }}</button>
-              <button class="text-button danger" :disabled="busy" @click="changeShare(link, 'disabled')">永久禁用</button>
+            <div class="settings-actions">
+              <button class="secondary-button" :disabled="busy" @click="copyShare(link)">复制链接</button>
+              <button v-if="!link.disabledAt" class="secondary-button" :disabled="busy" @click="editShare(link)">编辑</button>
+              <button v-if="!link.disabledAt" class="secondary-button" :disabled="busy || !canToggleShare(link, shareTime)" @click="changeShare(link, link.pausedAt ? 'active' : 'paused')">{{ link.pausedAt ? '恢复' : '暂停' }}</button>
+              <button v-if="!link.disabledAt" class="text-button danger" :disabled="busy" @click="changeShare(link, 'disabled')">永久禁用</button>
             </div>
           </div>
+          <p v-if="copied" role="status">{{ copied }}</p>
+          <ShareEditDialog v-if="editingShare !== null" :open="true" :link="editingShare"
+            @close="editingShare = null" @updated="onShareUpdated" />
         </section>
         <ExternalAuthSettingsPanel v-else-if="tab === 'auth' && !desktop"
           :bind-status="bindStatus"
@@ -445,6 +553,7 @@ async function changeShare(link: Share, state: 'active' | 'paused' | 'disabled')
           :current-session-identity-id="currentSessionIdentityId"
           @bind-handled="clearBindQueryParams"
           @logout="emit('logout')" />
+        <VaultPanel v-else-if="tab === 'vault' && !desktop" />
         <McpTokenPanel v-else-if="tab === 'tokens'" class="settings-pane" />
         <AgentRuleTemplatesManager v-if="tab === 'templates'" />
         <p v-if="error" class="form-error" role="alert">{{ error }}</p>

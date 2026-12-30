@@ -662,7 +662,8 @@ public sealed class SiteLexicalIndexWorker(
         var maxAttempts = IndexWorkerPolicy.GetMaxAttempts(config);
         var limits = SiteChunkingLimits.Resolve(config);
         var policyVersion = SiteSearchProjection.CurrentPolicyVersion;
-        var modelConfigured = IndexWorkerPolicy.HasModelApiKey(config);
+        var modelConfigured = await Vault.SummaryAdmission.EligibleAsync(services, job.SiteId,
+            job.TargetReleaseId, cancellationToken);
 
         var run = await IndexRunRecorder.StartAsync(db, "site", job.SiteId,
             job.TargetReleaseId, nextAttempt, startedAt, cancellationToken);
@@ -815,6 +816,8 @@ public sealed class SiteLexicalIndexWorker(
             var scannedAt = clock.GetUtcNow();
             var needsReview = !security.IsHighRisk && rawScan.HasSignals;
             var reviewFits = snapshot.SuspiciousSignalCount <= RawSecurityScanResult.MaxPromptHints;
+            if (services.GetService<Vault.VaultPolicy>()?.Current.Source == "VaultManaged"
+                && (security.IsHighRisk || rawScan.HasSignals)) modelConfigured = false;
             var skipped = !rawScan.IsComplete ? "security_scan_incomplete"
                 : needsReview && (empty || !modelConfigured || !reviewFits) ? "security_scan_unresolved"
                 : empty ? (security.IsHighRisk ? null : "empty_text")
@@ -1016,7 +1019,8 @@ public sealed class SiteLexicalIndexWorker(
         CancellationToken cancellationToken,
         Func<Task<int>> updateProjection,
         Func<Task>? syncChunks,
-        Func<Task>? syncSearchDoc = null)
+        Func<Task>? syncSearchDoc = null,
+        Vault.SummaryAdmission? admission = null)
     {
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
         await LockSiteAsync(db, siteId, cancellationToken);
@@ -1044,6 +1048,7 @@ public sealed class SiteLexicalIndexWorker(
             await syncChunks();
         if (syncSearchDoc is not null)
             await syncSearchDoc();
+        if (admission != null) await admission.BeforeCommitAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         return 1;
     }

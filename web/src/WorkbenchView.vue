@@ -2,6 +2,7 @@
 import 'element-plus/dist/index.css'
 import './element-overrides.css'
 import { computed, nextTick, onBeforeUnmount, onMounted, onUnmounted, provide, reactive, ref, shallowRef, watch } from 'vue'
+import { useVaultSession, vaultKey } from './vault/session'
 import { useRoute, useRouter } from 'vue-router'
 import { defineLazyView } from './asyncView'
 import { registerUnsavedGuardKey } from './workbench/unsavedGuard'
@@ -12,11 +13,13 @@ import SourceEditor from './SourceEditor.vue'
 import { createProjectTreeReader, projectTreeReaderKey } from './tasks/projectTreeReader'
 import type { SourceDoc } from './tasks/tasksApi'
 const WorkspaceManager = defineLazyView(() => import('./WorkspaceManager.vue'))
+const VaultPanel = defineLazyView(() => import('./vault/VaultPanel.vue'))
 const PersonalSettings = defineLazyView(() => import('./PersonalSettings.vue'))
 const SiteManager = defineLazyView(() => import('./SiteManager.vue'))
 const TasksWorkspaceView = defineLazyView(() => import('./tasks/TasksWorkspaceView.vue'))
 const TaskFormDialog = defineLazyView(() => import('./tasks/TaskFormDialog.vue'))
 const FileShareDialog = defineLazyView(() => import('./FileShareDialog.vue'))
+const LinkAuditDialog = defineLazyView(() => import('./LinkAuditDialog.vue'))
 import { api, raw, fileContentUrl, fileUrl, onSessionExpired, previewUrl, isHighRiskTag, securityCategoryLabel, securitySourceLabel, type FileNode, type Me, type SearchHit, type SecurityScanInfo, type Workspace } from './api'
 import { confirmAction, promptName } from './dialog'
 import { assetOrigin, isDesktopShell } from './platform'
@@ -226,6 +229,10 @@ const message = ref('')
 const error = ref('')
 const failedOpen = ref<FileNode | null>(null)
 const shell = isDesktopShell()
+const vault = shell ? undefined : useVaultSession()
+if (vault) provide(vaultKey, vault)
+const vaultNote = ref('')
+watch(() => route.fullPath, () => { vaultNote.value = '' })
 let stopSync: (() => void) | undefined
 let disposed = false
 const offlineNow = computed(desktopOffline)
@@ -321,6 +328,8 @@ const textInput = ref<HTMLInputElement | null>(null)
 const resourceMenu = ref<HTMLDetailsElement | null>(null)
 type FileShareDialogHandle = { show: (node: FileNode | null, workspaceId: string, name?: string) => Promise<void> | void }
 const fileShareDialog = ref<FileShareDialogHandle | null>(null)
+type LinkAuditDialogHandle = { show: (workspaceId: string, name?: string, node?: FileNode | null) => Promise<void> | void }
+const linkAuditDialog = ref<LinkAuditDialogHandle | null>(null)
 const actionParent = ref<FileLocation | null>(null)
 let pendingResource: ((target: FileLocation) => void) | null = null
 const replacingImage = ref(false)
@@ -2103,7 +2112,16 @@ function openRename(node: FileNode) {
 
 function openFileShare(node: FileNode) {
   contextMenu.value = null
-  if (canShare.value) fileShareDialog.value?.show(node, workspaceId.value)
+  if (canShare.value) fileShareDialog.value?.show(node, workspaceId.value, workspace.value?.name)
+}
+
+function openLinkAudit() {
+  if (!workspaceId.value) return
+  linkAuditDialog.value?.show(workspaceId.value, workspace.value?.name ?? '', selected.value)
+}
+
+function openAuditedNode(target: { workspaceId: string; nodeId: string }) {
+  void router.push(`/knowledge/${target.workspaceId}/file/${target.nodeId}`)
 }
 
 // ---------- 手机端外壳：底部栏目、返回与动作面板 ----------
@@ -2969,6 +2987,7 @@ async function logout() {
       const completed = await logoutGuard.start((confirmedVersion) => sessionLogout(confirmedVersion))
       if (!completed) return
     } else {
+      vault?.lock()
       await api<void>('/v1/auth/logout', { method: 'POST' })
     }
     emit('logout')
@@ -3385,7 +3404,7 @@ onUnmounted(() => {
 
 <template>
   <div class="workbench" :class="{ 'is-compact': isCompact }">
-    <WorkspaceManager v-if="!offlineNow" :key="String(currentRevoked)" ref="workspaceManager" :workspace="currentRevoked ? undefined : workspace" :default-id="defaultWorkspaceId" :archive="archiveWorkspace" @share="fileShareDialog?.show(null, workspaceId, workspace?.name)" @refresh="loadWorkspaces" @created="onWorkspaceCreated" />
+    <WorkspaceManager v-if="!offlineNow" :key="String(currentRevoked)" ref="workspaceManager" :workspace="currentRevoked ? undefined : workspace" :default-id="defaultWorkspaceId" :archive="archiveWorkspace" @share="fileShareDialog?.show(null, workspaceId, workspace?.name)" @link-audit="openLinkAudit" @refresh="loadWorkspaces" @created="onWorkspaceCreated" />
     <SiteManager ref="siteManager" :trigger="false" @closed="onSiteManagerClosed" />
 
     <Teleport v-if="mobileActionsTarget" :to="mobileActionsTarget">
@@ -3653,8 +3672,11 @@ onUnmounted(() => {
           @history="openHistory()" @share="openFileShare(selected)" @save="saveSource" @reload="reloadSource"
           @download="downloadSelected" @task="createFromDocument(selected)" @fullscreen="previewFullscreen = true"
         >
-          <template v-if="railCollapsed" #browse>
-            <BrowseModeMenu inline :mode="browser.mode" @choose="browser.choose" />
+          <template #browse>
+            <button v-if="!shell && selected.kind === 1 && !selected.previewOnly && canWrite" class="toolbar-more-item" @click="vaultNote = selected.id">
+              <UiIcon name="lock" />关联机密
+            </button>
+            <BrowseModeMenu v-if="railCollapsed" inline :mode="browser.mode" @choose="browser.choose" />
           </template>
           <template #details>
             <div class="index-status">
@@ -3859,6 +3881,8 @@ onUnmounted(() => {
           :disabled="busy"
           @action="runMobileEditorAction"
         />
+        <VaultPanel v-if="!shell && area === 'knowledge' && vaultNote && vaultNote === selected?.id && canWrite && selected.kind === 1"
+          :key="vaultNote" :note-id="vaultNote" @close="vaultNote = ''" />
         <div v-if="showDiscussion && fileIsText" class="discussion-drawer">
           <DiscussionPanel :key="selected?.id" ref="discussionPanel" :workspace-id="workspaceId" :node-id="selected?.id ?? ''"
             :revision="discussionRevision" :compact="isCompact" :can-moderate="canModerate"
@@ -3934,6 +3958,7 @@ onUnmounted(() => {
     </div>
 
     <FileShareDialog ref="fileShareDialog" />
+    <LinkAuditDialog ref="linkAuditDialog" @open-node="openAuditedNode" />
     <TaskFormDialog v-if="taskDocument" mode="create" scope="all" :me-id="me.id" :projects="[]" :source="taskDocument"
       @close="taskDocument = null" @saved="taskSavedFromDocument" />
 
@@ -4083,6 +4108,8 @@ onUnmounted(() => {
       @remove="runDocumentRemove"
     >
       <template #browse>
+        <button v-if="!shell && selected?.kind === 1 && !selected.previewOnly && canWrite" class="mobile-action"
+          @click="vaultNote = selected.id; closeMobileSheet()">关联机密</button>
         <BrowseModeMenu inline :mode="browser.mode" @choose="mode => { browser.choose(mode); closeMobileSheet() }" />
       </template>
     </MobileDocActionsSheet>

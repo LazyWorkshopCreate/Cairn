@@ -6,6 +6,7 @@ const RouteSlot = { name: 'RouteSlot', render: () => null }
 const routes: RouteRecordRaw[] = [
   { path: '/', name: 'home', component: RouteSlot, meta: { title: 'Cairn' } },
   { path: '/welcome', name: 'welcome', component: RouteSlot, meta: { title: '产品介绍' } },
+  { path: '/demo/studio', name: 'demoStudio', component: RouteSlot, meta: { title: '交互式演示工作台' } },
   { path: '/login', name: 'login', component: RouteSlot, meta: { title: '配对与登录' } },
   { path: '/knowledge/:workspaceId?', name: 'knowledge', component: RouteSlot, meta: { title: '知识库' } },
   { path: '/knowledge/:workspaceId/file/:fileId', name: 'file', component: RouteSlot, meta: { title: '知识库' } },

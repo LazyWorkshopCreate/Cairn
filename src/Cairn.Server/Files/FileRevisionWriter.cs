@@ -187,6 +187,8 @@ public sealed class FileRevisionWriter(
                         if (node.Kind is FileNodeKind.Markdown or FileNodeKind.Html)
                         {
                             await FileIndexQueue.EnqueueAsync(db, node.Id, revision.Id, now, quietPeriod, ct);
+                            if (revision.RestoredFromRevisionId == null)
+                                await Vault.ConsumerWork.Stamp(db, node.Id, revision.Id, node.WorkspaceId, ct);
                             shouldWakeIndex = quietPeriod <= TimeSpan.Zero;
                         }
                         await SearchDocs.UpsertFileNodeAsync(node.Id, ct);
@@ -299,6 +301,8 @@ public sealed class FileRevisionWriter(
                     if (node.Kind is FileNodeKind.Markdown or FileNodeKind.Html)
                     {
                         await FileIndexQueue.EnqueueAsync(db, node.Id, revision.Id, now, quietPeriod, ct);
+                        if (revision.RestoredFromRevisionId == null)
+                            await Vault.ConsumerWork.Stamp(db, node.Id, revision.Id, node.WorkspaceId, ct);
                         shouldWakeIndex = quietPeriod <= TimeSpan.Zero;
                     }
                     // 新 revision 使该节点所有批注的锚点缓存失效；原锚点坐标保持不变（ADR-0003 A9）。

@@ -6,6 +6,7 @@ using Cairn.Server.Diagnostics;
 using Cairn.Server.Extensions;
 using Cairn.Server.Hosting;
 using Cairn.Server.Identity;
+using Cairn.Server.Vault;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.HttpOverrides;
@@ -108,6 +109,12 @@ builder.Services.AddSingleton(new LanAccessState(storage, instance, hostManaged,
     lanListening, lanHttpEnabled));
 builder.Services.AddSingleton(storage);
 builder.Services.AddSingleton<BackupStore>();
+builder.Services.AddSingleton<VaultPolicy>();
+builder.Services.AddScoped<VaultMaintenance>();
+builder.Services.AddSingleton<VaultKeys>();
+builder.Services.AddScoped<VaultSetup>();
+builder.Services.AddScoped<VaultApi>();
+builder.Services.AddHostedService<VaultCleanup>();
 var controlReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 builder.Services.AddSingleton(controlReady);
 builder.Services.AddHostedService<ControlPlane>();
@@ -142,7 +149,7 @@ using var appShutdown = startup.Token.Register(app.Lifetime.StopApplication);
 app.Use((context, next) =>
 {
     RequestTransport.Capture(context, proxies, proxyPort);
-    if (context.Request.Path.StartsWithSegments("/v1/auth"))
+    if (context.Request.Path.StartsWithSegments("/v1/auth") || context.Request.Path.StartsWithSegments("/v1/vault"))
     {
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["Referrer-Policy"] = "no-referrer";
@@ -155,8 +162,13 @@ app.Use((context, next) =>
     }
     if (DiagnosticSanitizer.SuppressRequestDetails(context.Request))
     {
-        OidcRequest.Capture(context);
-        ExternalAuthDeleteOptions.Capture(context);
+        if (context.Request.Path.StartsWithSegments("/v1/vault"))
+            context.Features.Set(VaultQuery.From(context.Request.Query));
+        else
+        {
+            OidcRequest.Capture(context);
+            ExternalAuthDeleteOptions.Capture(context);
+        }
         context.Request.QueryString = QueryString.Empty;
     }
     return next(context);
@@ -216,14 +228,28 @@ app.UseAuthorization();
 app.UseMiddleware<OwnerRequestGuard>();
 app.UseMiddleware<AuditMiddleware>();
 app.MapControllers();
+VaultApi.Map(app);
 app.MapPost("/connect/token", () => Results.NotFound()).WithMetadata(new PublicSurfaceAttribute())
     .RequireRateLimiting("auth");
 app.MapMcp("/mcp").RequireAuthorization(McpAuthConstants.PolicyName);
 app.MapGet("/health/live", () => Results.Ok(new { status = "live" })).WithMetadata(new PublicSurfaceAttribute());
-frontend.MapWorkbench(app);
+frontend.MapWorkbench(app, config.GetValue("CAIRN_DEMO_STUDIO_ENABLED", false));
 
 await using (var scope = app.Services.CreateAsyncScope())
+{
     await StartupInitialization.InitializeAsync(scope.ServiceProvider, app.Lifetime.ApplicationStopping);
+    var db = scope.ServiceProvider.GetRequiredService<CairnDbContext>();
+    await app.Services.GetRequiredService<VaultPolicy>().InitializeAsync(db, startup.Token);
+    var vault = await db.Set<VaultState>().AsNoTracking().SingleOrDefaultAsync(startup.Token);
+    if (vault?.SlotId != null)
+    {
+        try { app.Services.GetRequiredService<VaultKeys>().Reconcile(vault); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException)
+        {
+            app.Logger.LogWarning("Vault rotation requires host attention.");
+        }
+    }
+}
 await app.StartAsync(startup.Token);
 try
 {

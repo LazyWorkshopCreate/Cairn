@@ -9,7 +9,7 @@ export function workspaceAccess(status: SyncStatus | undefined, removed: boolean
   const pinned = (status?.syncMode ?? 'none') !== 'none'
   const expired = pinned && !status?.offlineAvailable && !!status?.lastVerifiedAt
   let reason = ''
-  if (revoked) reason = '此空间的访问权限已撤销。'
+  if (revoked) reason = '此空间在服务端已归档或当前设备授权已撤销。'
   else if (offline && expired) reason = '离线副本已过期，请联网校验。'
   else if (offline && (!pinned || !status?.offlineAvailable)) reason = '此知识库尚未缓存到本机。'
   return { revoked, pinned, expired, reason }

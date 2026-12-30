@@ -485,7 +485,7 @@ public sealed class DiscussionTools(
         [Description("CAS version ETag: 'tN' for thread actions or 'cN' for 'delete_comment'.")] string ifMatch,
         [Description("Optional document node GUID check.")] Guid? nodeId = null,
         [Description("For 'delete_comment': comment GUID.")] Guid? commentId = null,
-        [Description("Required 'true' when workspace owner deletes another user's comment for moderation.")] bool moderateConfirm = false,
+        [Description("Explicit confirmation flag ('true') for deleting a comment when confirmation is required.")] bool moderateConfirm = false,
         [Description("For 'reanchor': current document revisionId.")] Guid? revisionId = null,
         [Description("For 'reanchor': exact anchor quote text.")] string? exact = null,
         [Description("For 'reanchor': optional leading context.")] string? prefix = null,
@@ -516,9 +516,9 @@ public sealed class DiscussionTools(
             if (!isAuthor && !moderateConfirm)
             {
                 throw McpToolException.PreconditionRequired(
-                    "Moderation deletion of another user's comment requires 'moderateConfirm: true'.",
+                    "Deleting this comment requires 'moderateConfirm: true'.",
                     currentVersion: comment.Version,
-                    hint: "Confirm with the user before moderating someone else's comment, then pass moderateConfirm=true and ifMatch='cN'.");
+                    hint: "Confirm with the owner before deleting this comment, then pass moderateConfirm=true and ifMatch='cN'.");
             }
 
             var expectedVersion = McpRequestContext.ParseVersionMatch(ifMatch, 'c', comment.Version, "comment");

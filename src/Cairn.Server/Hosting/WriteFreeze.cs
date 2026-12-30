@@ -102,7 +102,7 @@ internal sealed class WriteFreezeMiddleware(RequestDelegate next)
         var request = context.Request;
         var method = request.Method;
         if ((HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method))
-            && !request.Path.StartsWithSegments("/v1/auth") && !request.Path.StartsWithSegments("/p")
+            && !request.Path.StartsWithSegments("/v1/vault") && !request.Path.StartsWithSegments("/v1/auth") && !request.Path.StartsWithSegments("/p")
             && !request.Path.StartsWithSegments("/s") && !request.Path.StartsWithSegments("/_site-host")
             && !request.Path.StartsWithSegments("/pair-web")
             && context.GetEndpoint()?.Metadata.GetMetadata<RequiresWriteLeaseAttribute>() is null)

@@ -9,7 +9,7 @@ using Cairn.Server.Identity;
 namespace Cairn.Server.Hosting;
 
 internal sealed record ControlRequest(string Command, string? Value = null, string? Url = null,
-    string? Name = null, string? Passphrase = null);
+    string? Name = null, string? Passphrase = null, bool VaultRestore = false, string? NewRecovery = null);
 
 internal sealed record ControlResponse(bool Ok, JsonElement Result, string? Error = null)
 {
@@ -135,6 +135,15 @@ internal sealed class ControlPlane(
         var catalog = scope.ServiceProvider.GetRequiredService<AuthorizationCatalog>();
         switch (request.Command)
         {
+            case "vault-stop":
+            case "vault-reset":
+            case "vault-rotate":
+            case "vault-export":
+            case "vault-open-public":
+                return await scope.ServiceProvider.GetRequiredService<Vault.VaultMaintenance>().ExecuteAsync(request, ct);
+            case "vault-setup":
+            case "vault-cancel":
+                return await scope.ServiceProvider.GetRequiredService<Vault.VaultSetup>().RunAsync(request, ct);
             case "desktop-bootstrap":
                 if (!Guid.TryParse(request.Value, out var expected) || expected != instance.InstanceId)
                     return ControlResponse.Failure("The local Cairn instance changed.");

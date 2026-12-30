@@ -80,7 +80,6 @@ function drop(event: DragEvent, status: Status) {
           <div class="card-tags">
             <span v-for="tag in r.tags" :key="tag" class="tag-pill">{{ tag }}</span>
             <span v-if="r.isOverdue" class="warn-pill">已逾期</span>
-            <span v-if="r.needsReassignment" class="warn-pill">需改派</span>
             <span v-if="r.attachmentCount">附件 {{ r.attachmentCount }}</span>
             <span v-if="mixedWorkflows">{{ statusLabel(r.status, r.statusName) }}</span>
           </div>

@@ -25,6 +25,9 @@ required_files=(
   "index.html"
   "styles.css"
   "main.js"
+  "architecture.html"
+  "architecture.css"
+  "architecture.js"
   "404.html"
   "robots.txt"
   "sitemap.xml"
@@ -48,7 +51,7 @@ if [[ "$cname_lines" -gt 1 || "$cname_value" != "$expected_domain" ]]; then
   fail "CNAME must contain strictly '$expected_domain' with no protocol, path, or whitespace."
 fi
 
-for file in "index.html" "main.js" "404.html" "robots.txt" "sitemap.xml"; do
+for file in "index.html" "main.js" "architecture.html" "architecture.css" "architecture.js" "404.html" "robots.txt" "sitemap.xml"; do
   private_owner='Deron''Qi'
   if grep -qi "$private_owner" "$source_dir/$file"; then
     fail "Private repository identifier found in $file."
@@ -74,7 +77,7 @@ for file in "robots.txt" "sitemap.xml"; do
   fi
 done
 
-for file in "index.html" "404.html"; do
+for file in "index.html" "architecture.html" "404.html"; do
   html_file="$source_dir/$file"
   if grep -Eiq '(^|[^[:alnum:]_-])style[[:space:]]*=' "$html_file"; then
     fail "Inline style= attribute is forbidden in $file."
@@ -97,11 +100,14 @@ if [[ -n "$bad_asset" ]]; then
 fi
 
 assets_refs="$(
-  grep -hoE 'assets/[A-Za-z0-9._/-]+' \
+  grep -hoE '(^|[^/A-Za-z0-9._-])assets/[A-Za-z0-9._/-]+' \
     "$source_dir/index.html" \
+    "$source_dir/architecture.html" \
     "$source_dir/404.html" \
     "$source_dir/main.js" \
-    "$source_dir/styles.css" | sort -u || true
+    "$source_dir/architecture.js" \
+    "$source_dir/styles.css" \
+    "$source_dir/architecture.css" | sed -E 's/^[^a]*//' | sort -u || true
 )"
 if [[ -z "$assets_refs" ]]; then
   fail "No asset references found in landing files."

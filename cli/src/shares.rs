@@ -39,8 +39,27 @@ pub(crate) enum KnowledgeAction {
         node: Option<String>,
         #[arg(long, requires = "node")]
         include_subpages: bool,
+        /// Optional label (max 80 chars, no control characters).
+        #[arg(long)]
+        label: Option<String>,
         #[command(flatten)]
         options: LinkOptions,
+    },
+    /// Edit a share link's label, expiry, or access code.
+    Edit {
+        link: String,
+        /// Optional label (max 80 chars, no control characters).
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long, value_enum, ignore_case = true, default_value_t = ExpiryMode::Keep)]
+        expiry_mode: ExpiryMode,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=720))]
+        duration_hours: Option<u32>,
+        #[arg(long, value_enum, ignore_case = true, default_value_t = AccessCodeMode::Keep)]
+        access_code_mode: AccessCodeMode,
+        /// Read the new visitor access code from one line on standard input (required when --access-code-mode set).
+        #[arg(long)]
+        access_code_stdin: bool,
     },
     List {
         #[arg(long)]
@@ -57,6 +76,40 @@ pub(crate) enum KnowledgeAction {
     Disable {
         link: String,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum ExpiryMode {
+    Keep,
+    SetDuration,
+    Never,
+}
+
+impl ExpiryMode {
+    fn as_api(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::SetDuration => "set_duration",
+            Self::Never => "never",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum AccessCodeMode {
+    Keep,
+    Set,
+    Clear,
+}
+
+impl AccessCodeMode {
+    fn as_api(self) -> &'static str {
+        match self {
+            Self::Keep => "keep",
+            Self::Set => "set",
+            Self::Clear => "clear",
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -97,6 +150,60 @@ fn id(value: &str) -> Result<&str> {
     Ok(value)
 }
 
+fn validate_label(label: &str) -> Result<()> {
+    let trimmed = label.trim();
+    if trimmed.encode_utf16().count() > 80 {
+        return Err(failure("备注标签不能超过 80 个字符").into());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err(failure("备注标签不能包含控制字符").into());
+    }
+    Ok(())
+}
+
+fn build_edit_payload(
+    label: Option<&str>,
+    expiry_mode: ExpiryMode,
+    duration_hours: Option<u32>,
+    access_code_mode: AccessCodeMode,
+    access_code_stdin: bool,
+    input: impl io::BufRead,
+) -> Result<Value> {
+    if let Some(label) = label {
+        validate_label(label)?;
+    }
+    if expiry_mode == ExpiryMode::SetDuration && duration_hours.is_none() {
+        return Err(failure("--expiry-mode set-duration 需要指定 --duration-hours").into());
+    }
+    if expiry_mode != ExpiryMode::SetDuration && duration_hours.is_some() {
+        return Err(failure("仅当 --expiry-mode set-duration 时可传入 --duration-hours").into());
+    }
+    let code = if access_code_mode == AccessCodeMode::Set {
+        if !access_code_stdin {
+            return Err(
+                failure("--access-code-mode set 需要通过 --access-code-stdin 提供密码").into(),
+            );
+        }
+        let secret = read_secret(input, 64)?;
+        if secret.encode_utf16().count() < 6 {
+            return Err(failure("访问码至少需要 6 个字符").into());
+        }
+        Some(secret)
+    } else {
+        if access_code_stdin {
+            return Err(failure("仅当 --access-code-mode set 时可传入 --access-code-stdin").into());
+        }
+        None
+    };
+    Ok(json!({
+        "label": label.map(str::trim),
+        "expiryMode": expiry_mode.as_api(),
+        "durationHours": duration_hours,
+        "accessCodeMode": access_code_mode.as_api(),
+        "accessCode": code,
+    }))
+}
+
 fn knowledge_endpoint(server: &Url, workspace: Option<&str>, node: Option<&str>) -> Result<Url> {
     match (workspace, node) {
         (Some(ws), Some(node)) => endpoint(
@@ -127,8 +234,12 @@ pub(crate) async fn knowledge(
             workspace,
             node,
             include_subpages,
+            label,
             options,
         } => {
+            if let Some(label) = label.as_deref() {
+                validate_label(label)?;
+            }
             let url = knowledge_endpoint(server, Some(&workspace), node.as_deref())?;
             let code = options.code(io::stdin().lock())?;
             create(
@@ -140,9 +251,29 @@ pub(crate) async fn knowledge(
                     "accessCode": code,
                     "durationHours": options.duration_hours,
                     "includeSubpages": node.is_none() || include_subpages,
+                    "label": label.as_deref().map(str::trim),
                 }),
             )
             .await
+        }
+        KnowledgeAction::Edit {
+            link,
+            label,
+            expiry_mode,
+            duration_hours,
+            access_code_mode,
+            access_code_stdin,
+        } => {
+            let payload = build_edit_payload(
+                label.as_deref(),
+                expiry_mode,
+                duration_hours,
+                access_code_mode,
+                access_code_stdin,
+                io::stdin().lock(),
+            )?;
+            let url = endpoint(server, &["v1", "shares", id(&link)?])?;
+            create(client, server, Method::PATCH, url, payload).await
         }
         KnowledgeAction::List { workspace, node } => {
             list(
@@ -350,5 +481,101 @@ mod tests {
         assert_eq!(reply["requiresCode"], true);
         assert!(!reply.to_string().contains("test-secret"));
         assert!(reply.get("access_code").is_none());
+    }
+
+    #[test]
+    fn edit_share_payload_validates_modes_and_uses_stdin_for_codes() {
+        let link = "00000000-0000-0000-0000-000000000002";
+        let args = Args::try_parse_from([
+            "cairn",
+            "shares",
+            "edit",
+            link,
+            "--label",
+            "对外周报",
+            "--expiry-mode",
+            "set-duration",
+            "--duration-hours",
+            "48",
+            "--access-code-mode",
+            "set",
+            "--access-code-stdin",
+        ])
+        .unwrap();
+        match args.command {
+            Command::Shares {
+                action:
+                    KnowledgeAction::Edit {
+                        link: parsed_link,
+                        label,
+                        expiry_mode,
+                        duration_hours,
+                        access_code_mode,
+                        access_code_stdin,
+                    },
+            } => {
+                assert_eq!(parsed_link, link);
+                let payload = build_edit_payload(
+                    label.as_deref(),
+                    expiry_mode,
+                    duration_hours,
+                    access_code_mode,
+                    access_code_stdin,
+                    "new-secret\n".as_bytes(),
+                )
+                .unwrap();
+                assert_eq!(payload["label"], "对外周报");
+                assert_eq!(payload["expiryMode"], "set_duration");
+                assert_eq!(payload["durationHours"], 48);
+                assert_eq!(payload["accessCodeMode"], "set");
+                assert_eq!(payload["accessCode"], "new-secret");
+            }
+            _ => panic!("expected shares edit"),
+        }
+        assert!(
+            build_edit_payload(
+                None,
+                ExpiryMode::SetDuration,
+                None,
+                AccessCodeMode::Keep,
+                false,
+                "".as_bytes(),
+            )
+            .is_err()
+        );
+        assert!(
+            build_edit_payload(
+                None,
+                ExpiryMode::Keep,
+                None,
+                AccessCodeMode::Set,
+                false,
+                "secret1\n".as_bytes(),
+            )
+            .is_err()
+        );
+        assert!(
+            build_edit_payload(
+                Some("bad\nlabel"),
+                ExpiryMode::Keep,
+                None,
+                AccessCodeMode::Keep,
+                false,
+                "".as_bytes(),
+            )
+            .is_err()
+        );
+        let clear = build_edit_payload(
+            None,
+            ExpiryMode::Never,
+            None,
+            AccessCodeMode::Clear,
+            false,
+            "".as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(clear["expiryMode"], "never");
+        assert_eq!(clear["accessCodeMode"], "clear");
+        assert!(clear["accessCode"].is_null());
     }
 }

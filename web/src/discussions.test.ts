@@ -13,7 +13,7 @@ describe('discussion client contract', () => {
 
   it('maps server error codes to actionable Chinese messages', () => {
     expect(discussionMessage(422, 'anchor_ambiguous')).toContain('多次')
-    expect(discussionMessage(403, 'comment_forbidden')).toContain('角色')
+    expect(discussionMessage(403, 'comment_forbidden')).toContain('无权')
     expect(discussionMessage(412, 'revision_conflict')).toContain('新版本')
     expect(discussionMessage(429, '')).toContain('频繁')
   })

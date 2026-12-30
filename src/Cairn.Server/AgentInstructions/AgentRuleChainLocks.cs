@@ -52,15 +52,16 @@ internal static class AgentRuleChainLocks
     }
 
     internal static Task LockAsync(CairnDbContext db, IEnumerable<(string Kind, Guid Id)> resources,
-        bool exclusive, CancellationToken ct) =>
-        LockAsync(db, resources, exclusive, abortOnWait: false, ct);
+        bool exclusive, CancellationToken ct, NpgsqlDataSource? dataSource = null) =>
+        LockAsync(db, resources, exclusive, abortOnWait: false, ct, dataSource);
 
     internal static Task LockAsync(CairnDbContext db, IEnumerable<(string Kind, Guid Id)> resources,
-        bool exclusive, bool abortOnWait, CancellationToken ct) =>
-        LockUnionAsync(db, resources.Select(item => (item.Kind, item.Id, Exclusive: exclusive)), abortOnWait, ct);
+        bool exclusive, bool abortOnWait, CancellationToken ct, NpgsqlDataSource? dataSource = null) =>
+        LockUnionAsync(db, resources.Select(item => (item.Kind, item.Id, Exclusive: exclusive)), abortOnWait, ct, dataSource);
 
     internal static async Task LockUnionAsync(CairnDbContext db,
-        IEnumerable<(string Kind, Guid Id, bool Exclusive)> resources, bool abortOnWait, CancellationToken ct)
+        IEnumerable<(string Kind, Guid Id, bool Exclusive)> resources, bool abortOnWait, CancellationToken ct,
+        NpgsqlDataSource? dataSource = null)
     {
         var requested = resources
             .Where(item => item.Id != Guid.Empty
@@ -167,14 +168,10 @@ internal static class AgentRuleChainLocks
                 .ToArray();
             if (pending.Length > 0)
             {
-                // Use the configured relational connection string rather than the open DbConnection
-                // property: after opening, Npgsql sanitizes credentials out of ConnectionString.
-                var connectionString = db.Database.GetConnectionString()
-                    ?? db.Database.GetDbConnection().ConnectionString;
                 foreach (var resource in pending)
                 {
                     var snapshot = await SnapshotChainStateAsync(db, resource.Kind, resource.Id, ct);
-                    var committed = await FreshChainStateAsync(connectionString, resource.Kind, resource.Id, ct);
+                    var committed = await FreshChainStateAsync(db, dataSource, resource.Kind, resource.Id, ct);
                     if (!string.Equals(ChainStateKey(snapshot), ChainStateKey(committed), StringComparison.Ordinal))
                         throw new AgentRuleLockSnapshotStaleException();
                 }
@@ -253,11 +250,34 @@ internal static class AgentRuleChainLocks
         return new([], [], [], []);
     }
 
-    private static async Task<ChainStateSnapshot> FreshChainStateAsync(string connectionString, string kind, Guid id,
-        CancellationToken ct)
+    private static async Task<NpgsqlConnection> OpenFreshConnectionAsync(CairnDbContext db,
+        NpgsqlDataSource? dataSource, CancellationToken ct)
     {
-        await using var connection = new NpgsqlConnection(connectionString);
-        await connection.OpenAsync(ct);
+        if (dataSource is not null)
+            return await dataSource.OpenConnectionAsync(ct);
+
+        // Clone the DbContext's NpgsqlConnection when no NpgsqlDataSource was supplied directly:
+        // cloning keeps internal _dataSource/credentials intact even when ConnectionString is sanitized.
+        var connection = db.Database.GetDbConnection() is NpgsqlConnection current
+            ? (NpgsqlConnection)((ICloneable)current).Clone()
+            : new NpgsqlConnection(db.Database.GetConnectionString()
+                ?? db.Database.GetDbConnection().ConnectionString);
+        try
+        {
+            await connection.OpenAsync(ct);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task<ChainStateSnapshot> FreshChainStateAsync(CairnDbContext db, NpgsqlDataSource? dataSource,
+        string kind, Guid id, CancellationToken ct)
+    {
+        await using var connection = await OpenFreshConnectionAsync(db, dataSource, ct);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
         if (kind == AgentResourceKind.Project)
         {

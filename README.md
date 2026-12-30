@@ -10,7 +10,7 @@
     <a href="#quick-start">Quick Start</a> ·
     <a href="#key-capabilities">Key Capabilities</a> ·
     <a href="docs/README.md">Architecture &amp; Docs</a> ·
-    <a href="docs/releases/v0.1.0-rc.3.md">Releases</a> ·
+    <a href="docs/releases/v0.1.0-rc.4.md">Releases</a> ·
     <a href="CONTRIBUTING.md">Contributing</a> ·
     <a href="README.zh-CN.md">简体中文</a>
   </p>
@@ -63,9 +63,9 @@ Download the package for your platform and `SHA256SUMS` from [GitHub Releases](h
 sha256sum --check SHA256SUMS --ignore-missing
 ```
 
-The default server URL is `http://127.0.0.1:18760`. Visit the [product homepage](https://cairn.lazyworkshop.site/), and see the [v0.1.0-rc.3 Release Notes](docs/releases/v0.1.0-rc.3.md) and [03 · Packaging and Platforms](docs/architecture/03-packaging-and-platforms.md) for the full 15-asset inventory and upgrade notes.
+The default server URL is `http://127.0.0.1:18760`. Visit the [product homepage](https://cairn.lazyworkshop.site/), and see the [v0.1.0-rc.4 Release Notes](docs/releases/v0.1.0-rc.4.md) and [03 · Packaging and Platforms](docs/architecture/03-packaging-and-platforms.md) for the full 15-asset inventory and upgrade notes.
 
-> **RC Signing Notice**: `v0.1.0-rc.3` is published without commercial code-signing certificates yet—Windows `.exe` installers are unsigned, and macOS `.pkg` / `.dmg` bundles are ad-hoc signed and unnotarized. Always verify `SHA256SUMS` before running.
+> **RC Signing Notice**: `v0.1.0-rc.4` is published without commercial code-signing certificates yet—Windows `.exe` installers are unsigned, and macOS `.pkg` / `.dmg` bundles are ad-hoc signed and unnotarized. Always verify `SHA256SUMS` before running.
 
 ### 2. Deploy with Docker Compose
 
@@ -100,6 +100,8 @@ Cairn/
 - [Contributing Guide](CONTRIBUTING.md) (Chinese)
 - [Coding Agent Collaboration & Docs Guide](docs/guides/coding-agent-guide.md) (Chinese)
 - [Public Repository Sync Policy & Provenance](docs/guides/public-repository-sync.md) (Chinese)
+- [Personal Vault Usage & Recovery](docs/guides/personal-vault.md) (Chinese)
+- [v0.1.0-rc.4 Release Notes](docs/releases/v0.1.0-rc.4.md) (Chinese)
 - [v0.1.0-rc.3 Release Notes](docs/releases/v0.1.0-rc.3.md) (Chinese)
 - [v0.1.0-rc.2 Release Notes](docs/releases/v0.1.0-rc.2.md) (Chinese)
 - [v0.1.0-rc.1 Release Notes](docs/releases/v0.1.0-rc.1.md) (Chinese)
@@ -107,7 +109,7 @@ Cairn/
 - [01 · Product Boundaries & Isolation](docs/architecture/01-overview-and-boundaries.md) (Chinese)
 - [02 · Pairing Auth & PersonalOidc](docs/architecture/02-pairing-auth-and-oidc.md) (Chinese)
 - [03 · Packaging, Portable PostgreSQL & Sandbox Isolation](docs/architecture/03-packaging-and-platforms.md) (Chinese)
-- [04 · Migration Roadmap & Vertical Slices](docs/roadmap/01-migration-and-slices.md) (Chinese)
+- [04 · Migration Roadmap & Vertical Slices](docs/archive/202612/features/initial-migration-and-slices.md) (Chinese)
 - [Cairn Desktop Client](desktop/README.md) · [Cairn CLI](cli/README.md) · [Cairn Agent Skill](skills/cairn/SKILL.md)
 
 ## License

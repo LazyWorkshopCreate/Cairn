@@ -31,6 +31,7 @@ const WorkbenchView = defineLazyView(() => import('./WorkbenchView.vue'))
 const AssetViewerHost = defineLazyView(() => import('./AssetViewerHost.vue'))
 const TaskAttachmentView = defineLazyView(() => import('./tasks/TaskAttachmentView.vue'))
 const LandingView = defineLazyView(() => import('./landing/LandingView.vue'))
+const WorkspaceStudioView = defineLazyView(() => import('./demo-studio/WorkspaceStudioView.vue'))
 const route = useRoute()
 const router = useRouter()
 const me = ref<Me>()
@@ -46,6 +47,9 @@ const externalAuthEnabled = ref(false)
 const autoBootstrapAllowed = ref(false)
 const oidcLoginPath = ref<string | null>(null)
 const authProviders = ref<BrowserAuthProvider[]>([])
+const demoStudioEnvEnabled = import.meta.env.VITE_DEMO_STUDIO_ENABLED === 'true'
+const serverDemoStudioEnabled = ref(false)
+const demoStudioEnabled = computed(() => demoStudioEnvEnabled || serverDemoStudioEnabled.value)
 const signedOutKey = 'cairn.browser.signedOut'
 
 function appendReturnTo(baseUrl: string) {
@@ -55,6 +59,7 @@ function appendReturnTo(baseUrl: string) {
   destination.searchParams.delete('oidcError')
   const returnTo = destination.pathname + destination.search + destination.hash
   if (returnTo === '/' || returnTo === '/login' || returnTo === '/welcome'
+    || returnTo === '/demo/studio' || returnTo.startsWith('/demo/studio/')
     || returnTo.startsWith('//') || returnTo.includes('\\')) return baseUrl
   return baseUrl + '?' + new URLSearchParams({ returnTo })
 }
@@ -91,6 +96,7 @@ function oidcErrorText(value: unknown) {
 const shell = isDesktopShell()
 const hasOidcError = computed(() => Boolean(oidcErrorText(route.query.oidc_error ?? route.query.oidcError)))
 const isWelcomeRoute = computed(() => !shell && route.name === 'welcome')
+const isDemoStudioRoute = computed(() => !shell && route.name === 'demoStudio')
 const showLanding = computed(() => !shell && !hasOidcError.value && (
   isWelcomeRoute.value
   || (route.name === 'home' && !loading.value && !me.value && !configError.value)
@@ -224,6 +230,8 @@ async function start(explicit = false) {
       if (!connected.value || !canOpenDesktop.value) return
     } else {
       const config = await api<BrowserAuthConfig>('/v1/auth/config')
+      serverDemoStudioEnabled.value = Boolean(config.demoStudioEnabled)
+      if (route.name === 'demoStudio') return
       configPaired.value = config.paired
       canBootstrap.value = config.loopbackBootstrap
       oidcEnabled.value = config.oidcEnabled
@@ -300,7 +308,7 @@ watch(() => route.name, name => {
     void router.replace('/knowledge')
     return
   }
-  if (!me.value && !loading.value && name !== 'welcome' && name !== 'login' && name !== 'home') {
+  if (!me.value && !loading.value && name !== 'welcome' && name !== 'demoStudio' && name !== 'login' && name !== 'home') {
     if (!sessionStorage.getItem(signedOutKey) && (configPaired.value || autoBootstrapAllowed.value)) {
       void start()
     }
@@ -329,16 +337,33 @@ onMounted(() => {
       @cancel="resetGuard.cancel" @export-and-continue="resetGuard.exportAndContinue"
       @discard-and-continue="resetGuard.discardAndContinue" />
   </template>
+  <WorkspaceStudioView v-if="isDemoStudioRoute && demoStudioEnabled" />
+  <main v-else-if="isDemoStudioRoute" class="pairing-guide">
+    <section>
+      <CairnLogo />
+      <p v-if="loading" role="status">正在检查演示工作台开关…</p>
+      <template v-else>
+        <h1>交互式演示工作台未启用</h1>
+        <p v-if="configError" class="form-error" role="alert">{{ configError }}</p>
+        <p>该演示工作台默认关闭。如需开启，请在服务端设置环境变量 <code>CAIRN_DEMO_STUDIO_ENABLED=true</code> 后重启服务。</p>
+        <p class="pairing-welcome-link">
+          <RouterLink to="/welcome">返回产品介绍 <UiIcon name="right" :size="15" /></RouterLink>
+        </p>
+      </template>
+    </section>
+  </main>
   <LandingView
-    v-if="showLanding"
+    v-else-if="showLanding"
     :signed-in="Boolean(me) || configPaired"
     :oidc-enabled="oidcEnabled"
     :oidc-login-url="oidcLoginUrl"
     :providers="providerLinks.map(p => ({ slug: p.slug, kind: p.kind, displayName: p.displayName, loginUrl: p.loginUrl }))"
     :can-bootstrap="canBootstrap"
     :canonical-origin="canonicalOrigin"
+    :demo-studio-enabled="demoStudioEnabled"
     @enter-workbench="enterWorkbench"
     @open-login="openLogin"
+    @open-demo-studio="router.push('/demo/studio')"
     @bootstrap="bootstrapFromLanding"
   />
   <div v-else-if="me && (!shell || canOpenDesktop)" class="app-view">

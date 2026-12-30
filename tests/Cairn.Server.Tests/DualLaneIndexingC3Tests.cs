@@ -22,7 +22,13 @@ using Npgsql;
 
 namespace Cairn.Server.Tests;
 
-public sealed class DualLaneIndexingC3Tests(SharedPostgresFixture postgres)
+// Separate databases still share the cluster snapshot horizon. An older transaction
+// can prevent PostgreSQL from using the freshly built partial indexes at EXPLAIN time.
+[CollectionDefinition(DisableParallelization = true)]
+public sealed class ExclusiveIndexPlanCollection;
+
+[Collection(typeof(ExclusiveIndexPlanCollection))]
+public sealed class DualLaneIndexingC3PlanTests(SharedPostgresFixture postgres)
 {
     private const string C1Migration = "20261220125331_AddSearchAndWorkerEfficiencyIndexes";
     private const string C3MigrationSuffix = "_AddDualLaneIndexingStates";
@@ -265,6 +271,52 @@ public sealed class DualLaneIndexingC3Tests(SharedPostgresFixture postgres)
         await migrator.MigrateAsync(targetMigration: null, Ct);
         Assert.Empty(await ctx.Database.GetPendingMigrationsAsync(Ct));
     }
+
+    private static async Task AssertUsesIndexNoSeqScanAsync(
+        NpgsqlConnection conn,
+        string sql,
+        string expectedIndex,
+        params (string Name, object Value)[] parameters)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = "EXPLAIN (FORMAT JSON) " + sql;
+        foreach (var (name, value) in parameters)
+            cmd.Parameters.AddWithValue(name, value);
+        var json = (string)(await cmd.ExecuteScalarAsync(Ct))!;
+        using var doc = JsonDocument.Parse(json);
+        var plan = doc.RootElement[0].GetProperty("Plan");
+        Assert.False(ContainsNodeType(plan, "Seq Scan"),
+            $"Expected no Seq Scan for {expectedIndex}, got plan: {json}");
+        Assert.True(ContainsIndex(plan, expectedIndex),
+            $"Expected index {expectedIndex}, got plan: {json}");
+    }
+
+    private static bool ContainsNodeType(JsonElement node, string nodeType)
+    {
+        if (node.TryGetProperty("Node Type", out var nt) && nt.GetString() == nodeType)
+            return true;
+        if (node.TryGetProperty("Plans", out var plans))
+            foreach (var child in plans.EnumerateArray())
+                if (ContainsNodeType(child, nodeType))
+                    return true;
+        return false;
+    }
+
+    private static bool ContainsIndex(JsonElement node, string indexName)
+    {
+        if (node.TryGetProperty("Index Name", out var idx) && idx.GetString() == indexName)
+            return true;
+        if (node.TryGetProperty("Plans", out var plans))
+            foreach (var child in plans.EnumerateArray())
+                if (ContainsIndex(child, indexName))
+                    return true;
+        return false;
+    }
+}
+
+public sealed class DualLaneIndexingC3Tests(SharedPostgresFixture postgres)
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     [Fact]
     public void DeepSeekRateGateEnforcesTokenBucketCooldownScheduleRetryAfterCapAndReset()
@@ -1062,47 +1114,6 @@ public sealed class DualLaneIndexingC3Tests(SharedPostgresFixture postgres)
         {
             tempDir.Delete(recursive: true);
         }
-    }
-
-    private static async Task AssertUsesIndexNoSeqScanAsync(
-        NpgsqlConnection conn,
-        string sql,
-        string expectedIndex,
-        params (string Name, object Value)[] parameters)
-    {
-        await using var cmd = conn.CreateCommand();
-        cmd.CommandText = "EXPLAIN (FORMAT JSON) " + sql;
-        foreach (var (name, value) in parameters)
-            cmd.Parameters.AddWithValue(name, value);
-        var json = (string)(await cmd.ExecuteScalarAsync(Ct))!;
-        using var doc = JsonDocument.Parse(json);
-        var plan = doc.RootElement[0].GetProperty("Plan");
-        Assert.False(ContainsNodeType(plan, "Seq Scan"),
-            $"Expected no Seq Scan for {expectedIndex}, got plan: {json}");
-        Assert.True(ContainsIndex(plan, expectedIndex),
-            $"Expected index {expectedIndex}, got plan: {json}");
-    }
-
-    private static bool ContainsNodeType(JsonElement node, string nodeType)
-    {
-        if (node.TryGetProperty("Node Type", out var nt) && nt.GetString() == nodeType)
-            return true;
-        if (node.TryGetProperty("Plans", out var plans))
-            foreach (var child in plans.EnumerateArray())
-                if (ContainsNodeType(child, nodeType))
-                    return true;
-        return false;
-    }
-
-    private static bool ContainsIndex(JsonElement node, string indexName)
-    {
-        if (node.TryGetProperty("Index Name", out var idx) && idx.GetString() == indexName)
-            return true;
-        if (node.TryGetProperty("Plans", out var plans))
-            foreach (var child in plans.EnumerateArray())
-                if (ContainsIndex(child, indexName))
-                    return true;
-        return false;
     }
 
     [Fact]

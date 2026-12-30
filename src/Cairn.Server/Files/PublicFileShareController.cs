@@ -49,7 +49,7 @@ public sealed class PublicFileShareController(CairnDbContext db, FileTreeService
         }
         var expires = clock.GetUtcNow().AddHours(8);
         if (link.ExpiresAt is { } limit && limit < expires) expires = limit;
-        Response.Cookies.Append("cairn_share", SessionProtector.Protect(link.Id.ToString("N"), expires),
+        Response.Cookies.Append("cairn_share", SessionProtector.Protect(CookiePayload(link), expires),
             new CookieOptions { HttpOnly = true, Secure = Cairn.Server.Identity.BrowserCookiePolicy.Secure(Request), SameSite = SameSiteMode.Lax,
                 Path = $"/share/{slug}", Expires = expires });
         return SeeRoot(slug);
@@ -202,9 +202,11 @@ public sealed class PublicFileShareController(CairnDbContext db, FileTreeService
     {
         if (link.CodeHash is null) return true;
         if (!Request.Cookies.TryGetValue("cairn_share", out var token)) return false;
-        try { return SessionProtector.Unprotect(token) == link.Id.ToString("N"); }
+        try { return string.Equals(SessionProtector.Unprotect(token), CookiePayload(link), StringComparison.Ordinal); }
         catch (CryptographicException) { return false; }
     }
+
+    private static string CookiePayload(FileShareLink link) => $"{link.Id:N}:{link.CodeVersion}";
 
     private async Task<(FileNode? Node, string[] Path)> InScope(FileShareLink link, Guid nodeId,
         CancellationToken cancellationToken)

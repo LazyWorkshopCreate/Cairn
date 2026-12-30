@@ -12,6 +12,14 @@ internal sealed class SurfaceIsolation(RequestDelegate next)
     {
         var path = context.Request.Path;
         var siteHost = hosts.MatchesAnySiteHost(context.Request);
+        if ((siteHost || path.StartsWithSegments("/share") || path.StartsWithSegments("/p")
+            || path.StartsWithSegments("/s") || path.StartsWithSegments("/_site-host"))
+            && context.RequestServices.GetService<Vault.VaultPolicy>()?.Current.RecoveryIsolated == true)
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
         if (Cairn.Server.Files.ViewerHostPolicy.IsViewerHtmlPreviewPath(path) || path.StartsWithSegments("/_viewer/pdf"))
         {
             context.Request.Headers.Remove("Authorization");

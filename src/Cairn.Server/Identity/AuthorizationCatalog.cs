@@ -16,7 +16,7 @@ public sealed record BrowserSessionEntry(Guid Id, string LoginMethod, string? Us
     Guid? ExternalIdentityId = null);
 
 public sealed class AuthorizationCatalog(CairnDbContext db, IOpenIddictAuthorizationManager authorizations,
-    IOpenIddictApplicationManager applications, TimeProvider clock)
+    IOpenIddictApplicationManager applications, TimeProvider clock, Vault.VaultRuntime runtime)
 {
     internal async Task<IReadOnlyList<DeviceAuthorization>> ListAsync(bool mcp, CancellationToken ct)
     {
@@ -58,9 +58,16 @@ public sealed class AuthorizationCatalog(CairnDbContext db, IOpenIddictAuthoriza
 
     internal async Task<bool> RevokeWebAsync(Guid id, CancellationToken ct)
     {
+        using var gate = await runtime.EnterAsync(ct);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var now = clock.GetUtcNow();
-        return await db.WebSessions.Where(row => row.Id == id && row.RevokedAt == null)
-            .ExecuteUpdateAsync(set => set.SetProperty(row => row.RevokedAt, now), ct) == 1;
+        var changed = await db.WebSessions.Where(row => row.Id == id && row.RevokedAt == null)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.RevokedAt, now), ct);
+        await db.Set<Vault.ConsumerGrant>().Where(x => x.SessionId == id && !x.Revoked)
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.Revoked, true), ct);
+        await tx.CommitAsync(ct);
+        runtime.Cancel(session: id);
+        return changed == 1;
     }
 
     private async ValueTask<string?> GetClientAsync(object row, CancellationToken ct)

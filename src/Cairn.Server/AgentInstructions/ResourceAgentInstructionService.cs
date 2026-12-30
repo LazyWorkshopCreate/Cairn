@@ -13,7 +13,7 @@ using Npgsql;
 namespace Cairn.Server.AgentInstructions;
 
 public sealed class ResourceAgentInstructionService(CairnDbContext db, WorkspaceAccessService workspaces,
-    ProjectAccessService projects, SiteAccessService sites, TimeProvider clock)
+    ProjectAccessService projects, SiteAccessService sites, TimeProvider clock, NpgsqlDataSource? dataSource = null)
 {
     private const int MaxInheritedRunes = 60_000;
     private const int MaxAncestorDepth = 16;
@@ -32,7 +32,7 @@ public sealed class ResourceAgentInstructionService(CairnDbContext db, Workspace
             // a stale snapshot propagates as the retryable stale-snapshot exception so the outer
             // SerializableRetry aborts the whole transaction and retries with a fresh snapshot;
             // it is never converted into a 503 that would keep the stale context alive.
-            await AgentRuleChainLocks.LockAsync(db, [(kind, id)], exclusive: false, abortOnWait: true, ct);
+            await AgentRuleChainLocks.LockAsync(db, [(kind, id)], exclusive: false, abortOnWait: true, ct, dataSource);
             var nestedTarget = await FindTargetAsync(kind, id, actor, browser, ct);
             if (nestedTarget is null) return null;
             var nestedRow = await RulesFor(kind, id).AsNoTracking().SingleOrDefaultAsync(ct);
@@ -46,7 +46,7 @@ public sealed class ResourceAgentInstructionService(CairnDbContext db, Workspace
                 // Take the shared chain locks before reading any rule/resource row. The helper
                 // locks target + all ancestors (including missing ancestor advisory keys) in the
                 // same ascending (kind, id) order as Set and re-checks the ancestor set after.
-                await AgentRuleChainLocks.LockAsync(db, [(kind, id)], exclusive: false, ct);
+                await AgentRuleChainLocks.LockAsync(db, [(kind, id)], exclusive: false, ct, dataSource);
                 var target = await FindTargetAsync(kind, id, actor, browser, ct);
                 if (target is null)
                 {
@@ -86,7 +86,7 @@ public sealed class ResourceAgentInstructionService(CairnDbContext db, Workspace
                 // Acquire the exclusive chain locks before reading/mutating rule rows; the same
                 // ordered advisory + resource/rule row plan used by readers prevents lock-order
                 // reversal between a first-ancestor insert and an in-flight rule read.
-                await AgentRuleChainLocks.LockAsync(db, [(kind, id)], exclusive: true, abortOnWait: true, token);
+                await AgentRuleChainLocks.LockAsync(db, [(kind, id)], exclusive: true, abortOnWait: true, token, dataSource);
                 var target = await RequireEditorAsync(kind, id, actor, browser, token);
                 var content = AgentInstructionTextValidator.Validate(rawContent, allowEmpty: true);
                 var expected = ParseTag(id, ifMatch);
@@ -130,6 +130,7 @@ public sealed class ResourceAgentInstructionService(CairnDbContext db, Workspace
                                 .SetProperty(item => item.Version, item => item.Version + 1), token);
                         if (updated == 0) throw new DbUpdateConcurrencyException();
                         row.Content = content;
+                        row.ContentSha256 = hash;
                         row.Version++;
                         row.UpdatedAt = now;
                         row.UpdatedByUserId = actor;

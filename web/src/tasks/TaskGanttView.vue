@@ -160,9 +160,6 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
   const parts: { text: string; tone: 'danger' | 'warn' | 'muted' }[] = []
   if (group.overdueCount > 0) parts.push({ text: `${group.overdueCount} 项逾期`, tone: 'danger' })
   if (group.overlapDays > 0) parts.push({ text: `并行 ${group.overlapDays} 天`, tone: 'danger' })
-  if (group.needsReassignmentCount > 0) {
-    parts.push({ text: `${group.needsReassignmentCount} 项需改派`, tone: 'warn' })
-  }
   if (!parts.length) {
     parts.push({
       text: `${formatShortDate(group.spanStart)}–${formatShortDate(group.spanEnd)}`,
@@ -391,7 +388,6 @@ function groupRiskParts(group: GanttAssigneeGroup): { text: string; tone: 'dange
                     {{ formatWorkloadSummary(r.estimatedPoints, r.spentPoints) }}
                   </span>
                   <span v-if="r.isOverdue" class="warn-pill warn-red">已逾期</span>
-                  <span v-if="r.needsReassignment" class="warn-pill warn-amber">需改派</span>
                 </span>
               </span>
               <span class="track" :style="span(r)">

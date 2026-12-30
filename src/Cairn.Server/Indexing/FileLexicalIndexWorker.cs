@@ -190,7 +190,8 @@ public sealed class FileLexicalIndexWorker(
             ?? new SearchDocumentWriter(db, tokenizer ?? CjkBigramSearchTokenizer.Default);
         var maxAttempts = IndexWorkerPolicy.GetMaxAttempts(config);
         var policyVersion = DeepSeekSummaryClient.PolicyVersion;
-        var modelConfigured = IndexWorkerPolicy.HasModelApiKey(config);
+        var modelConfigured = await Vault.SummaryAdmission.EligibleAsync(services, job.FileNodeId,
+            job.TargetRevisionId, cancellationToken);
 
         var run = await IndexRunRecorder.StartAsync(db, "file", job.FileNodeId,
             job.TargetRevisionId, nextAttempt, startedAt, cancellationToken);
@@ -360,6 +361,8 @@ public sealed class FileLexicalIndexWorker(
             scanWithoutModel = security;
             var scannedAt = clock.GetUtcNow();
             var needsReview = !security.IsHighRisk && rawScan.HasSignals;
+            if (services.GetService<Vault.VaultPolicy>()?.Current.Source == "VaultManaged"
+                && (security.IsHighRisk || rawScan.HasSignals)) modelConfigured = false;
             var skipped = !rawScan.IsComplete ? "security_scan_incomplete"
                 : needsReview && (empty || !modelConfigured) ? "security_scan_unresolved"
                 : empty ? (security.IsHighRisk ? null : "empty_text")

@@ -95,6 +95,8 @@ public sealed class S7PersonalOidcTests(SharedPostgresFixture postgres, ITestOut
             Assert.False(config.GetProperty("loopbackBootstrap").GetBoolean());
             Assert.False(config.GetRawText().Contains(idp.ClientSecret, StringComparison.Ordinal));
 
+            using (var rejected = await BootstrapAsync(live.Client))
+                Assert.Equal(HttpStatusCode.Unauthorized, rejected.StatusCode);
             using (var callback = await SignInAsync(live.Client, "/knowledge?view=详情"))
             {
                 Assert.Equal(HttpStatusCode.Redirect, callback.StatusCode);
@@ -105,6 +107,8 @@ public sealed class S7PersonalOidcTests(SharedPostgresFixture postgres, ITestOut
             }
             await AssertBindingAsync(database, idp.Issuer, "cairn-owner", 1);
 
+            using (var intent = await BrowserPostAsync(live.Client, "/v1/vault/setup-intents"))
+                Assert.Equal(HttpStatusCode.OK, intent.StatusCode);
             await live.JsonAsync(HttpMethod.Get, "/v1/workspaces", HttpStatusCode.OK);
             using (var refresh = await BrowserPostAsync(live.Client, "/v1/auth/refresh"))
             {

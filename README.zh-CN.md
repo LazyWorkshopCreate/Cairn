@@ -10,7 +10,7 @@
     <a href="#快速开始">快速开始</a> ·
     <a href="#核心能力">核心能力</a> ·
     <a href="#目录结构">目录结构</a> ·
-    <a href="docs/releases/v0.1.0-rc.3.md">发布说明</a> ·
+    <a href="docs/releases/v0.1.0-rc.4.md">发布说明</a> ·
     <a href="CONTRIBUTING.md">贡献指南</a> ·
     <a href="README.md">English</a>
   </p>
@@ -63,9 +63,9 @@
 sha256sum --check SHA256SUMS --ignore-missing
 ```
 
-产品官网：<https://cairn.lazyworkshop.site/>。各平台产物清单、默认端口（`http://127.0.0.1:18760`）与升级说明见 [v0.1.0-rc.3 发布说明](docs/releases/v0.1.0-rc.3.md) 和 [03 · 跨平台打包与平台方案](docs/architecture/03-packaging-and-platforms.md)。
+产品官网：<https://cairn.lazyworkshop.site/>。各平台产物清单、默认端口（`http://127.0.0.1:18760`）与升级说明见 [v0.1.0-rc.4 发布说明](docs/releases/v0.1.0-rc.4.md) 和 [03 · 跨平台打包与平台方案](docs/architecture/03-packaging-and-platforms.md)。
 
-> **RC 签名提示**：当前 `v0.1.0-rc.3` 候选版本尚未配置商业代码签名证书——Windows `.exe` 安装包未签名，macOS `.pkg` / `.dmg` 采用 ad-hoc 签名且未公证。安装与运行前请务必通过 `SHA256SUMS` 校验下载文件。
+> **RC 签名提示**：当前 `v0.1.0-rc.4` 候选版本尚未配置商业代码签名证书——Windows `.exe` 安装包未签名，macOS `.pkg` / `.dmg` 采用 ad-hoc 签名且未公证。安装与运行前请务必通过 `SHA256SUMS` 校验下载文件。
 
 ### 2. Docker Compose 快速部署
 
@@ -99,6 +99,8 @@ Cairn/
 - [贡献指南](CONTRIBUTING.md)
 - [Coding Agent 协作与文档治理指南](docs/guides/coding-agent-guide.md)
 - [公开仓库同步规则与来源](docs/guides/public-repository-sync.md)
+- [个人机密库使用与恢复](docs/guides/personal-vault.md)
+- [v0.1.0-rc.4 发布说明](docs/releases/v0.1.0-rc.4.md)
 - [v0.1.0-rc.3 发布说明](docs/releases/v0.1.0-rc.3.md)
 - [v0.1.0-rc.2 发布说明](docs/releases/v0.1.0-rc.2.md)
 - [v0.1.0-rc.1 发布说明](docs/releases/v0.1.0-rc.1.md)
@@ -106,7 +108,7 @@ Cairn/
 - [01 · 产品边界、模块裁剪与共存隔离规范](docs/architecture/01-overview-and-boundaries.md)
 - [02 · 认证模型、一次性配对协议与 OIDC 登录](docs/architecture/02-pairing-auth-and-oidc.md)
 - [03 · 跨平台打包、便携 PostgreSQL 与预览/站点/分享隔离方案](docs/architecture/03-packaging-and-platforms.md)
-- [04 · 独立仓库迁移路线与垂直切片计划](docs/roadmap/01-migration-and-slices.md)
+- [04 · 独立仓库迁移路线与垂直切片计划](docs/archive/202612/features/initial-migration-and-slices.md)
 - [Cairn 桌面客户端](desktop/README.md) · [Cairn CLI](cli/README.md) · [Cairn Agent Skill](skills/cairn/SKILL.md)
 
 ## 开源协议

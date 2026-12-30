@@ -636,6 +636,21 @@ button { font: inherit; color: inherit; cursor: pointer; }
   font-size: 14px;
   line-height: 1.7;
 }
+.security-more {
+  display: flex;
+  margin-top: 22px;
+}
+.btn-on-dark {
+  background: transparent;
+  color: var(--on-dark);
+  border: 1px solid var(--on-dark-muted);
+}
+.btn-on-dark svg { width: 18px; height: 18px; flex: none; }
+.btn-on-dark:hover {
+  background: var(--on-dark);
+  color: var(--brand-ink);
+  border-color: var(--on-dark);
+}
 
 /* Agent */
 .agent-layout {
@@ -815,6 +830,8 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .phone-inset { display: none; }
 }
 @media (max-width: 960px) {
+  .desktop-nav { gap: 14px; }
+  .desktop-nav a { font-size: 13px; }
   .hero-grid,
   .showcase-panel,
   .agent-layout { grid-template-columns: minmax(0, 1fr); }
@@ -823,11 +840,14 @@ button { font: inherit; color: inherit; cursor: pointer; }
   .security-grid { grid-template-columns: minmax(0, 1fr); }
   .hero-contours { inset: 0; opacity: 0.45; }
 }
+@media (max-width: 860px) {
+  .btn-header-ghost { display: none; }
+}
 @media (max-width: 760px) {
   .container { width: min(100% - 28px, 680px); }
   .desktop-nav, .btn-header-ghost { display: none; }
   .menu-toggle { display: inline-flex; }
-  .lang-btn { min-width: 44px; min-height: 38px; font-size: 13px; }
+  .lang-btn { min-width: 44px; min-height: 44px; font-size: 13px; }
   .btn, .mode-btn, .showcase-tabs [role="tab"], .code-tabs [role="tab"], .copy-btn {
     min-height: 44px;
   }

@@ -60,6 +60,7 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
         ConfigureDiagnosticsAndArchiving(modelBuilder);
         ConfigureAgentInstructions(modelBuilder);
         ConfigureAgentRuleTemplates(modelBuilder);
+        Vault.VaultModel.Configure(modelBuilder);
 
         modelBuilder.Entity<LocalOwner>(entity =>
         {
@@ -316,6 +317,8 @@ public sealed partial class CairnDbContext(DbContextOptions<CairnDbContext> opti
                 .OnDelete(DeleteBehavior.Restrict);
             entity.Property(x => x.Slug).HasMaxLength(32).IsRequired();
             entity.Property(x => x.CodeHash).HasMaxLength(128);
+            entity.Property(x => x.Label).HasMaxLength(80).IsRequired().HasDefaultValue("");
+            entity.Property(x => x.CodeVersion).IsRequired().HasDefaultValue(1);
             entity.Property(x => x.AllowedAssetNodeIds).HasColumnType("uuid[]").HasDefaultValueSql("'{}'::uuid[]");
             entity.HasIndex(x => x.Slug).IsUnique();
             entity.HasIndex(x => new { x.WorkspaceId, x.FileNodeId, x.CreatedAt });

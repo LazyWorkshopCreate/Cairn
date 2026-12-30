@@ -450,7 +450,7 @@ export function taskError(e: unknown) {
   if (problem.error === 'no_changes') return '尚无变更可保存。'
   if (problem.error === 'points_underflow') return '冲正点数不能超过当前已消耗点数。'
   if (problem.error === 'invalid_transition') return '当前状态不支持此操作，请核对任务状态。'
-  if (problem.error === 'transition_role_forbidden') return '当前角色无权执行此状态流转。'
+  if (problem.error === 'transition_role_forbidden') return '当前凭证无权执行此状态流转。'
   if (problem.field) return '请检查' + (fields[problem.field] ?? problem.field) + '。'
   return e.message
 }

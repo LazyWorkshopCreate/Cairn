@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     error::Error,
     fs::{self, OpenOptions, TryLockError},
     io,
@@ -37,6 +37,8 @@ const MAX_CLI_CONFIG_BYTES: u64 = 16 * 1024;
 const REFRESH_HTTP_TIMEOUT: Duration = Duration::from_secs(15);
 const REFRESH_LOCK_TIMEOUT: Duration = Duration::from_secs(20);
 const REFRESH_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const MAX_TREE_NODES: usize = 5000;
+const DEFAULT_MAX_TREE_DEPTH: usize = 64;
 
 tokio::task_local! {
     static CURRENT_SERVER_SOURCE: ServerSource;
@@ -91,6 +93,40 @@ enum Command {
     Workspaces,
     Tree {
         workspace: String,
+        /// Optional parent node UUID.
+        #[arg(long, value_name = "NODE_ID")]
+        parent: Option<String>,
+        /// Recursively fetch children of every node with hasChildren == true.
+        #[arg(short, long)]
+        recursive: bool,
+        /// Maximum traversal depth (1 = direct children; implies --recursive).
+        #[arg(long, value_name = "N", value_parser = clap::builder::RangedI64ValueParser::<usize>::new().range(1..=64))]
+        max_depth: Option<usize>,
+        /// Filter by node kind (repeatable, case-insensitive).
+        #[arg(long, value_enum, ignore_case = true)]
+        kind: Vec<TreeKind>,
+        /// Output format.
+        #[arg(long, value_enum, ignore_case = true, default_value_t = TreeFormat::Json)]
+        format: TreeFormat,
+    },
+    /// Audit workspace internal links, media references, and backlinks.
+    LinkAudit {
+        workspace: String,
+        /// Optional subtree root node UUID (mutually exclusive with --node).
+        #[arg(long, value_name = "NODE_ID", conflicts_with = "node")]
+        root: Option<String>,
+        /// Optional single Markdown/HTML document node UUID.
+        #[arg(long, value_name = "NODE_ID")]
+        node: Option<String>,
+        /// Include validLinks and backlinks arrays in the response.
+        #[arg(long)]
+        include_valid: bool,
+        /// Maximum returned brokenLinks (and validLinks when --include-valid).
+        #[arg(long, value_name = "N", value_parser = clap::builder::RangedI64ValueParser::<usize>::new().range(1..=1000))]
+        limit: Option<usize>,
+        /// Output format.
+        #[arg(long, value_enum, ignore_case = true, default_value_t = LinkAuditFormat::Json)]
+        format: LinkAuditFormat,
     },
     /// Download a document by root-relative path or by deep-link node UUID.
     #[command(group(clap::ArgGroup::new("source").required(true).args(["path", "node"])))]
@@ -297,6 +333,40 @@ enum SearchKind {
     Image,
     Asset,
     Site,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum TreeKind {
+    Folder,
+    Markdown,
+    Html,
+    Image,
+    Asset,
+}
+
+impl TreeKind {
+    fn code(self) -> i32 {
+        match self {
+            Self::Folder => 0,
+            Self::Markdown => 1,
+            Self::Html => 2,
+            Self::Image => 3,
+            Self::Asset => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum TreeFormat {
+    Json,
+    Tree,
+    Paths,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum LinkAuditFormat {
+    Json,
+    Summary,
 }
 
 impl SearchKind {
@@ -558,6 +628,7 @@ fn command_label(command: &Command) -> String {
         },
         Command::Workspaces => "workspaces".into(),
         Command::Tree { .. } => "tree".into(),
+        Command::LinkAudit { .. } => "link-audit".into(),
         Command::Get { .. } => "get".into(),
         Command::Put { .. } => "put".into(),
         Command::Node { .. } => "node".into(),
@@ -668,15 +739,82 @@ async fn run(args: Args, server: Url, command_label: &str, request_id: &str) -> 
             )
             .await?;
         }
-        Command::Tree { workspace } => {
-            let url = endpoint(&server, &["v1", "workspaces", &workspace, "files", "tree"])?;
-            print_json(
-                send_authed(&client, &server, |token| {
-                    Ok(client.get(url.clone()).bearer_auth(token))
-                })
-                .await?,
-            )
+        Command::Tree {
+            workspace,
+            parent,
+            recursive,
+            max_depth,
+            kind,
+            format,
+        } => {
+            validate_tree_parent(parent.as_deref())?;
+            let store = build_token_store(&server)?;
+            let options = TreeOptions {
+                parent,
+                recursive,
+                max_depth,
+                kinds: kind,
+                format,
+            };
+            if is_tree_fast_path(&options) {
+                execute_tree_fast_path(&client, &server, &store, &workspace).await?;
+            } else {
+                run_tree(
+                    &client,
+                    &server,
+                    &store,
+                    &workspace,
+                    &options,
+                    MAX_TREE_NODES,
+                )
+                .await?;
+            }
+        }
+        Command::LinkAudit {
+            workspace,
+            root,
+            node,
+            include_valid,
+            limit,
+            format,
+        } => {
+            if let Some(root) = root.as_deref()
+                && !looks_like_uuid(root)
+            {
+                return Err(failure("--root 必须使用 UUID").into());
+            }
+            if let Some(node) = node.as_deref()
+                && !looks_like_uuid(node)
+            {
+                return Err(failure("--node 必须使用 UUID").into());
+            }
+            let url = link_audit_url(
+                &server,
+                &workspace,
+                root.as_deref(),
+                node.as_deref(),
+                include_valid,
+                limit,
+            )?;
+            let response = send_authed(&client, &server, |token| {
+                Ok(client.get(url.clone()).bearer_auth(token))
+            })
             .await?;
+            if format == LinkAuditFormat::Json {
+                print_json(response).await?;
+            } else {
+                let body = download::read_response_body_idle(
+                    response,
+                    download::RESPONSE_BODY_IDLE_TIMEOUT,
+                )
+                .await?;
+                let payload: Value = serde_json::from_slice(&body)?;
+                let (stdout, warning) = format_link_audit_summary(&payload);
+                print!("{stdout}");
+                if let Some(warning) = warning {
+                    eprintln!("{warning}");
+                }
+            }
         }
         Command::Get {
             workspace,
@@ -3018,6 +3156,450 @@ async fn print_json_with_idle(response: Response, idle: std::time::Duration) -> 
     Ok(())
 }
 
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileTreeNode {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    kind: i32,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    tree_version: i64,
+    #[serde(default)]
+    current_revision_id: Option<String>,
+    #[serde(default)]
+    has_children: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileTreeChildrenResponse {
+    #[serde(default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    nodes: Vec<FileTreeNode>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeOutputNode {
+    id: String,
+    name: String,
+    path: String,
+    kind: i32,
+    kind_name: &'static str,
+    description: String,
+    tags: Vec<String>,
+    tree_version: i64,
+    current_revision_id: Option<String>,
+    has_children: bool,
+    children: Vec<TreeOutputNode>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TreeOutput {
+    workspace_id: String,
+    parent_id: String,
+    truncated: bool,
+    nodes: Vec<TreeOutputNode>,
+}
+
+struct TreeOptions {
+    parent: Option<String>,
+    recursive: bool,
+    max_depth: Option<usize>,
+    kinds: Vec<TreeKind>,
+    format: TreeFormat,
+}
+
+#[derive(Debug)]
+struct TreeResult {
+    stdout: String,
+    warning: Option<String>,
+}
+
+fn validate_tree_parent(parent: Option<&str>) -> Result<()> {
+    if let Some(parent) = parent
+        && !looks_like_uuid(parent)
+    {
+        return Err(failure("--parent 必须使用 UUID").into());
+    }
+    Ok(())
+}
+
+fn is_tree_fast_path(options: &TreeOptions) -> bool {
+    options.format == TreeFormat::Json
+        && options.parent.is_none()
+        && !options.recursive
+        && options.max_depth.is_none()
+        && options.kinds.is_empty()
+}
+
+fn tree_children_url(server: &Url, workspace: &str, parent: Option<&str>) -> Result<Url> {
+    let mut url = endpoint(server, &["v1", "workspaces", workspace, "files", "tree"])?;
+    if let Some(parent) = parent.filter(|value| !value.is_empty()) {
+        url.query_pairs_mut().append_pair("parentId", parent);
+    }
+    Ok(url)
+}
+
+async fn fetch_raw_tree_response<S: TokenStore>(
+    client: &Client,
+    server: &Url,
+    store: &S,
+    workspace: &str,
+    parent: Option<&str>,
+) -> Result<Response> {
+    let url = tree_children_url(server, workspace, parent)?;
+    execute_authorized_with_store(client, server, store, |token| {
+        let client = client.clone();
+        let url = url.clone();
+        async move { Ok(client.get(url).bearer_auth(token)) }
+    })
+    .await
+}
+
+async fn execute_tree_fast_path<S: TokenStore>(
+    client: &Client,
+    server: &Url,
+    store: &S,
+    workspace: &str,
+) -> Result<()> {
+    print_json(fetch_raw_tree_response(client, server, store, workspace, None).await?).await
+}
+
+async fn fetch_tree_children<S: TokenStore>(
+    client: &Client,
+    server: &Url,
+    store: &S,
+    workspace: &str,
+    parent: String,
+) -> Result<(String, Vec<FileTreeNode>)> {
+    let response = fetch_raw_tree_response(client, server, store, workspace, Some(&parent)).await?;
+    let body =
+        download::read_response_body_idle(response, download::RESPONSE_BODY_IDLE_TIMEOUT).await?;
+    let parsed: FileTreeChildrenResponse = serde_json::from_slice(&body)?;
+    let resolved_parent = parsed
+        .parent_id
+        .filter(|value| !value.is_empty())
+        .unwrap_or(parent);
+    Ok((resolved_parent, parsed.nodes))
+}
+
+async fn run_tree<S: TokenStore>(
+    client: &Client,
+    server: &Url,
+    store: &S,
+    workspace: &str,
+    options: &TreeOptions,
+    max_nodes: usize,
+) -> Result<()> {
+    let result = gather_tree_output(client, server, store, workspace, options, max_nodes).await?;
+    if !result.stdout.is_empty() {
+        print!("{}", result.stdout);
+    }
+    if let Some(warning) = result.warning {
+        eprintln!("{warning}");
+    }
+    Ok(())
+}
+
+async fn gather_tree_output<S: TokenStore>(
+    client: &Client,
+    server: &Url,
+    store: &S,
+    workspace: &str,
+    options: &TreeOptions,
+    max_nodes: usize,
+) -> Result<TreeResult> {
+    validate_tree_parent(options.parent.as_deref())?;
+    let effective_depth = if options.recursive || options.max_depth.is_some() {
+        options.max_depth.unwrap_or(DEFAULT_MAX_TREE_DEPTH)
+    } else {
+        1
+    };
+    let kind_codes: Vec<i32> = options.kinds.iter().map(|kind| kind.code()).collect();
+    let mut collector = TreeCollector {
+        fetch: |parent: String| {
+            let client = client.clone();
+            let server = server.clone();
+            let workspace = workspace.to_string();
+            async move { fetch_tree_children(&client, &server, store, &workspace, parent).await }
+        },
+        visited: HashSet::new(),
+        max_depth: effective_depth,
+        max_nodes,
+        count: 0,
+        truncated: false,
+    };
+    let (parent_id, nodes) = collector.collect(options.parent.clone()).await?;
+    let warning = (collector.truncated && options.format != TreeFormat::Json)
+        .then(|| format!("警告：节点数已达上限 {max_nodes}，树输出已截断。"));
+
+    let stdout = match options.format {
+        TreeFormat::Json => {
+            let nodes = prune_tree_nodes(nodes, &kind_codes);
+            let output = TreeOutput {
+                workspace_id: workspace.to_string(),
+                parent_id,
+                truncated: collector.truncated,
+                nodes,
+            };
+            format!("{}\n", serde_json::to_string_pretty(&output)?)
+        }
+        TreeFormat::Tree => {
+            let nodes = prune_tree_nodes(nodes, &kind_codes);
+            format_tree_text(&nodes)
+        }
+        TreeFormat::Paths => format_paths_text(&nodes, &kind_codes),
+    };
+    Ok(TreeResult { stdout, warning })
+}
+
+struct TreeCollector<F> {
+    fetch: F,
+    visited: HashSet<String>,
+    max_depth: usize,
+    max_nodes: usize,
+    count: usize,
+    truncated: bool,
+}
+
+impl<F, Fut> TreeCollector<F>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(String, Vec<FileTreeNode>)>>,
+{
+    async fn collect(&mut self, parent: Option<String>) -> Result<(String, Vec<TreeOutputNode>)> {
+        let (parent_id, roots) = (self.fetch)(parent.clone().unwrap_or_default()).await?;
+        let root_id = if parent_id.is_empty() {
+            parent.unwrap_or_default()
+        } else {
+            parent_id
+        };
+        if !root_id.is_empty() {
+            self.visited.insert(root_id.clone());
+        }
+        let nodes = self.expand(roots, String::new(), 1).await?;
+        Ok((root_id, nodes))
+    }
+
+    fn expand(
+        &mut self,
+        nodes: Vec<FileTreeNode>,
+        prefix: String,
+        depth: usize,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<TreeOutputNode>>> + '_>>
+    {
+        Box::pin(async move {
+            let mut output = Vec::new();
+            for node in nodes {
+                if !self.visited.insert(node.id.clone()) {
+                    continue;
+                }
+                if self.count >= self.max_nodes {
+                    self.truncated = true;
+                    break;
+                }
+                self.count += 1;
+                let path = if prefix.is_empty() {
+                    node.name.clone()
+                } else {
+                    format!("{prefix}/{}", node.name)
+                };
+                let should_descend = depth < self.max_depth && node.has_children;
+                let children = if should_descend {
+                    if self.count >= self.max_nodes {
+                        self.truncated = true;
+                        Vec::new()
+                    } else {
+                        let (_, children) = (self.fetch)(node.id.clone()).await?;
+                        self.expand(children, path.clone(), depth + 1).await?
+                    }
+                } else {
+                    Vec::new()
+                };
+                output.push(TreeOutputNode {
+                    id: node.id,
+                    name: node.name,
+                    path,
+                    kind: node.kind,
+                    kind_name: tree_kind_name(node.kind),
+                    description: node.description,
+                    tags: node.tags,
+                    tree_version: node.tree_version,
+                    current_revision_id: node.current_revision_id,
+                    has_children: node.has_children,
+                    children,
+                });
+            }
+            Ok(output)
+        })
+    }
+}
+
+fn link_audit_url(
+    server: &Url,
+    workspace: &str,
+    root: Option<&str>,
+    node: Option<&str>,
+    include_valid: bool,
+    limit: Option<usize>,
+) -> Result<Url> {
+    let mut url = endpoint(
+        server,
+        &["v1", "workspaces", workspace, "files", "link-audit"],
+    )?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        if let Some(root) = root {
+            pairs.append_pair("rootNodeId", root);
+        }
+        if let Some(node) = node {
+            pairs.append_pair("nodeId", node);
+        }
+        if include_valid {
+            pairs.append_pair("includeValid", "true");
+        }
+        if let Some(limit) = limit {
+            pairs.append_pair("limit", &limit.to_string());
+        }
+    }
+    Ok(url)
+}
+
+fn format_link_audit_summary(payload: &Value) -> (String, Option<String>) {
+    let scope = payload["scope"].as_str().unwrap_or("workspace");
+    let scanned = payload["scannedDocuments"].as_u64().unwrap_or(0);
+    let total = payload["totalLinksChecked"].as_u64().unwrap_or(0);
+    let valid_count = payload["validLinkCount"].as_u64().unwrap_or(0);
+    let broken_count = payload["brokenLinkCount"].as_u64().unwrap_or(0);
+    let truncated = payload["truncated"].as_bool().unwrap_or(false);
+
+    let mut out = String::new();
+    out.push_str(&format!(
+        "范围: {scope} | 已扫描文档: {scanned} | 检查链接: {total} | 有效: {valid_count} | 断链: {broken_count}\n"
+    ));
+
+    if let Some(broken) = payload["brokenLinks"].as_array()
+        && !broken.is_empty()
+    {
+        out.push_str("\n断链:\n");
+        for item in broken {
+            let source = item["sourcePath"].as_str().unwrap_or("");
+            let target = item["rawTarget"].as_str().unwrap_or("");
+            let reason = item["reason"].as_str().unwrap_or("");
+            out.push_str(&format!("  - {source} -> {target} ({reason})\n"));
+        }
+    }
+
+    if let Some(unreadable) = payload["unreadableNodes"].as_array()
+        && !unreadable.is_empty()
+    {
+        out.push_str("\n异常文档:\n");
+        for item in unreadable {
+            let path = item["path"].as_str().unwrap_or("");
+            let reason = item["reason"].as_str().unwrap_or("");
+            out.push_str(&format!("  - {path} ({reason})\n"));
+        }
+    }
+
+    if let Some(backlinks) = payload["backlinks"].as_array()
+        && !backlinks.is_empty()
+    {
+        out.push_str("\n反向链接 (Top 10):\n");
+        for item in backlinks.iter().take(10) {
+            let path = item["targetPath"].as_str().unwrap_or("");
+            let count = item["incomingCount"].as_u64().unwrap_or(0);
+            out.push_str(&format!("  - {path} ({count})\n"));
+        }
+    }
+
+    let warning = truncated.then(|| "警告：结果数量已达 limit 上限，列表已截断。".to_string());
+    (out, warning)
+}
+
+fn tree_kind_name(kind: i32) -> &'static str {
+    match kind {
+        0 => "folder",
+        1 => "markdown",
+        2 => "html",
+        3 => "image",
+        4 => "asset",
+        _ => "unknown",
+    }
+}
+
+fn prune_tree_nodes(nodes: Vec<TreeOutputNode>, kinds: &[i32]) -> Vec<TreeOutputNode> {
+    if kinds.is_empty() {
+        return nodes;
+    }
+    let mut result = Vec::new();
+    for mut node in nodes {
+        node.children = prune_tree_nodes(node.children, kinds);
+        if kinds.contains(&node.kind) || !node.children.is_empty() {
+            result.push(node);
+        }
+    }
+    result
+}
+
+fn format_tree_text(nodes: &[TreeOutputNode]) -> String {
+    let mut output = String::new();
+    for (index, node) in nodes.iter().enumerate() {
+        render_tree_node(node, "", index + 1 == nodes.len(), &mut output);
+    }
+    output
+}
+
+fn render_tree_node(node: &TreeOutputNode, prefix: &str, last: bool, output: &mut String) {
+    let connector = if last { "└── " } else { "├── " };
+    output.push_str(prefix);
+    output.push_str(connector);
+    output.push_str(&node.name);
+    if node.kind == 0 {
+        output.push('/');
+    }
+    output.push('\n');
+    let child_prefix = format!("{prefix}{}", if last { "    " } else { "│   " });
+    for (index, child) in node.children.iter().enumerate() {
+        render_tree_node(
+            child,
+            &child_prefix,
+            index + 1 == node.children.len(),
+            output,
+        );
+    }
+}
+
+fn format_paths_text(nodes: &[TreeOutputNode], kinds: &[i32]) -> String {
+    let mut output = String::new();
+    for node in nodes {
+        collect_paths(node, kinds, &mut output);
+    }
+    output
+}
+
+fn collect_paths(node: &TreeOutputNode, kinds: &[i32], output: &mut String) {
+    if kinds.is_empty() || kinds.contains(&node.kind) {
+        output.push_str(&node.path);
+        if node.kind == 0 {
+            output.push('/');
+        }
+        output.push('\n');
+    }
+    for child in &node.children {
+        collect_paths(child, kinds, output);
+    }
+}
+
 fn file_type(path: &Path) -> Result<&'static str> {
     match path
         .extension()
@@ -3769,6 +4351,7 @@ fn build_search_url(
 mod tests {
     use super::*;
     use crate::wsl_credential::CredentialBridge as _;
+    use serde_json::json;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
     use std::sync::atomic::AtomicBool;
@@ -6302,5 +6885,937 @@ mod tests {
             listener.accept().unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
+    }
+
+    const TREE_ROOT_UUID: &str = "11111111-1111-4111-8111-111111111111";
+    const TREE_PARENT_UUID: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn tree_fixture_node(id: &str, name: &str, kind: i32, has_children: bool) -> FileTreeNode {
+        FileTreeNode {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            description: String::new(),
+            tags: Vec::new(),
+            tree_version: 1,
+            current_revision_id: None,
+            has_children,
+        }
+    }
+
+    fn tree_output_node(
+        id: &str,
+        name: &str,
+        path: &str,
+        kind: i32,
+        children: Vec<TreeOutputNode>,
+    ) -> TreeOutputNode {
+        TreeOutputNode {
+            id: id.into(),
+            name: name.into(),
+            path: path.into(),
+            kind,
+            kind_name: tree_kind_name(kind),
+            description: "desc".into(),
+            tags: vec!["tag".into()],
+            tree_version: 2,
+            current_revision_id: Some("rev-1".into()),
+            has_children: !children.is_empty(),
+            children,
+        }
+    }
+
+    fn tree_mock_responses() -> BTreeMap<String, Value> {
+        let prefix = "/v1/workspaces/ws-1/files/tree";
+        BTreeMap::from([
+            (
+                prefix.to_string(),
+                json!({
+                    "parentId": TREE_ROOT_UUID,
+                    "nodes": [
+                        {"id": "n-docs", "name": "docs", "kind": 0, "description": "Docs folder",
+                         "tags": ["public"], "treeVersion": 3, "currentRevisionId": null, "hasChildren": true},
+                        {"id": "n-readme", "name": "readme.md", "kind": 1, "description": "Readme",
+                         "tags": [], "treeVersion": 7, "currentRevisionId": "rev-readme", "hasChildren": true},
+                        {"id": "n-banner", "name": "banner.png", "kind": 3, "description": "",
+                         "tags": [], "treeVersion": 1, "currentRevisionId": "rev-banner", "hasChildren": false}
+                    ]
+                }),
+            ),
+            (
+                format!("{prefix}?parentId=n-docs"),
+                json!({
+                    "parentId": "n-docs",
+                    "nodes": [
+                        {"id": "n-guide", "name": "guide.md", "kind": 1, "hasChildren": false},
+                        {"id": "n-page", "name": "page.html", "kind": 2, "hasChildren": true}
+                    ]
+                }),
+            ),
+            (
+                format!("{prefix}?parentId=n-page"),
+                json!({
+                    "parentId": "n-page",
+                    "nodes": [
+                        {"id": "n-page-intro", "name": "intro.md", "kind": 1, "hasChildren": false}
+                    ]
+                }),
+            ),
+            (
+                format!("{prefix}?parentId=n-readme"),
+                json!({
+                    "parentId": "n-readme",
+                    "nodes": [
+                        {"id": "n-readme-intro", "name": "intro.md", "kind": 1, "hasChildren": false},
+                        {"id": "n-readme-deep", "name": "deep.md", "kind": 1, "hasChildren": true}
+                    ]
+                }),
+            ),
+            (
+                format!("{prefix}?parentId=n-readme-deep"),
+                json!({
+                    "parentId": "n-readme-deep",
+                    "nodes": [
+                        {"id": "n-readme-leaf", "name": "leaf.md", "kind": 1, "hasChildren": false}
+                    ]
+                }),
+            ),
+        ])
+    }
+
+    fn spawn_tree_mock(
+        responses: BTreeMap<String, Value>,
+        expected_requests: usize,
+    ) -> (Url, std::thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = server_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..expected_requests {
+                let (mut stream, first, headers, _) = accept_data_request(&listener);
+                assert!(first.starts_with("GET "), "unexpected request: {first}");
+                assert!(
+                    headers
+                        .to_ascii_lowercase()
+                        .contains("authorization: bearer test-token\r\n"),
+                    "missing bearer token: {headers}"
+                );
+                let path = first.split_whitespace().nth(1).unwrap().to_string();
+                let body = responses
+                    .get(&path)
+                    .unwrap_or_else(|| panic!("unexpected tree request: {path}"));
+                reply_json(&mut stream, "200 OK", &body.to_string());
+                seen.push(path);
+            }
+            seen
+        });
+        (server, handle)
+    }
+
+    fn test_memory_store() -> MemoryTokenStore {
+        MemoryTokenStore::with_token(StoredToken {
+            access_token: "test-token".into(),
+            refresh_token: "test-refresh".into(),
+            expires_at: now().unwrap().saturating_add(3600),
+            instance_id: TEST_INSTANCE_ID.into(),
+        })
+    }
+
+    fn tree_options(
+        parent: Option<&str>,
+        recursive: bool,
+        max_depth: Option<usize>,
+        kinds: &[TreeKind],
+        format: TreeFormat,
+    ) -> TreeOptions {
+        TreeOptions {
+            parent: parent.map(str::to_string),
+            recursive,
+            max_depth,
+            kinds: kinds.to_vec(),
+            format,
+        }
+    }
+
+    #[test]
+    fn tree_command_parses_options_and_validates_bounds() {
+        let default_args = Args::try_parse_from(["cairn", "tree", "ws-1"]).unwrap();
+        match default_args.command {
+            Command::Tree {
+                workspace,
+                parent,
+                recursive,
+                max_depth,
+                kind,
+                format,
+            } => {
+                assert_eq!(workspace, "ws-1");
+                assert_eq!(parent, None);
+                assert!(!recursive);
+                assert_eq!(max_depth, None);
+                assert!(kind.is_empty());
+                assert_eq!(format, TreeFormat::Json);
+                assert!(is_tree_fast_path(&tree_options(
+                    parent.as_deref(),
+                    recursive,
+                    max_depth,
+                    &kind,
+                    format
+                )));
+            }
+            _ => panic!("expected Command::Tree"),
+        }
+
+        let args = Args::try_parse_from([
+            "cairn",
+            "tree",
+            "ws-1",
+            "--parent",
+            TREE_PARENT_UUID,
+            "-r",
+            "--max-depth",
+            "3",
+            "--kind",
+            "MaRkDoWn",
+            "--kind",
+            "HTML",
+            "--format",
+            "TREE",
+        ])
+        .unwrap();
+        match args.command {
+            Command::Tree {
+                parent,
+                recursive,
+                max_depth,
+                kind,
+                format,
+                ..
+            } => {
+                assert_eq!(parent.as_deref(), Some(TREE_PARENT_UUID));
+                assert!(recursive);
+                assert_eq!(max_depth, Some(3));
+                assert_eq!(kind, vec![TreeKind::Markdown, TreeKind::Html]);
+                assert_eq!(format, TreeFormat::Tree);
+                assert!(!is_tree_fast_path(&tree_options(
+                    parent.as_deref(),
+                    recursive,
+                    max_depth,
+                    &kind,
+                    format
+                )));
+            }
+            _ => panic!("expected Command::Tree"),
+        }
+
+        for invalid in [
+            vec!["cairn", "tree", "ws", "--max-depth", "0"],
+            vec!["cairn", "tree", "ws", "--max-depth", "65"],
+            vec!["cairn", "tree", "ws", "--max-depth", "-1"],
+            vec!["cairn", "tree", "ws", "--format", "yaml"],
+            vec!["cairn", "tree", "ws", "--kind", "video"],
+        ] {
+            assert!(
+                Args::try_parse_from(invalid.clone()).is_err(),
+                "accepted invalid args: {invalid:?}"
+            );
+        }
+
+        assert!(validate_tree_parent(None).is_ok());
+        assert!(validate_tree_parent(Some(TREE_PARENT_UUID)).is_ok());
+        assert_eq!(
+            validate_tree_parent(Some("not-a-uuid"))
+                .unwrap_err()
+                .to_string(),
+            "--parent 必须使用 UUID"
+        );
+    }
+
+    #[test]
+    fn tree_format_renders_unicode_connectors_and_document_children() {
+        let nodes = vec![
+            tree_output_node(
+                "d",
+                "docs",
+                "docs",
+                0,
+                vec![tree_output_node(
+                    "g",
+                    "guide.md",
+                    "docs/guide.md",
+                    1,
+                    vec![
+                        tree_output_node("i", "intro.md", "docs/guide.md/intro.md", 1, vec![]),
+                        tree_output_node("n", "notes.html", "docs/guide.md/notes.html", 2, vec![]),
+                    ],
+                )],
+            ),
+            tree_output_node(
+                "r",
+                "readme.md",
+                "readme.md",
+                1,
+                vec![tree_output_node(
+                    "s",
+                    "sub.md",
+                    "readme.md/sub.md",
+                    1,
+                    vec![],
+                )],
+            ),
+        ];
+        assert_eq!(
+            format_tree_text(&nodes),
+            "├── docs/\n│   └── guide.md\n│       ├── intro.md\n│       └── notes.html\n└── readme.md\n    └── sub.md\n"
+        );
+        assert_eq!(format_tree_text(&[]), "");
+    }
+
+    #[test]
+    fn tree_paths_format_filters_kinds_and_preserves_preorder() {
+        let nodes = vec![
+            tree_output_node(
+                "d",
+                "docs",
+                "docs",
+                0,
+                vec![
+                    tree_output_node("g", "guide.md", "docs/guide.md", 1, vec![]),
+                    tree_output_node(
+                        "p",
+                        "page.html",
+                        "docs/page.html",
+                        2,
+                        vec![tree_output_node(
+                            "i",
+                            "intro.md",
+                            "docs/page.html/intro.md",
+                            1,
+                            vec![],
+                        )],
+                    ),
+                ],
+            ),
+            tree_output_node("b", "banner.png", "banner.png", 3, vec![]),
+        ];
+        assert_eq!(
+            format_paths_text(&nodes, &[]),
+            "docs/\ndocs/guide.md\ndocs/page.html\ndocs/page.html/intro.md\nbanner.png\n"
+        );
+        assert_eq!(
+            format_paths_text(&nodes, &[TreeKind::Markdown.code()]),
+            "docs/guide.md\ndocs/page.html/intro.md\n"
+        );
+        assert_eq!(
+            format_paths_text(
+                &nodes,
+                &[TreeKind::Folder.code(), TreeKind::Markdown.code()]
+            ),
+            "docs/\ndocs/guide.md\ndocs/page.html/intro.md\n"
+        );
+        assert_eq!(format_paths_text(&[], &[]), "");
+    }
+
+    #[test]
+    fn tree_structured_json_prunes_non_matching_subtrees_and_keeps_ancestors() {
+        let nodes = vec![
+            tree_output_node(
+                "d",
+                "docs",
+                "docs",
+                0,
+                vec![
+                    tree_output_node("a", "a.md", "docs/a.md", 1, vec![]),
+                    tree_output_node(
+                        "h",
+                        "b.html",
+                        "docs/b.html",
+                        2,
+                        vec![tree_output_node("c", "c.md", "docs/b.html/c.md", 1, vec![])],
+                    ),
+                    tree_output_node("i", "pic.png", "docs/pic.png", 3, vec![]),
+                ],
+            ),
+            tree_output_node("x", "other.bin", "other.bin", 99, vec![]),
+        ];
+        let pruned = prune_tree_nodes(nodes.clone(), &[TreeKind::Markdown.code()]);
+        assert_eq!(pruned.len(), 1);
+        assert_eq!(pruned[0].name, "docs");
+        assert_eq!(pruned[0].children.len(), 2);
+        assert_eq!(pruned[0].children[0].name, "a.md");
+        assert_eq!(pruned[0].children[1].name, "b.html");
+        assert_eq!(pruned[0].children[1].children[0].path, "docs/b.html/c.md");
+        assert!(prune_tree_nodes(nodes.clone(), &[TreeKind::Asset.code()]).is_empty());
+
+        let output = TreeOutput {
+            workspace_id: "ws-1".into(),
+            parent_id: TREE_ROOT_UUID.into(),
+            truncated: false,
+            nodes,
+        };
+        let value = serde_json::to_value(&output).unwrap();
+        assert_eq!(value["workspaceId"], "ws-1");
+        assert_eq!(value["parentId"], TREE_ROOT_UUID);
+        assert_eq!(value["truncated"], false);
+        assert_eq!(value["nodes"][0]["kindName"], "folder");
+        assert_eq!(value["nodes"][0]["description"], "desc");
+        assert_eq!(value["nodes"][0]["tags"][0], "tag");
+        assert_eq!(value["nodes"][0]["treeVersion"], 2);
+        assert_eq!(value["nodes"][0]["currentRevisionId"], "rev-1");
+        assert_eq!(value["nodes"][0]["hasChildren"], true);
+        assert_eq!(value["nodes"][1]["kindName"], "unknown");
+        assert_eq!(value["nodes"][1]["hasChildren"], false);
+        assert_eq!(value["nodes"][1]["children"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn tree_collector_respects_depth_and_has_children_for_all_container_kinds() {
+        let responses = BTreeMap::from([
+            (
+                String::new(),
+                vec![
+                    tree_fixture_node("a", "folder", 0, true),
+                    tree_fixture_node("m", "markdown.md", 1, true),
+                    tree_fixture_node("h", "page.html", 2, true),
+                    tree_fixture_node("i", "image.png", 3, false),
+                ],
+            ),
+            ("a".into(), vec![tree_fixture_node("a1", "a1.md", 1, false)]),
+            ("m".into(), vec![tree_fixture_node("m1", "m1.md", 1, true)]),
+            (
+                "m1".into(),
+                vec![tree_fixture_node("m2", "m2.md", 1, false)],
+            ),
+            (
+                "h".into(),
+                vec![tree_fixture_node("h1", "h1.html", 2, false)],
+            ),
+        ]);
+        let mut seen = Vec::new();
+        let mut collector = TreeCollector {
+            fetch: |parent: String| {
+                seen.push(parent.clone());
+                let found = responses.get(&parent).cloned().unwrap_or_default();
+                std::future::ready(Ok((parent, found)))
+            },
+            visited: HashSet::new(),
+            max_depth: 2,
+            max_nodes: 100,
+            count: 0,
+            truncated: false,
+        };
+        let (_, nodes) = collector.collect(None).await.unwrap();
+        assert!(!collector.truncated);
+        assert_eq!(seen, vec!["", "a", "m", "h"]);
+        assert_eq!(nodes[0].children[0].path, "folder/a1.md");
+        assert_eq!(nodes[1].children[0].path, "markdown.md/m1.md");
+        assert!(nodes[1].children[0].has_children);
+        assert!(nodes[1].children[0].children.is_empty());
+        assert_eq!(nodes[2].children[0].path, "page.html/h1.html");
+        assert!(nodes[3].children.is_empty());
+
+        let mut collector = TreeCollector {
+            fetch: |parent: String| {
+                let found = responses.get(&parent).cloned().unwrap_or_default();
+                std::future::ready(Ok((parent, found)))
+            },
+            visited: HashSet::new(),
+            max_depth: 3,
+            max_nodes: 100,
+            count: 0,
+            truncated: false,
+        };
+        let (_, nodes) = collector.collect(None).await.unwrap();
+        assert_eq!(
+            nodes[1].children[0].children[0].path,
+            "markdown.md/m1.md/m2.md"
+        );
+    }
+
+    #[tokio::test]
+    async fn tree_collector_prevents_cycles_and_duplicate_node_ids() {
+        let responses = BTreeMap::from([
+            (
+                "".to_string(),
+                vec![
+                    tree_fixture_node("a", "a", 0, true),
+                    tree_fixture_node("a", "a-duplicate", 0, true),
+                ],
+            ),
+            ("a".into(), vec![tree_fixture_node("b", "b", 1, true)]),
+            (
+                "b".into(),
+                vec![
+                    tree_fixture_node("a", "cycle", 0, true),
+                    tree_fixture_node("b2", "b2.md", 1, false),
+                ],
+            ),
+        ]);
+        let mut seen = Vec::new();
+        let mut collector = TreeCollector {
+            fetch: |parent: String| {
+                seen.push(parent.clone());
+                let found = responses.get(&parent).cloned().unwrap_or_default();
+                std::future::ready(Ok((parent, found)))
+            },
+            visited: HashSet::new(),
+            max_depth: 64,
+            max_nodes: 100,
+            count: 0,
+            truncated: false,
+        };
+        let (_, nodes) = collector.collect(None).await.unwrap();
+        assert!(!collector.truncated);
+        assert_eq!(collector.count, 3);
+        assert_eq!(seen, vec!["", "a", "b"]);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].children.len(), 1);
+        assert_eq!(nodes[0].children[0].children.len(), 1);
+        assert_eq!(nodes[0].children[0].children[0].name, "b2.md");
+    }
+
+    #[tokio::test]
+    async fn tree_collector_truncates_at_max_nodes() {
+        let many: Vec<FileTreeNode> = (1..=10)
+            .map(|index| tree_fixture_node(&format!("n{index}"), &format!("{index}.md"), 1, false))
+            .collect();
+        let mut collector = TreeCollector {
+            fetch: |parent: String| {
+                let found = if parent.is_empty() {
+                    many.clone()
+                } else {
+                    Vec::new()
+                };
+                std::future::ready(Ok((parent, found)))
+            },
+            visited: HashSet::new(),
+            max_depth: 64,
+            max_nodes: 4,
+            count: 0,
+            truncated: false,
+        };
+        let (_, nodes) = collector.collect(None).await.unwrap();
+        assert!(collector.truncated);
+        assert_eq!(nodes.len(), 4);
+
+        let mut collector = TreeCollector {
+            fetch: |parent: String| {
+                let found = if parent.is_empty() {
+                    many.clone()
+                } else {
+                    Vec::new()
+                };
+                std::future::ready(Ok((parent, found)))
+            },
+            visited: HashSet::new(),
+            max_depth: 64,
+            max_nodes: 10,
+            count: 0,
+            truncated: false,
+        };
+        let (_, nodes) = collector.collect(None).await.unwrap();
+        assert!(!collector.truncated);
+        assert_eq!(nodes.len(), 10);
+
+        let mut fetches = Vec::new();
+        let mut collector = TreeCollector {
+            fetch: |parent: String| {
+                fetches.push(parent.clone());
+                let found = match parent.as_str() {
+                    "" => vec![tree_fixture_node("a", "a", 0, true)],
+                    "a" => vec![
+                        tree_fixture_node("b", "b.md", 1, false),
+                        tree_fixture_node("c", "c.md", 1, false),
+                    ],
+                    _ => Vec::new(),
+                };
+                std::future::ready(Ok((parent, found)))
+            },
+            visited: HashSet::new(),
+            max_depth: 64,
+            max_nodes: 2,
+            count: 0,
+            truncated: false,
+        };
+        let (_, nodes) = collector.collect(None).await.unwrap();
+        assert!(collector.truncated);
+        assert_eq!(collector.count, 2);
+        assert_eq!(fetches, vec!["", "a"]);
+        assert_eq!(nodes.len(), 1);
+        assert_eq!(nodes[0].children.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn tree_mock_recurses_through_markdown_children_and_renders_all_formats() {
+        let responses = tree_mock_responses();
+        let expected_requests = responses.len() * 3;
+        let (server, handle) = spawn_tree_mock(responses, expected_requests);
+        let client = Client::new();
+        let store = test_memory_store();
+
+        let tree = gather_tree_output(
+            &client,
+            &server,
+            &store,
+            "ws-1",
+            &tree_options(None, true, None, &[], TreeFormat::Tree),
+            MAX_TREE_NODES,
+        )
+        .await
+        .unwrap();
+        assert_eq!(tree.warning, None);
+        assert_eq!(
+            tree.stdout,
+            "├── docs/\n│   ├── guide.md\n│   └── page.html\n│       └── intro.md\n├── readme.md\n│   ├── intro.md\n│   └── deep.md\n│       └── leaf.md\n└── banner.png\n"
+        );
+
+        let paths = gather_tree_output(
+            &client,
+            &server,
+            &store,
+            "ws-1",
+            &tree_options(None, true, None, &[], TreeFormat::Paths),
+            MAX_TREE_NODES,
+        )
+        .await
+        .unwrap();
+        assert_eq!(paths.warning, None);
+        assert_eq!(
+            paths.stdout,
+            "docs/\ndocs/guide.md\ndocs/page.html\ndocs/page.html/intro.md\nreadme.md\nreadme.md/intro.md\nreadme.md/deep.md\nreadme.md/deep.md/leaf.md\nbanner.png\n"
+        );
+
+        let structured = gather_tree_output(
+            &client,
+            &server,
+            &store,
+            "ws-1",
+            &tree_options(None, true, None, &[], TreeFormat::Json),
+            MAX_TREE_NODES,
+        )
+        .await
+        .unwrap();
+        assert_eq!(structured.warning, None);
+        let value: Value = serde_json::from_str(&structured.stdout).unwrap();
+        assert_eq!(value["workspaceId"], "ws-1");
+        assert_eq!(value["parentId"], TREE_ROOT_UUID);
+        assert_eq!(value["truncated"], false);
+        assert_eq!(value["nodes"].as_array().unwrap().len(), 3);
+        assert_eq!(value["nodes"][0]["path"], "docs");
+        assert_eq!(value["nodes"][0]["kindName"], "folder");
+        assert_eq!(value["nodes"][0]["description"], "Docs folder");
+        assert_eq!(value["nodes"][0]["tags"][0], "public");
+        assert_eq!(value["nodes"][0]["treeVersion"], 3);
+        assert_eq!(
+            value["nodes"][0]["children"][1]["children"][0]["path"],
+            "docs/page.html/intro.md"
+        );
+        assert_eq!(value["nodes"][1]["kindName"], "markdown");
+        assert_eq!(value["nodes"][1]["currentRevisionId"], "rev-readme");
+        assert_eq!(
+            value["nodes"][1]["children"][1]["children"][0]["path"],
+            "readme.md/deep.md/leaf.md"
+        );
+        assert_eq!(value["nodes"][2]["kindName"], "image");
+        assert_eq!(value["nodes"][2]["children"], json!([]));
+
+        let seen = handle.join().unwrap();
+        assert_eq!(
+            seen,
+            std::iter::repeat_n(
+                vec![
+                    "/v1/workspaces/ws-1/files/tree",
+                    "/v1/workspaces/ws-1/files/tree?parentId=n-docs",
+                    "/v1/workspaces/ws-1/files/tree?parentId=n-page",
+                    "/v1/workspaces/ws-1/files/tree?parentId=n-readme",
+                    "/v1/workspaces/ws-1/files/tree?parentId=n-readme-deep",
+                ],
+                3,
+            )
+            .flatten()
+            .collect::<Vec<_>>()
+        );
+    }
+
+    #[tokio::test]
+    async fn tree_mock_parent_option_targets_uuid_and_sets_parent_id() {
+        let path = format!("/v1/workspaces/ws-1/files/tree?parentId={TREE_PARENT_UUID}");
+        let responses = BTreeMap::from([(
+            path.clone(),
+            json!({
+                "parentId": TREE_PARENT_UUID,
+                "nodes": [{"id": "child-1", "name": "child.md", "kind": 1, "hasChildren": false}]
+            }),
+        )]);
+        let (server, handle) = spawn_tree_mock(responses, 1);
+        let result = gather_tree_output(
+            &Client::new(),
+            &server,
+            &test_memory_store(),
+            "ws-1",
+            &tree_options(Some(TREE_PARENT_UUID), false, None, &[], TreeFormat::Json),
+            MAX_TREE_NODES,
+        )
+        .await
+        .unwrap();
+        assert_eq!(handle.join().unwrap(), vec![path]);
+        let value: Value = serde_json::from_str(&result.stdout).unwrap();
+        assert_eq!(value["parentId"], TREE_PARENT_UUID);
+        assert_eq!(value["nodes"][0]["path"], "child.md");
+        assert_eq!(value["nodes"][0]["kindName"], "markdown");
+    }
+
+    #[tokio::test]
+    async fn tree_mock_max_depth_limits_requests() {
+        let responses = tree_mock_responses();
+        let (server, handle) = spawn_tree_mock(responses, 3);
+        let result = gather_tree_output(
+            &Client::new(),
+            &server,
+            &test_memory_store(),
+            "ws-1",
+            &tree_options(None, false, Some(2), &[], TreeFormat::Paths),
+            MAX_TREE_NODES,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result.stdout,
+            "docs/\ndocs/guide.md\ndocs/page.html\nreadme.md\nreadme.md/intro.md\nreadme.md/deep.md\nbanner.png\n"
+        );
+        assert_eq!(
+            handle.join().unwrap(),
+            vec![
+                "/v1/workspaces/ws-1/files/tree",
+                "/v1/workspaces/ws-1/files/tree?parentId=n-docs",
+                "/v1/workspaces/ws-1/files/tree?parentId=n-readme",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn tree_mock_kind_filter_prunes_tree_and_filters_paths() {
+        let responses = tree_mock_responses();
+        let expected_requests = responses.len() * 3;
+        let (server, handle) = spawn_tree_mock(responses, expected_requests);
+        let client = Client::new();
+        let store = test_memory_store();
+        let kinds = [TreeKind::Markdown];
+
+        let tree = gather_tree_output(
+            &client,
+            &server,
+            &store,
+            "ws-1",
+            &tree_options(None, true, None, &kinds, TreeFormat::Tree),
+            MAX_TREE_NODES,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            tree.stdout,
+            "├── docs/\n│   ├── guide.md\n│   └── page.html\n│       └── intro.md\n└── readme.md\n    ├── intro.md\n    └── deep.md\n        └── leaf.md\n"
+        );
+
+        let paths = gather_tree_output(
+            &client,
+            &server,
+            &store,
+            "ws-1",
+            &tree_options(None, true, None, &kinds, TreeFormat::Paths),
+            MAX_TREE_NODES,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            paths.stdout,
+            "docs/guide.md\ndocs/page.html/intro.md\nreadme.md\nreadme.md/intro.md\nreadme.md/deep.md\nreadme.md/deep.md/leaf.md\n"
+        );
+
+        let structured = gather_tree_output(
+            &client,
+            &server,
+            &store,
+            "ws-1",
+            &tree_options(None, true, None, &kinds, TreeFormat::Json),
+            MAX_TREE_NODES,
+        )
+        .await
+        .unwrap();
+        let value: Value = serde_json::from_str(&structured.stdout).unwrap();
+        assert_eq!(value["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(value["nodes"][0]["name"], "docs");
+        assert_eq!(value["nodes"][0]["children"][1]["name"], "page.html");
+        assert_eq!(value["nodes"][1]["name"], "readme.md");
+        assert_eq!(handle.join().unwrap().len(), expected_requests);
+    }
+
+    #[tokio::test]
+    async fn tree_mock_rejects_invalid_parent_without_network() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = server_url(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+        let error = gather_tree_output(
+            &Client::new(),
+            &server,
+            &test_memory_store(),
+            "ws-1",
+            &tree_options(Some("not-a-uuid"), true, None, &[], TreeFormat::Json),
+            MAX_TREE_NODES,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), "--parent 必须使用 UUID");
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[tokio::test]
+    async fn tree_mock_default_command_is_backward_compatible() {
+        let path = "/v1/workspaces/ws-1/files/tree";
+        let body = json!({
+            "parentId": TREE_ROOT_UUID,
+            "nodes": [{"id": "n1", "name": "docs", "kind": 0, "hasChildren": true}]
+        });
+        let responses = BTreeMap::from([(path.to_string(), body.clone())]);
+        let (server, handle) = spawn_tree_mock(responses, 1);
+        let response =
+            fetch_raw_tree_response(&Client::new(), &server, &test_memory_store(), "ws-1", None)
+                .await
+                .unwrap();
+        assert_eq!(handle.join().unwrap(), vec![path]);
+        let printed: Value = response.json().await.unwrap();
+        assert_eq!(printed, body);
+        assert_eq!(
+            serde_json::to_string_pretty(&printed).unwrap(),
+            serde_json::to_string_pretty(&body).unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn tree_mock_truncation_warns_on_stderr_without_polluting_stdout() {
+        let path = "/v1/workspaces/ws-1/files/tree";
+        let body = json!({
+            "parentId": TREE_ROOT_UUID,
+            "nodes": [
+                {"id": "n1", "name": "a.md", "kind": 1, "hasChildren": false},
+                {"id": "n2", "name": "b.md", "kind": 1, "hasChildren": false},
+                {"id": "n3", "name": "c.md", "kind": 1, "hasChildren": false}
+            ]
+        });
+        let (server, handle) = spawn_tree_mock(BTreeMap::from([(path.to_string(), body)]), 3);
+        let client = Client::new();
+        let store = test_memory_store();
+
+        for format in [TreeFormat::Tree, TreeFormat::Paths] {
+            let result = gather_tree_output(
+                &client,
+                &server,
+                &store,
+                "ws-1",
+                &tree_options(None, true, None, &[], format),
+                2,
+            )
+            .await
+            .unwrap();
+            assert_eq!(result.stdout.lines().count(), 2);
+            assert!(!result.stdout.contains('警'));
+            assert_eq!(
+                result.warning.as_deref(),
+                Some("警告：节点数已达上限 2，树输出已截断。")
+            );
+        }
+
+        let structured = gather_tree_output(
+            &client,
+            &server,
+            &store,
+            "ws-1",
+            &tree_options(None, true, None, &[], TreeFormat::Json),
+            2,
+        )
+        .await
+        .unwrap();
+        let value: Value = serde_json::from_str(&structured.stdout).unwrap();
+        assert_eq!(value["truncated"], true);
+        assert_eq!(value["nodes"].as_array().unwrap().len(), 2);
+        assert_eq!(structured.warning, None);
+        assert_eq!(handle.join().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn link_audit_cli_parses_and_builds_url_and_summary() {
+        let server = Url::parse("http://127.0.0.1:18760").unwrap();
+        let ws = "11111111-1111-1111-1111-111111111111";
+        let root = "22222222-2222-2222-2222-222222222222";
+        let args = Args::try_parse_from([
+            "cairn",
+            "link-audit",
+            ws,
+            "--root",
+            root,
+            "--include-valid",
+            "--limit",
+            "50",
+            "--format",
+            "summary",
+        ])
+        .unwrap();
+        match args.command {
+            Command::LinkAudit {
+                workspace,
+                root: parsed_root,
+                node,
+                include_valid,
+                limit,
+                format,
+            } => {
+                assert_eq!(workspace, ws);
+                assert_eq!(parsed_root.as_deref(), Some(root));
+                assert_eq!(node, None);
+                assert!(include_valid);
+                assert_eq!(limit, Some(50));
+                assert_eq!(format, LinkAuditFormat::Summary);
+            }
+            _ => panic!("expected link-audit"),
+        }
+
+        assert!(
+            Args::try_parse_from(["cairn", "link-audit", ws, "--root", root, "--node", root])
+                .is_err()
+        );
+        assert!(Args::try_parse_from(["cairn", "link-audit", ws, "--limit", "0"]).is_err());
+
+        let url = link_audit_url(&server, ws, Some(root), None, true, Some(50)).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "http://127.0.0.1:18760/v1/workspaces/11111111-1111-1111-1111-111111111111/files/link-audit?rootNodeId=22222222-2222-2222-2222-222222222222&includeValid=true&limit=50"
+        );
+
+        let payload = serde_json::json!({
+            "scope": "subtree",
+            "scannedDocuments": 4,
+            "totalLinksChecked": 6,
+            "validLinkCount": 4,
+            "brokenLinkCount": 2,
+            "truncated": true,
+            "brokenLinks": [
+                { "sourcePath": "docs/a.md", "rawTarget": "../missing.md", "reason": "target_not_found" }
+            ],
+            "unreadableNodes": [
+                { "path": "docs/bad.md", "reason": "blob_missing" }
+            ],
+            "backlinks": [
+                { "targetPath": "docs/index.md", "incomingCount": 3 }
+            ]
+        });
+        let (summary, warning) = format_link_audit_summary(&payload);
+        assert!(summary.contains("范围: subtree"));
+        assert!(summary.contains("docs/a.md -> ../missing.md (target_not_found)"));
+        assert!(summary.contains("docs/bad.md (blob_missing)"));
+        assert!(summary.contains("docs/index.md (3)"));
+        assert!(warning.is_some());
     }
 }

@@ -111,6 +111,10 @@ public sealed partial class S2LiveTests(SharedPostgresFixture postgres)
             await AssertStatus(HttpStatusCode.OK, Send(HttpMethod.Get, "/v1/workspaces"));
             await AssertStatus(HttpStatusCode.OK, Send(HttpMethod.Get, "/v1/workspaces", bearer: desktopToken, includeCookies: false));
             await AssertStatus(HttpStatusCode.OK, Send(HttpMethod.Get, "/v1/workspaces", bearer: cliToken, includeCookies: false));
+            await AssertStatus(HttpStatusCode.OK, Send(HttpMethod.Get, "/v1/vault/status", fetchSite: "same-origin"));
+            foreach (var bearer in new[] { desktopToken, cliToken, mcpToken })
+                await AssertStatus(HttpStatusCode.Forbidden, Send(HttpMethod.Get, "/v1/vault/status",
+                    fetchSite: "same-origin", bearer: bearer, includeCookies: false));
             const string desktopPolicyPath = "/v1/sync/desktop-policy";
             var desktopPolicy = await LiveCairn.ReadJsonAsync(
                 await Send(HttpMethod.Get, desktopPolicyPath, bearer: desktopToken, includeCookies: false), HttpStatusCode.OK);

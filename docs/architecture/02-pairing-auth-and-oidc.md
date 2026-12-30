@@ -2,9 +2,9 @@
 
 ## 1. 核心安全原则
 
-- **默认拒绝（Default-Deny）与最小放行**：全量业务 API 默认要求已认证 `LocalOwner`，彻底移除上游 `SearchController.Search`、`WorkspacesController.Get` 等残留 `[AllowAnonymous]`。全局 `FallbackPolicy` 仅显式放行：无数据的 SPA 静态壳与字体资源、`/v1/auth/config`、一次性配对兑换入口、OIDC 登录/回调入口、独立验签的短期预览/媒体票据端点，以及**经前置隔离中间件剥离管理 Cookie 后**的受控知识分享入口（`/share/{slug}`）与静态站点入口（`/p/{slug}`、`/s/{siteId}/`、独立 `sites.*`）。
+- **默认拒绝（Default-Deny）与最小放行**：全量业务 API 默认要求已认证 `LocalOwner`，不设任何 `[AllowAnonymous]` 数据读取端点。全局 `FallbackPolicy` 仅显式放行：无数据的 SPA 静态壳与字体资源、`/v1/auth/config`、一次性配对兑换入口、OIDC 登录/回调入口、独立验签的短期预览/媒体票据端点，以及**经前置隔离中间件剥离管理 Cookie 后**的受控知识分享入口（`/share/{slug}`）与静态站点入口（`/p/{slug}`、`/s/{siteId}/`、独立 `sites.*`）。
 - **公网部署默认零账密、强制配对准入**：一期即支持将 Cairn 直接部署在公网服务器（通过反向代理 TLS 或 HTTPS 暴露），但管理工作台、`/v1/*` API、桌面端同步、CLI 与 `/mcp` **不设 Cairn 账号密码登录框**。客户端需凭一次性配对凭据换取令牌；浏览器可配对，或在 `PersonalOidc` 模式下经预授权的身份提供方登录。未认证浏览器访问公网管理域名首页 `/` 默认展示零业务数据的 Cairn 欢迎落地页（`/welcome` 在登录前后均常驻可访问，并提供配对/OIDC 入口），访问 `/login` 或受保护工作台深链则展示零业务数据的登录与配对引导页；外部访客仅能访问 `LocalOwner` 主动开启且未过期的 `/share/{slug}` 与公开/短链静态站点，且绝无越权触达管理接口或工作台会话的途径。
-- **连接级反代防线先于转发头解析**：在 `UseForwardedHeaders` 执行前记录原始 TCP Socket `RemoteIpAddress` 与监听面标识。凡连接来自 `CAIRN_KNOWN_PROXIES`、进入专门的代理监听端口、或请求带有 `Forwarded` / `X-Forwarded-*` / `X-Real-IP` 头，**一律不视为本机直连回环**（即使上游反代省略了转发头也必须识别为代理流量并强制远端鉴权）。
+- **连接级反代防线先于转发头解析**：在 `UseForwardedHeaders` 执行前记录原始 TCP Socket `RemoteIpAddress` 与监听面标识。凡连接来自 `CAIRN_KNOWN_PROXIES`、进入专门的代理监听端口、或请求带有 `Forwarded` / `X-Forwarded-*` / `X-Real-IP` 头，**一律不视为本机直连回环**（即使前置反代省略了转发头也必须识别为代理流量并强制远端鉴权）。
 - **所有远端凭据统一收敛到标准令牌生命周期**：桌面端、CLI、远端浏览器会话、个人 MCP 令牌与 OIDC 均纳入可查询、有期限、支持即时吊销的凭据体系。
 
 ## 2. 访问矩阵（`PersonalLocal` 与 `PersonalOidc`）
@@ -46,7 +46,7 @@
    - `POST /connect/token` 兑换在**单个数据库事务**内执行：
      - 原子抢占：`WHERE code_hash = @hash AND target_kind = @kind AND client_id = @clientId AND auth_version = @ownerAuthVersion AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > @now`；
      - 同一事务内创建 `OpenIddictAuthorization`（记录 `auth_source = "pairing_code"`、`device_name`、`auth_version`）与令牌主体；若签发失败则回滚事务或立即撤销孤立授权。若网络响应丢失，客户端必须重新申请新配对码，严禁二次兑出旧凭据。
-   - **刷新与撤销一致性**：由 `AuthSessionPolicyService.GetAsync` 统一管理 6 小时 `access_token` 与 90 天轮换 `refresh_token`（含并发刷新窄重用窗口）；彻底移除上游刷新链路中的企微查询；保留 OpenIddict token/authorization entry 校验、`DeviceTokenClaims.TransformAsync` 对 `LocalOwner.AuthVersion` 的实时复核、`DELETE /v1/auth/devices/current` 注销，以及设置页/CLI 对设备授权 ID 的单设备吊销。
+   - **刷新与撤销一致性**：由 `AuthSessionPolicyService.GetAsync` 统一管理 6 小时 `access_token` 与 90 天轮换 `refresh_token`（含并发刷新窄重用窗口）；支持 OpenIddict token/authorization entry 校验、`DeviceTokenClaims.TransformAsync` 对 `LocalOwner.AuthVersion` 的实时复核、`DELETE /v1/auth/devices/current` 注销，以及设置页/CLI 对设备授权 ID 的单设备吊销。
 3. **远端浏览器兑换（`target_kind = web`，Fragment + 显式确认 + 整套 Cookie 适配）**：
    - 浏览器配对链接使用 **URL Fragment** 承载密钥：`http(s)://<server>/pair-web#k=<one_time_key>`（Fragment 不会发往服务端或落入反代访问日志，且能彻底避免聊天软件/邮件链接预览器发 `GET`/`HEAD` 误消费）。
    - `GET`/`HEAD /pair-web` 返回 `Cache-Control: no-store`、`Referrer-Policy: no-referrer` 静态确认页；前端从 `location.hash` 提取密钥后立即 `history.replaceState` 擦除地址栏，仅当用户主动点击确认并提交带防伪保护的 `POST /v1/auth/pairing-codes/redeem-web` 时，后端在单个事务内按 `target_kind = 'web'`、`client_id IS NULL` 与 `auth_version` 原子消费配对码，随后调用 `WebSessionIssuer` 签发会话。
@@ -69,7 +69,7 @@
 - 引入统一 **`CanonicalOriginResolver`**：
   1. 优先使用经格式与协议校验的 `CAIRN_PUBLIC_BASE_URL`；
   2. 未配置时仅允许由服务端自身绑定的已验证回环地址或已确认 LAN 监听地址 + 真实端口；
-  3. **严禁像上游那样回退拼接未经校验的请求 `Host` 头**。来自未知远端/反代且未配置 `CAIRN_PUBLIC_BASE_URL` 时，拒绝生成绑定链接或 Setup 指引并提示先设置外部基址；彻底移除仓库中的静态 `web/public/agent-setup.md` 防止与动态端点冲突。
+  3. **严禁回退拼接未经校验的请求 `Host` 头**。来自未知远端/反代且未配置 `CAIRN_PUBLIC_BASE_URL` 时，拒绝生成绑定链接或 Setup 指引并提示先设置外部基址；`/agent-setup.md` 仅由服务端动态生成，不在静态前端目录放置同名文件。
 - 服务端内置 4 个客户端目标平台的 Skill+CLI ZIP（`skill-windows-x64`、`skill-macos-arm64`、`skill-macos-x64`、`skill-linux-x64`），随服务端安装部署，纯局域网/无外网与公网环境均可通过 `/downloads` 查询版本和 SHA-256，并从 `/downloads/skill-<platform>` 拉取；注：Linux `arm64` 服务端同样可向外分发上述 4 个客户端压缩包，若需在 Linux `arm64` 本机直接运行 CLI 则通过 `cargo` 源码编译或后续扩展第 5 包。
 
 ### 5.2 无密钥优先指引、Setup 提示词与防泄漏边界
@@ -84,6 +84,8 @@
 - **诊断与日志脱敏**：`DiagnosticSanitizer` 补充屏蔽查询参数 `k` 与 `pairing_code`，且 `/v1/auth/pairing-codes*`、`/connect/token`、`/pair-web`、`/share/{slug}`（密码 POST）及 `/p/{slug}`（密码 POST）全链路禁用请求体与敏感查询串诊断采样。
 
 ## 6. Linux 无头服务端命令行工具（`cairn-server`）与一致备份恢复
+
+以下无口令示例仅适用于未创建机密库钥槽的普通实例。已准备钥槽或要将旧快照恢复到库部署时，请先阅读[个人机密库使用与恢复](../guides/personal-vault.md)，按要求准备归档口令、独立介质和隔离目标。
 
 ```sh
 cairn-server pair desktop --url https://cairn.example.com --name "MacBook Pro"
@@ -105,7 +107,7 @@ cairn-server restore /path/to/cairn-backup.tar.gz
   3. **全仓打包与清单校验**：同一窗口内打包 `blobs/`（含知识库与 `Sites` 静态资产）、`keys/`（含 OpenIddict 签名/加密持久密钥）、脱敏配置与记录各成员 SHA-256 及版本元数据的 `manifest.json`；归档默认设置 `0600` 权限并支持口令加密；
   4. **恢复（`cairn-server restore`）**：必须在服务端完全停机并持有数据目录排他锁时执行，先校验 `manifest.json` 完整性后再替换恢复；跨平台/跨 PG 主版本/外部 PG 自动走 `pg_restore` 逻辑恢复；默认保留 `keys/` 以延续已配对设备与历史签名，并提供 `--revoke-all-sessions`（重置 `keys/` 并递增 `LocalOwner.AuthVersion`）用于迁移或安全应急后强制全部远端重配。
 
-- `S2` 使用 PostgreSQL 逻辑归档。通过 `CAIRN_PG_BIN` 指定 PostgreSQL 18 客户端工具目录，或将工具加入 `PATH`。还原时将 `ConnectionStrings__Main` 指向空数据库，并通过 `--data-dir` 选择空的 Blob 和密钥目录。可通过 `--passphrase-stdin` 或 `--passphrase-env <VAR>` 传入口令。保留既有配对时，继续使用原有的令牌签发源。
+- 备份与还原默认使用 PostgreSQL 逻辑归档。通过 `CAIRN_PG_BIN` 指定 PostgreSQL 18 客户端工具目录，或将工具加入 `PATH`。还原时将 `ConnectionStrings__Main` 指向空数据库，并通过 `--data-dir` 选择空的 Blob 和密钥目录。可通过 `--passphrase-stdin` 或 `--passphrase-env <VAR>` 传入口令。保留既有配对时，继续使用原有的令牌签发源。
 
 - 数据库恢复工具启动后若退出失败或被中断，服务保留已安装的文件和 `.restore-in-progress` 标记并拒绝启动。应先核对目标数据库与已安装文件是否完整对应，再解除标记，或改用新的空数据库和数据目录重新恢复。
 

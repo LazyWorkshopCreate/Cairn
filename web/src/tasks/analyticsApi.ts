@@ -347,7 +347,7 @@ export function errorText(err: unknown) {
     case 409:
       return '统计口径或业务日已改变，请重新运行'
     case 412:
-      return '其他成员已修改定义。你的草稿已保留，请核对最新版本。'
+      return '报表定义已在其他设备或会话中更新。你的草稿已保留，请核对最新版本。'
     case 429:
       return '统计请求较多，请稍后重试'
     case 503:

@@ -611,15 +611,18 @@ public sealed class FileTools(
     }
 
     [McpServerTool(Name = "file_share_manage", ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Create, pause, activate, or disable a share link on a file, folder, or workspace root (omit nodeId for whole-workspace shares).")]
+    [Description("Create, update, pause, activate, or disable a share link on a file, folder, or workspace root (omit nodeId for whole-workspace shares).")]
     public async Task<FileShareDto> ManageShare(
         [Description("Workspace GUID.")] Guid workspaceId,
         [Description("Optional node GUID; omit to target the workspace root share links.")] Guid? nodeId = null,
-        [Description("Action: create | pause | activate | disable.")] string action = "",
-        [Description("Existing share link GUID (required for pause/activate/disable).")] Guid? shareId = null,
-        [Description("Optional access passcode (6-64 chars) when action='create'.")] string? accessCode = null,
-        [Description("Optional duration in hours (1-720) when action='create'.")] int? durationHours = null,
+        [Description("Action: create | update | pause | activate | disable.")] string action = "",
+        [Description("Existing share link GUID (required for update/pause/activate/disable).")] Guid? shareId = null,
+        [Description("Optional access passcode (6-64 chars) when action='create' or action='update' with accessCodeMode='set'.")] string? accessCode = null,
+        [Description("Optional duration in hours (1-720) when action='create' or action='update' with expiryMode='set_duration'.")] int? durationHours = null,
         [Description("Include child/referenced pages (default false; forced true for workspace root) when action='create'.")] bool includeSubpages = false,
+        [Description("Optional metadata label (max 80 chars, no control characters) for action='create' or action='update'.")] string? label = null,
+        [Description("Expiry policy for action='update': keep | set_duration | never.")] string? expiryMode = null,
+        [Description("Access code policy for action='update': keep | set | clear.")] string? accessCodeMode = null,
         CancellationToken cancellationToken = default)
     {
         var (_, node) = await ResolveShareTargetAsync(workspaceId, nodeId, cancellationToken);
@@ -637,6 +640,7 @@ public sealed class FileTools(
             {
                 throw McpToolException.Validation("Access code must be 6-64 chars (or omitted) and durationHours 1-720.");
             }
+            var normalizedLabel = NormalizeShareLabel(label);
 
             Guid[] allowedAssets = [];
             if (!effectiveIncludeSubpages && node.CurrentRevisionId is { } revId && node.Kind is FileNodeKind.Markdown or FileNodeKind.Html)
@@ -657,6 +661,9 @@ public sealed class FileTools(
                 FileNodeId = targetNodeId,
                 Slug = SitePublicLinkAccess.NewSlug(),
                 CodeHash = SitePublicLinkAccess.HashCode(accessCode),
+                Label = normalizedLabel,
+                CodeVersion = 1,
+                UpdatedAt = null,
                 IncludeSubpages = effectiveIncludeSubpages,
                 AllowedAssetNodeIds = allowedAssets,
                 CreatedAt = now,
@@ -668,7 +675,7 @@ public sealed class FileTools(
             return ToShareDto(link);
         }
 
-        var targetShareId = shareId ?? throw McpToolException.Validation("'shareId' is required for pause/activate/disable.");
+        var targetShareId = shareId ?? throw McpToolException.Validation("'shareId' is required for update/pause/activate/disable.");
         var existing = await db.FileShareLinks
             .SingleOrDefaultAsync(item => item.Id == targetShareId && item.WorkspaceId == workspaceId && item.FileNodeId == targetNodeId, cancellationToken)
             ?? throw McpToolException.NotFound("Share link not found for this node.");
@@ -680,6 +687,59 @@ public sealed class FileTools(
 
         switch (normalizedAction)
         {
+            case "update":
+                if (label is not null)
+                {
+                    existing.Label = NormalizeShareLabel(label);
+                }
+                var effectiveExpiryMode = string.IsNullOrWhiteSpace(expiryMode)
+                    ? "keep"
+                    : expiryMode.Trim().ToLowerInvariant();
+                switch (effectiveExpiryMode)
+                {
+                    case "keep":
+                        if (durationHours is not null)
+                            throw McpToolException.Validation("'durationHours' must be omitted when expiryMode='keep'.");
+                        break;
+                    case "never":
+                        if (durationHours is not null)
+                            throw McpToolException.Validation("'durationHours' must be omitted when expiryMode='never'.");
+                        existing.ExpiresAt = null;
+                        break;
+                    case "set_duration":
+                        if (durationHours is null or < 1 or > 720)
+                            throw McpToolException.Validation("'durationHours' must be between 1 and 720 when expiryMode='set_duration'.");
+                        existing.ExpiresAt = now.AddHours(durationHours.Value);
+                        break;
+                    default:
+                        throw McpToolException.Validation($"Unsupported expiryMode '{expiryMode}'. Expected keep, set_duration, or never.");
+                }
+                var effectiveCodeMode = string.IsNullOrWhiteSpace(accessCodeMode)
+                    ? "keep"
+                    : accessCodeMode.Trim().ToLowerInvariant();
+                switch (effectiveCodeMode)
+                {
+                    case "keep":
+                        if (!string.IsNullOrEmpty(accessCode))
+                            throw McpToolException.Validation("'accessCode' must be omitted when accessCodeMode='keep'.");
+                        break;
+                    case "clear":
+                        if (!string.IsNullOrEmpty(accessCode))
+                            throw McpToolException.Validation("'accessCode' must be omitted when accessCodeMode='clear'.");
+                        existing.CodeHash = null;
+                        existing.CodeVersion += 1;
+                        break;
+                    case "set":
+                        if (string.IsNullOrEmpty(accessCode) || accessCode.Length is < 6 or > 64)
+                            throw McpToolException.Validation("'accessCode' must be 6-64 chars when accessCodeMode='set'.");
+                        existing.CodeHash = SitePublicLinkAccess.HashCode(accessCode);
+                        existing.CodeVersion += 1;
+                        break;
+                    default:
+                        throw McpToolException.Validation($"Unsupported accessCodeMode '{accessCodeMode}'. Expected keep, set, or clear.");
+                }
+                existing.UpdatedAt = now;
+                break;
             case "pause":
                 existing.PausedAt = now;
                 break;
@@ -694,7 +754,7 @@ public sealed class FileTools(
                 existing.DisabledAt = now;
                 break;
             default:
-                throw McpToolException.Validation($"Unsupported share action '{action}'. Expected create, pause, activate, or disable.");
+                throw McpToolException.Validation($"Unsupported share action '{action}'. Expected create, update, pause, activate, or disable.");
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -852,6 +912,15 @@ public sealed class FileTools(
             _ => "application/octet-stream"
         };
 
+    private static string NormalizeShareLabel(string? raw)
+    {
+        if (raw is null) return string.Empty;
+        var trimmed = raw.Trim();
+        if (trimmed.Length > 80 || trimmed.Any(char.IsControl))
+            throw McpToolException.Validation("Share label must be at most 80 characters and contain no control characters.");
+        return trimmed;
+    }
+
     private static FileShareDto ToShareDto(FileShareLink link) => new(
         link.Id,
         link.Slug,
@@ -861,7 +930,10 @@ public sealed class FileTools(
         link.CreatedAt,
         link.ExpiresAt,
         link.PausedAt,
-        link.DisabledAt);
+        link.DisabledAt,
+        link.Label,
+        link.CodeVersion,
+        link.UpdatedAt);
 
     public sealed record FileGetDto(
         Guid WorkspaceId,
@@ -966,5 +1038,8 @@ public sealed class FileTools(
         DateTimeOffset CreatedAt,
         DateTimeOffset? ExpiresAt,
         DateTimeOffset? PausedAt,
-        DateTimeOffset? DisabledAt);
+        DateTimeOffset? DisabledAt,
+        string Label,
+        int CodeVersion,
+        DateTimeOffset? UpdatedAt);
 }

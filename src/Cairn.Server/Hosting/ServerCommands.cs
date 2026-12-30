@@ -4,7 +4,8 @@ namespace Cairn.Server.Hosting;
 
 internal static class ServerCommands
 {
-    internal static bool IsMaintenance(string[] args) => args.FirstOrDefault() is "pair" or "devices" or "backup" or "restore";
+    internal static bool IsMaintenance(string[] args) => args.FirstOrDefault() is
+        "vault-stop" or "vault-reset" or "vault-rotate" or "vault-export" or "vault-open-public" or "vault-setup" or "vault-cancel" or "pair" or "devices" or "backup" or "restore";
 
     internal static async Task<int> RunAsync(string[] args, IConfiguration configuration)
     {
@@ -20,7 +21,7 @@ internal static class ServerCommands
                     throw new InvalidOperationException("An interrupted restore requires recovery of its data directory before retrying.");
                 await using var postgres = await EmbeddedPostgres.StartAsync(storage, configuration, stopping.Token);
                 var backup = new BackupStore(postgres?.Storage ?? storage, new WriteFreeze(), configuration);
-                await backup.RestoreAsync(command.Value!, command.Passphrase, revokeAll, stopping.Token);
+                await backup.RestoreAsync(command.Value!, command.Passphrase, revokeAll, stopping.Token, command.VaultRestore, command.Name, command.NewRecovery);
                 Console.WriteLine("Restore completed.");
                 return 0;
             }
@@ -51,6 +52,15 @@ internal static class ServerCommands
     private static (ControlRequest Request, string? Directory, bool RevokeAll) Parse(string[] args)
     {
         var verb = args[0];
+        if (verb == "vault-setup" && Console.IsOutputRedirected)
+            throw new ArgumentException("Use an interactive terminal for vault setup.");
+        if (verb is "vault-cancel" or "vault-stop" or "vault-reset" or "vault-rotate" or "vault-export")
+            args = [verb, "local", .. args.Skip(1)];
+        if (verb == "vault-open-public")
+        {
+            if (args.ElementAtOrDefault(1) != "--reviewed") throw new ArgumentException("Review all public entries first. Use vault-open-public --reviewed.");
+            args = [verb, "reviewed", .. args.Skip(2)];
+        }
         if (args.Length < 2 || args[1].StartsWith("--", StringComparison.Ordinal))
             throw new ArgumentException("A pairing target, devices action or archive path is required.");
         var value = args[1];
@@ -77,6 +87,8 @@ internal static class ServerCommands
 
         string? directory = null, url = null, name = null, passphrase = null;
         var revokeAll = false;
+        var vaultRestore = false;
+        string? newRecovery = null;
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (var index = start; index < args.Length; index++)
         {
@@ -84,6 +96,9 @@ internal static class ServerCommands
             if (!seen.Add(option)) throw new ArgumentException("A maintenance option was specified twice.");
             switch (option)
             {
+                case "--vault" when verb == "restore": vaultRestore = true; break;
+                case "--new-recovery-file" when verb == "restore": newRecovery = Path.GetFullPath(Next()); break;
+                case "--recovery-file" when verb is "vault-setup" or "vault-reset" or "vault-rotate" or "vault-export" or "restore": name = Path.GetFullPath(Next()); break;
                 case "--data-dir": directory = Next(); break;
                 case "--url" when verb == "pair": url = Next(); break;
                 case "--name" when verb == "pair": name = Next(); break;
@@ -113,6 +128,12 @@ internal static class ServerCommands
             }
         }
 
-        return (new ControlRequest(verb, value, url, name, passphrase), directory, revokeAll);
+        if (verb == "vault-setup" && (name == null || !Guid.TryParse(value, out _)))
+            throw new ArgumentException("Use cairn-server vault-setup <intentId> --recovery-file <new-file>.");
+        if (verb is "vault-reset" or "vault-rotate" or "vault-export" && name == null)
+            throw new ArgumentException("Specify --recovery-file <path> on independent encrypted media.");
+        if (verb == "restore" && (!vaultRestore && (name != null || newRecovery != null) || vaultRestore && !revokeAll))
+            throw new ArgumentException("Use restore --vault --revoke-all-sessions for isolated vault recovery.");
+        return (new ControlRequest(verb, value, url, name, passphrase, vaultRestore, newRecovery), directory, revokeAll);
     }
 }

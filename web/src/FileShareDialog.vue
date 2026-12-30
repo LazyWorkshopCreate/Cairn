@@ -9,24 +9,25 @@ import { isDesktopShell, resolveServerUrl } from './platform'
 import { sessionStatus } from './desktop/session'
 import { canToggleShare, shareStatus, useShareExpiry } from './shared/shareState'
 import { layoutState } from './mobile/layout'
+import ShareEditDialog from './ShareEditDialog.vue'
+import type { ShareLinkRecord } from './shared/shareTypes'
 
 const isCompact = computed(() => layoutState.level === 'compact')
 
-interface ShareLink {
-  id: string; url: string; createdAt: string; expiresAt: string | null
-  pausedAt: string | null; disabledAt: string | null
-  requiresCode: boolean; includeSubpages: boolean
-}
+type ShareLink = ShareLinkRecord
 
 const visible = ref(false)
 const node = ref<FileNode | null>(null)
 const workspaceId = ref('')
+const currentWorkspaceName = ref('')
 const targetName = ref('')
 const links = ref<ShareLink[]>([])
 const shareTime = useShareExpiry(() => visible.value ? links.value : [])
 const durationHours = ref('168')
 const accessCode = ref('')
+const label = ref('')
 const includeSubpages = ref(false)
+const editingLink = ref<ShareLink | null>(null)
 const busy = ref(false)
 const error = ref('')
 const message = ref('')
@@ -53,11 +54,13 @@ async function show(target: FileNode | null, workspace: string, workspaceName?: 
   showController = controller
   const seq = ++showSeq
   node.value = target
+  currentWorkspaceName.value = workspaceName ?? ''
   targetName.value = target?.name ?? workspaceName ?? '整个知识空间'
   workspaceId.value = workspace
   links.value = []
   error.value = ''; message.value = ''
-  accessCode.value = ''; durationHours.value = '168'; includeSubpages.value = false
+  accessCode.value = ''; label.value = ''; durationHours.value = '168'; includeSubpages.value = false
+  editingLink.value = null
   visible.value = true
   busy.value = true
   try {
@@ -83,12 +86,23 @@ async function create() {
     const link = await api<ShareLink>(endpoint(), { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ accessCode: accessCode.value || null,
         durationHours: durationHours.value ? Number(durationHours.value) : null,
-        includeSubpages: !node.value || includeSubpages.value }) })
+        includeSubpages: !node.value || includeSubpages.value,
+        label: label.value.trim() }) })
     links.value.unshift(link)
     accessCode.value = ''
+    label.value = ''
     message.value = '分享链接已创建。'
   } catch (cause) { error.value = errorText(cause, '创建分享失败。') }
   finally { busy.value = false }
+}
+
+function edit(link: ShareLink) {
+  editingLink.value = link
+}
+
+function onShareUpdated(updated: ShareLink) {
+  links.value = links.value.map(item => item.id === updated.id ? { ...item, ...updated } : item)
+  message.value = '分享设置已更新。'
 }
 
 async function changeState(link: ShareLink, state: 'active' | 'paused' | 'disabled') {
@@ -119,9 +133,11 @@ defineExpose({ show })
     <div class="file-share-dialog">
       <section>
         <h3>新建分享</h3>
+        <p class="form-hint">机密关联只在私有侧栏显示。请先检查正文是否含有手写或粘贴的机密。</p>
         <form class="file-share-form" :class="{ 'is-workspace': !node }" @submit.prevent="create">
           <label>有效期<select v-model="durationHours"><option value="1">1 小时</option><option value="24">1 天</option><option value="168">7 天</option><option value="720">30 天</option><option value="">长期有效</option></select></label>
           <label>访问密码（可选）<input v-model="accessCode" type="password" minlength="6" maxlength="64" autocomplete="new-password" placeholder="至少 6 个字符" /></label>
+          <label>备注标签（可选）<input v-model="label" maxlength="80" placeholder="最多 80 个字符" /></label>
           <label v-if="node" class="file-share-checkbox"><input v-model="includeSubpages" type="checkbox" :disabled="!canHaveChildNodes(node?.kind)" />包含子页面</label>
           <button class="primary-button" :disabled="busy">创建链接</button>
         </form>
@@ -131,9 +147,11 @@ defineExpose({ show })
         <p v-if="!links.length && !busy" class="form-hint">暂无分享链接。</p>
         <div v-for="link in links" :key="link.id" class="file-share-row">
           <input :value="absoluteUrl(link.url)" readonly aria-label="分享链接" @focus="($event.target as HTMLInputElement).select()" />
+          <strong v-if="link.label" class="file-share-label">{{ link.label }}</strong>
           <small>{{ shareStatus(link, shareTime) }} · {{ link.requiresCode ? '需要密码' : '无需密码' }} · {{ !node ? '整个知识空间' : link.includeSubpages ? '包含子页面' : '仅当前页面' }} · {{ link.expiresAt ? `到期 ${new Date(link.expiresAt).toLocaleString()}` : '长期有效' }}</small>
           <div class="file-share-actions">
             <button class="text-button" :disabled="busy" @click="copy(link.url)">复制</button>
+            <button v-if="!link.disabledAt" class="text-button" :disabled="busy" @click="edit(link)">编辑</button>
             <button v-if="canToggleShare(link, shareTime)" class="text-button" :disabled="busy" @click="changeState(link, link.pausedAt ? 'active' : 'paused')">{{ link.pausedAt ? '恢复' : '暂停' }}</button>
             <button v-if="!link.disabledAt" class="text-button danger" :disabled="busy" @click="changeState(link, 'disabled')">禁用</button>
           </div>
@@ -143,4 +161,6 @@ defineExpose({ show })
       <p v-if="message" class="form-hint" role="status">{{ message }}</p>
     </div>
   </ElDialog>
+  <ShareEditDialog :open="editingLink !== null" :link="editingLink" :workspace-name="currentWorkspaceName"
+    @close="editingLink = null" @updated="onShareUpdated" />
 </template>

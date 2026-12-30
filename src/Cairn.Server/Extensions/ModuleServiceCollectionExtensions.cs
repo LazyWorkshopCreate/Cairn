@@ -29,7 +29,14 @@ internal static class ModuleServiceCollectionExtensions
         services.AddScoped<SearchDocumentWriter>();
         services.AddScoped<UnifiedSearchService>();
         services.AddMemoryCache();
-        services.AddHttpClient("DeepSeek", client => client.Timeout = TimeSpan.FromSeconds(30)).RemoveAllLoggers();
+        services.AddHttpClient("DeepSeek", client =>
+        {
+            client.BaseAddress = new Uri("https://api.deepseek.com/");
+            client.Timeout = TimeSpan.FromSeconds(30);
+        }).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false, UseCookies = false
+        }).RemoveAllLoggers();
         services.AddScoped<DeepSeekSummaryClient>();
         services.AddSingleton<ModelCallAttemptRecorder>();
         services.AddOptions<DiagnosticsOptions>().Bind(config.GetSection(DiagnosticsOptions.Section));
@@ -74,6 +81,7 @@ internal static class ModuleServiceCollectionExtensions
         services.AddScoped<SiteBrowserAccess>();
         services.AddScoped<SitePublicLinkAccess>();
         services.AddScoped<FileTreeService>();
+        services.AddScoped<FileLinkAuditService>();
         services.AddScoped<FileRevisionWriter>();
         services.AddScoped<HtmlPreviewPolicyEvaluator>();
         services.AddOptions<DiffOptions>().Bind(config.GetSection(DiffOptions.Section));

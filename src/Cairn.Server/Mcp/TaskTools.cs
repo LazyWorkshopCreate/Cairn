@@ -48,7 +48,7 @@ public sealed class TaskTools(TaskQueryService queries, TaskCommandService comma
         await queries.TagsAsync(scope, ctx.RequireAuthorizationSubject(), includeDescendants, q, limit, ct);
 
     [McpServerTool(Name = "task_assignees", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Find eligible assignees in a writable project, including with a read-only token.")]
+    [Description("List the eligible task owner entry for a project, including with a read-only token.")]
     public async Task<object> TaskAssignees(
         Guid projectId,
         string? q = null,

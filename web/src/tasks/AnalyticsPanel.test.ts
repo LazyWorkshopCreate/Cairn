@@ -144,7 +144,7 @@ describe('统计分析面板', () => {
     mocks.raw.mockImplementation(async (path: string, init: RequestInit = {}) => {
       if (init.method === 'POST') return json({ reportId }, 201)
       if (path.endsWith('/catalog')) return json(catalog)
-      if (path.includes('/templates/dashboards/')) return json({ ...board, name: '研发交付周会总览', category: '交付进度' })
+      if (path.includes('/templates/dashboards/')) return json({ ...board, name: '每周交付总览', category: '交付进度' })
       return json({ items: [] })
     })
     const host = mount({}, navigate)
@@ -249,7 +249,7 @@ describe('统计分析面板', () => {
   it('只读成员预览与零维钻取使用只读 POST，409 后重运行并以新的上下文打开明细', async () => {
     mocks.raw.mockImplementation(async (path: string) =>
       path.includes('/templates/dashboards/')
-        ? json({ ...board, name: '研发交付周会总览', category: '交付进度' })
+        ? json({ ...board, name: '每周交付总览', category: '交付进度' })
         : json(path.endsWith('/catalog') ? catalog : { items: [] })
     )
     let previews = 0,
@@ -415,7 +415,7 @@ describe('统计分析面板', () => {
     }
     mocks.raw.mockImplementation(async (path: string, init: RequestInit = {}) => {
       if (path.includes('/templates/dashboards/')) {
-        return json({ ...board, name: '研发交付周会总览', category: '交付进度' })
+        return json({ ...board, name: '每周交付总览', category: '交付进度' })
       }
       if (path.endsWith('/templates')) {
         return json({
@@ -556,7 +556,7 @@ describe('统计分析面板', () => {
     const weeklyBoard: DashboardRun = {
       templateKey: 'weekly-delivery-overview',
       category: '交付进度',
-      name: '研发交付周会总览',
+      name: '每周交付总览',
       asOf: '2026-11-20T00:00:00Z',
       cards: [
         {
@@ -619,7 +619,7 @@ describe('统计分析面板', () => {
 
     // Lands directly on 默认仪表盘 with KPI tiles and cards
     expect(button(host, '默认仪表盘').getAttribute('aria-pressed')).toBe('true')
-    expect(host.textContent).toContain('研发交付周会总览')
+    expect(host.textContent).toContain('每周交付总览')
     expect(host.querySelectorAll('.kpi-tile')).toHaveLength(2)
     expect(host.querySelectorAll('.dash-card')).toHaveLength(2)
 

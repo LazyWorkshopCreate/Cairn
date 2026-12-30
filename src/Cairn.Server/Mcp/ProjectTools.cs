@@ -9,7 +9,7 @@ namespace Cairn.Server.Mcp;
 public sealed class ProjectTools(ProjectService projects, McpRequestContext ctx)
 {
     [McpServerTool(Name = "project_tree", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("Discover the owner’s project tree and parent relationships and effective linked resources. Nodes beneath hidden ancestors return metadataVersion 0 and an empty etag in tree; read project_get before guarded updates.")]
+    [Description("Discover the owner's project tree, parent relationships, and effective linked resources. Read project_get before guarded updates.")]
     public async Task<object> ProjectTree(CancellationToken ct = default)
     {
         var result = await projects.TreeAsync(ctx.Source, ct, browserSession: false, includeAgentInstructions: true);
@@ -70,7 +70,7 @@ public sealed class ProjectTools(ProjectService projects, McpRequestContext ctx)
         await projects.ArchiveAsync(ctx.Source, projectId, ifMatch, new(clientRequestId), ct);
 
     [McpServerTool(Name = "project_from_document_targets", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("List writable task projects, prioritizing those linked to the supplied shared workspace.")]
+    [Description("List writable task projects, prioritizing those linked to the supplied workspace.")]
     public async Task<object> ProjectFromDocumentTargets(
         Guid? workspaceId = null,
         CancellationToken ct = default) =>

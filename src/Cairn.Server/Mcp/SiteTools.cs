@@ -35,7 +35,7 @@ public sealed class SiteTools(
     private static readonly UTF8Encoding StrictUtf8NoBom = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
     [McpServerTool(Name = "site_list", ReadOnly = true, Destructive = false, Idempotent = true, OpenWorld = false)]
-    [Description("List static HTML sites accessible to the current user along with effective role and release info.")]
+    [Description("List static HTML sites owned by the workspace owner along with access level and release info.")]
     public async Task<IReadOnlyList<SiteSummaryDto>> List(CancellationToken cancellationToken = default)
     {
         var userId = ctx.RequireAuthorizationSubject();
@@ -170,7 +170,7 @@ public sealed class SiteTools(
     [Description("Update site metadata, visibility, custom subdomain, per-site CSP policy (with CAS 'ifMatch'),. Actions: 'metadata', 'visibility', 'custom_subdomain', 'csp_policy'.")]
     public async Task<SiteUpdateResultDto> Update(
         [Description("Site GUID.")] Guid siteId,
-        [Description("Admin or Owner action: 'metadata' | 'visibility' | 'custom_subdomain' | 'csp_policy'.")]
+        [Description("Owner write action: 'metadata' | 'visibility' | 'custom_subdomain' | 'csp_policy'.")]
         string action = "metadata",
         [Description("For 'metadata', 'custom_subdomain', 'csp_policy' (and optional for 'visibility'): current 'metadataVersionTag' (e.g. 'm0') or number from 'site_get'.")]
         string? ifMatch = null,
@@ -556,7 +556,7 @@ public sealed class SiteTools(
                     var livePublishRole = await ctx.RecheckSiteWriteRoleAsync(locked, cancellationToken);
                     if (livePublishRole < WorkspaceRole.ReadWrite)
                     {
-                        throw McpToolException.Forbidden("Site 'ReadWrite' permission is required.");
+                        throw McpToolException.Forbidden("Owner write permission is required for this site.");
                     }
                     db.SiteReleases.Add(release);
                     db.SiteAssets.AddRange(stored);
@@ -577,6 +577,7 @@ public sealed class SiteTools(
                     var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
                     await SiteIndexQueue.EnqueueAsync(
                         db, siteId, release.Id, clock.GetUtcNow(), quietPeriod, cancellationToken);
+                    await Vault.ConsumerWork.Stamp(db, siteId, release.Id, null, cancellationToken);
                     await SearchDocs.UpsertSiteAsync(siteId, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                     committed = true;
@@ -653,7 +654,7 @@ public sealed class SiteTools(
         var liveRestoreRole = await ctx.RecheckSiteWriteRoleAsync(locked, cancellationToken);
         if (liveRestoreRole < WorkspaceRole.ReadWrite)
         {
-            throw McpToolException.Forbidden("Site 'ReadWrite' permission is required.");
+            throw McpToolException.Forbidden("Owner write permission is required for this site.");
         }
         var changed = await db.Sites
             .Where(item => item.Id == siteId && item.CurrentReleaseId == site.CurrentReleaseId)
@@ -670,6 +671,7 @@ public sealed class SiteTools(
         var quietPeriod = IndexChangePolicy.QuietPeriod(configuration);
         await SiteIndexQueue.EnqueueAsync(
             db, siteId, releaseId, clock.GetUtcNow(), quietPeriod, cancellationToken);
+        await db.Set<Vault.ConsumerWork>().Where(w => w.ResourceId == siteId).ExecuteDeleteAsync(cancellationToken);
         await SearchDocs.UpsertSiteAsync(siteId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
         wakeupBus?.WakeIfImmediate(IndexWakeupLane.SiteFast, quietPeriod);
@@ -678,7 +680,7 @@ public sealed class SiteTools(
     }
 
     [McpServerTool(Name = "site_public_link_manage", ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = false)]
-    [Description("Manage site public share links (admin or owner). Actions: 'enable', 'disable', 'create', 'revoke'.")]
+    [Description("Manage site public share links (owner write scope). Actions: 'enable', 'disable', 'create', 'revoke'.")]
     public async Task<SitePublicLinkActionResultDto> ManagePublicLinks(
         [Description("Site GUID.")] Guid siteId,
         [Description("Action: 'enable' | 'disable' | 'create' | 'revoke'.")] string action,
@@ -701,7 +703,7 @@ public sealed class SiteTools(
             var liveRole = await ctx.RecheckSiteWriteRoleAsync(locked, cancellationToken);
             if (liveRole < WorkspaceRole.Admin)
             {
-                throw McpToolException.Forbidden("Site 'Admin' permission is required.");
+                throw McpToolException.Forbidden("Owner write permission is required for this site.");
             }
             if (locked.IsPublic && !locked.PublicLinksOnly && liveRole < WorkspaceRole.Owner)
             {
@@ -724,7 +726,7 @@ public sealed class SiteTools(
             var liveRevokeRole = await ctx.RecheckSiteWriteRoleAsync(lockedRevoke, cancellationToken);
             if (liveRevokeRole < WorkspaceRole.Admin)
             {
-                throw McpToolException.Forbidden("Site 'Admin' permission is required.");
+                throw McpToolException.Forbidden("Owner write permission is required for this site.");
             }
             var changed = await db.SitePublicLinks
                 .Where(link => link.Id == targetLinkId && link.SiteId == siteId)
@@ -755,7 +757,7 @@ public sealed class SiteTools(
             var liveRole = await ctx.RecheckSiteWriteRoleAsync(locked, cancellationToken);
             if (liveRole < WorkspaceRole.Admin)
             {
-                throw McpToolException.Forbidden("Site 'Admin' permission is required.");
+                throw McpToolException.Forbidden("Owner write permission is required for this site.");
             }
             if (locked.IsPublic && !locked.PublicLinksOnly && liveRole < WorkspaceRole.Owner)
             {
@@ -780,7 +782,7 @@ public sealed class SiteTools(
             var liveCreateRole = await ctx.RecheckSiteWriteRoleAsync(locked, cancellationToken);
             if (liveCreateRole < WorkspaceRole.Admin)
             {
-                throw McpToolException.Forbidden("Site 'Admin' permission is required.");
+                throw McpToolException.Forbidden("Owner write permission is required for this site.");
             }
             if (!locked.IsPublic || !locked.PublicLinksOnly)
             {
@@ -816,7 +818,7 @@ public sealed class SiteTools(
         }
         if (role < minRole)
         {
-            throw McpToolException.Forbidden($"Site '{minRole}' permission is required.");
+            throw McpToolException.Forbidden("Owner write permission is required for this site.");
         }
         return (site, role);
     }

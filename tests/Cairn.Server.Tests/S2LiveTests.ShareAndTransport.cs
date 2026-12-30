@@ -208,6 +208,7 @@ public sealed partial class S2LiveTests
             {
                 await Request(isolated, "/robots.txt", HttpStatusCode.OK);
                 await Request(isolated, "/v1/auth/config", HttpStatusCode.NotFound);
+                await Request(isolated, "/v1/vault/status", HttpStatusCode.NotFound);
                 await Request(isolated, "/pair-web", HttpStatusCode.NotFound);
             }
 
@@ -305,6 +306,8 @@ public sealed partial class S2LiveTests
             using var refreshed = await lanClient.SendAsync(refresh, ct);
             Assert.Equal(HttpStatusCode.OK, refreshed.StatusCode);
             AssertCookieSecurity(refreshed, false, "cairn_session", "cairn_refresh");
+            using var vault = BrowserRequest(HttpMethod.Get, new Uri(lanOrigin, "/v1/vault/status"));
+            await AssertStatus(HttpStatusCode.Forbidden, lanClient.SendAsync(vault, ct));
             using var getCsrf = BrowserRequest(HttpMethod.Get, new Uri(lanOrigin, "/v1/auth/csrf"));
             await AssertStatus(HttpStatusCode.OK, lanClient.SendAsync(getCsrf, ct));
 

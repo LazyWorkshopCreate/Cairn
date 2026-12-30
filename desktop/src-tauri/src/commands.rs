@@ -3422,7 +3422,7 @@ mod tests {
         let cargo = read("Cargo.toml");
         let lock = read("Cargo.lock");
         let version = DESKTOP_VERSION;
-        assert_eq!(version, "0.1.0-rc.3");
+        assert_eq!(version, "0.1.0-rc.4");
         assert_eq!(env!("CARGO_PKG_VERSION"), version);
         assert!(cargo.contains(&format!("version = \"{version}\"")));
         assert!(read("../../cli/Cargo.toml").contains(&format!("version = \"{version}\"")));
@@ -3458,7 +3458,7 @@ mod tests {
         let bundle: serde_json::Value =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         assert_eq!(serialized["version"], bundle["version"]);
-        assert_eq!(serialized["version"], "0.1.0-rc.3");
+        assert_eq!(serialized["version"], "0.1.0-rc.4");
         assert_eq!(serialized["platform"], current_desktop_platform());
     }
 

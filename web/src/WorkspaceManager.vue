@@ -9,7 +9,7 @@ import { isDesktopShell } from './platform'
 import { moveTabFocus } from './shared/formValidation'
 
 const props = defineProps<{ workspace?: Workspace | null; defaultId: string; archive: (id: string) => Promise<boolean> }>()
-const emit = defineEmits<{ created: [id: string]; refresh: []; share: [] }>()
+const emit = defineEmits<{ created: [id: string]; refresh: []; share: []; 'link-audit': [] }>()
 const open = ref(false)
 const record = ref<Workspace>()
 const tab = ref<'metadata' | 'rules'>('metadata')
@@ -103,6 +103,12 @@ async function shareWorkspace() {
   emit('share')
 }
 
+async function auditWorkspaceLinks() {
+  if (saving.value || (rules.value && !await rules.value.confirmLeave())) return
+  open.value = false
+  emit('link-audit')
+}
+
 async function close() {
   if (saving.value || (rules.value && !await rules.value.confirmLeave())) return
   open.value = false
@@ -127,6 +133,7 @@ async function close() {
       <label for="workspace-tags">标签</label><input id="workspace-tags" v-model="tags" placeholder="用逗号分隔" />
       <div v-if="record && !isDesktopShell()" class="dialog-actions">
         <button type="button" class="secondary-button" @click="shareWorkspace">分享知识库</button>
+        <button type="button" class="secondary-button" @click="auditWorkspaceLinks">链接审计</button>
         <button type="button" class="secondary-button" :disabled="saving || record.id === defaultId" @click="workspaceAction('default')">
           {{ record.id === defaultId ? '当前默认' : '设为默认' }}
         </button>

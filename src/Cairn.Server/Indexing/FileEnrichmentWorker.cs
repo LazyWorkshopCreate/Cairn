@@ -167,6 +167,7 @@ public sealed class FileEnrichmentWorker(
             TokenUsage? usage = null, ContentSecurityAssessment? security = null) =>
             IndexRunRecorder.FinishAsync(db, run, outcome, clock.GetUtcNow(), model, usage, errorCode, cancellationToken, security);
 
+        using var admission = Vault.SummaryAdmission.For(services, false, job.FileNodeId, job.TargetRevisionId, leaseId);
         var modelAttempted = false;
         var currentDeterministicScanComplete = job.LexicalRevisionId == job.TargetRevisionId
             && job.LexicalPolicyVersion == policyVersion
@@ -199,7 +200,7 @@ public sealed class FileEnrichmentWorker(
             var jobRow = db.FileSearchProjections.Where(x => x.FileNodeId == job.FileNodeId
                 && x.TargetRevisionId == job.TargetRevisionId && x.EnrichmentLeaseId == leaseId);
 
-            if (!IndexWorkerPolicy.HasModelApiKey(config))
+            if (!await Vault.SummaryAdmission.EligibleAsync(services, job.FileNodeId, job.TargetRevisionId, cancellationToken))
             {
                 await services.GetRequiredService<ModelCallAttemptRecorder>().SkipAsync(
                     ModelCallContext.ForIndexRun(run.Id), "deepseek",
@@ -268,10 +269,12 @@ public sealed class FileEnrichmentWorker(
                 return;
             }
 
+            if (admission?.Managed == true && (security.IsHighRisk || rawScan.HasSignals || !rawScan.IsComplete))
+                throw new Vault.SummaryDenied();
             modelAttempted = true;
             var metadata = await services.GetRequiredService<DeepSeekSummaryClient>()
                 .GenerateAsync(text, ModelCallContext.ForIndexRun(run.Id), cancellationToken, rawScan,
-                    requireExplicitClearance: job.SecurityRiskLevel == ContentSecurityScanner.RiskHigh || rawScan.HasSignals);
+                    requireExplicitClearance: job.SecurityRiskLevel == ContentSecurityScanner.RiskHigh || rawScan.HasSignals, admission: admission);
             var modelSecurity = metadata.Security.IsHighRisk
                 ? IndexWorkerPolicy.RetainKnownHighRisk(metadata.Security, job.SecurityRiskLevel,
                     job.SecurityCategories, job.SecurityFindingsJson)
@@ -300,6 +303,7 @@ public sealed class FileEnrichmentWorker(
                             .SetProperty(row => row.PolicyVersion, policyVersion)
                             .SetProperty(row => row.LastErrorCode, "stale_file")
                             .SetProperty(row => row.UpdatedAt, completedAt), cancellationToken);
+                    if (admission != null) await admission.BeforeCommitAsync(cancellationToken);
                     await tx.CommitAsync(cancellationToken);
                     await Finish(IndexRunOutcome.Skipped, "stale_file", metadata.Model, metadata.Usage, modelSecurity);
                     return;
@@ -348,10 +352,12 @@ public sealed class FileEnrichmentWorker(
                         modelTags,
                         modelSecurity.RiskLevel,
                         cancellationToken);
+                    if (admission != null) await admission.BeforeCommitAsync(cancellationToken);
                 }
                 await tx.CommitAsync(cancellationToken);
             }
 
+            if (completed == 1 && admission != null) await admission.CompleteAsync(cancellationToken);
             await Finish(completed == 1 ? IndexRunOutcome.Succeeded : IndexRunOutcome.Superseded,
                 model: metadata.Model, usage: metadata.Usage, security: modelSecurity);
             if (completed == 1 && modelSecurity.IsHighRisk
@@ -362,6 +368,20 @@ public sealed class FileEnrichmentWorker(
                     node.Id, node.Name, string.Join(",", modelSecurity.Categories), modelSecurity.Findings.Count);
                 await FileIndexWorker.RecordSecurityAlertAsync(services, "file", node.Id, node.Name, run.Id, completedAt, modelSecurity);
             }
+        }
+        catch (Vault.SummaryDenied denied)
+        {
+            if (!denied.Late)
+                await db.FileSearchProjections.Where(x => x.FileNodeId == job.FileNodeId
+                    && x.TargetRevisionId == job.TargetRevisionId && x.EnrichmentLeaseId == leaseId)
+                    .ExecuteUpdateAsync(s => s.SetProperty(x => x.EnrichmentState, EnrichmentState.Skipped)
+                        .SetProperty(x => x.EnrichmentLeaseId, (Guid?)null)
+                        .SetProperty(x => x.EnrichmentLeaseUntil, (DateTimeOffset?)null)
+                        .SetProperty(x => x.State, FileIndexState.Complete)
+                        .SetProperty(x => x.LeaseId, (Guid?)null)
+                        .SetProperty(x => x.LeaseUntil, (DateTimeOffset?)null)
+                        .SetProperty(x => x.EnrichmentErrorCode, "model_not_configured"), cancellationToken);
+            await Finish(IndexRunOutcome.Skipped, "model_not_configured");
         }
         catch (DeepSeekRateDeferredException deferred)
         {

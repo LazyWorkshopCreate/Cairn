@@ -25,7 +25,7 @@ import {
 type CatalogTab = 'overview' | DefinitionKind | 'templates'
 
 const DEFAULT_DASHBOARD_PRESETS = [
-  { key: 'weekly-delivery-overview', name: '研发交付周会总览' },
+  { key: 'weekly-delivery-overview', name: '每周交付总览' },
   { key: 'workload-and-burn-tracker', name: '工作量与消耗追踪看板' },
   { key: 'release-quality-monitor', name: '发布质量与运维效能看板' },
 ] as const

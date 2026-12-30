@@ -122,19 +122,19 @@ const MESSAGES: Record<string, string> = {
   anchor_mismatch: '选区位置与内容不一致，请重新选取。',
   anchor_block_missing: '选区所在的段落已变化，请重新选取。',
   anchor_unsupported_kind: '暂不支持这种批注方式。',
-  comment_forbidden: '当前角色不能执行此操作。',
+  comment_forbidden: '当前凭证无权执行此操作。',
   comment_body_invalid: '评论内容为空或包含不支持的字符。',
   comment_body_too_large: '评论内容超过长度上限。',
   thread_state_conflict: '讨论状态已变化，请刷新后重试。',
   discussion_rate_limited: '操作过于频繁或讨论数量已达上限，请稍后重试。',
-  moderation_confirmation_required: '请确认删除他人的评论。',
+  moderation_confirmation_required: '请确认删除该条评论。',
   invalid_expected_revision: '缺少版本条件，请刷新后重试。',
   invalid_csrf: '安全令牌失效，请刷新页面。'
 }
 
 export function discussionMessage(status: number, code: string): string {
   if (MESSAGES[code]) return MESSAGES[code]
-  if (status === 403) return '当前角色不能执行此操作。'
+  if (status === 403) return '当前凭证无权执行此操作。'
   if (status === 404) return '讨论不存在或无权查看。'
   if (status === 412) return '内容已被更新，请刷新后重试。'
   if (status === 413) return '内容超过大小上限。'

@@ -18,7 +18,7 @@ cairn auth logout
 
 | 任务 | 命令 |
 | --- | --- |
-| 知识库导航与文档 | `workspaces`、`tree`、`get`、`put`、`node`、`search`、`delete` |
+| 知识库导航与文档 | `workspaces`、`tree`、`link-audit`、`get`、`put`、`node`、`search`、`delete` |
 | 历史与讨论 | `revisions`、`revision-get`、`diff`、`restore`、`discussions` |
 | 任务和统计 | `projects`、`requirements`、`tasks`、`workflows`、`releases`、`analytics`、`task-attachment` |
 | 站点和外部访问 | `sites`、`publish`、`shares`、`sites links` |
@@ -26,11 +26,14 @@ cairn auth logout
 | REST API | `request <METHOD> <PATH>`，支持 `--body-file -`、`--if-match`、`--response-meta`、`--output` |
 
 ```sh
+cairn tree "$WORKSPACE_ID" --recursive --format tree
+cairn tree "$WORKSPACE_ID" --parent "$FOLDER_ID" --max-depth 3 --kind markdown --format paths
 cairn publish "$SITE_ID" index.html --create
 cairn publish "$SITE_ID" index.html --if-release "$RELEASE_ID"
-cairn shares create "$WORKSPACE_ID" --access-code-stdin
+cairn shares create "$WORKSPACE_ID" --label "对外只读" --access-code-stdin
 cairn shares create "$WORKSPACE_ID" --node "$NODE_ID" --include-subpages --access-code-stdin
 cairn shares create "$WORKSPACE_ID" --node "$NODE_ID" --access-code-stdin
+cairn shares edit "$LINK_ID" --label "已续期" --expiry-mode set-duration --duration-hours 168 --access-code-mode set --access-code-stdin
 cairn sites links "$SITE_ID" create --enable-sharing --access-code-stdin
 ```
 

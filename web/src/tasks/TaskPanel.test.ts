@@ -95,7 +95,9 @@ describe('任务工作区',()=>{
     await flush()
     button(root, '筛选').click()
     await flush()
-    button(root, '我负责的').click()
+    const arrangeSelect = root.querySelector<HTMLSelectElement>('select[aria-label="按安排筛选"]')!
+    arrangeSelect.value = me
+    arrangeSelect.dispatchEvent(new Event('change', { bubbles: true }))
     button(root, '应用筛选').click()
     await flush()
     await switchView(root,'甘特图')
@@ -105,7 +107,7 @@ describe('任务工作区',()=>{
     expect(root.textContent).toContain('第二项');expect(root.textContent).toContain('正在交付')
     const continuation=mock.mock.calls.find(([p])=>p.includes('cursor=one'))![0]
     const url=new URL(continuation,'http://test')
-    expect(url.pathname).toBe('/v1/projects/parent/tasks');expect(url.searchParams.get('mineOnly')).toBe('true')
+    expect(url.pathname).toBe('/v1/projects/parent/tasks');expect(url.searchParams.get('assigneeId')).toBe(me)
     expect(url.searchParams.get('bucketStatus')).toBe('todo');expect(url.searchParams.has('from')).toBe(false)
     button(root,'核对退款').click();await flush()
     expect(active.value).toEqual({projectId:child,taskId:'t1'})

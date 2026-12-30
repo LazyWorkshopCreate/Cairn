@@ -8,7 +8,8 @@ public static class IndexWorkerPolicy
     public static int GetMaxAttempts(IConfiguration configuration) =>
         Math.Clamp(configuration.GetValue("Indexing:MaxAttempts", DefaultMaxAttempts), 1, 20);
 
-    public static bool HasModelApiKey(IConfiguration configuration) =>
+    public static bool HasModelApiKey(IConfiguration configuration, IServiceProvider? services = null) =>
+        services?.GetService<Vault.VaultPolicy>()?.Current.Source is null or "Legacy" &&
         !string.IsNullOrWhiteSpace(configuration["DeepSeek:ApiKey"]);
 
     public static string ClassifyError(Exception exception) => exception switch

@@ -519,7 +519,7 @@ describe('desktop workbench recovery', () => {
     workspaceState = state
     mock.events.get('sync:state')?.({ payload: { phase: 'scheduled' } })
     await vi.waitFor(() => expect(host.querySelector('.viewer-host iframe')).toBeNull())
-    expect(host.textContent).toContain(state === 'expired' ? '离线副本已过期' : '访问权限已撤销')
+    expect(host.textContent).toContain(state === 'expired' ? '离线副本已过期' : '此空间在服务端已归档或当前设备授权已撤销')
     expect(button(host, '返回')).toBeDefined()
   })
 
@@ -533,7 +533,7 @@ describe('desktop workbench recovery', () => {
     workspaceState = 'revoked'
     mock.events.get('sync:state')?.({ payload: { phase: 'scheduled' } })
     try {
-      await vi.waitFor(() => expect(host.textContent).toContain('访问权限已撤销'))
+      await vi.waitFor(() => expect(host.textContent).toContain('此空间在服务端已归档或当前设备授权已撤销'))
     } finally {
       read.release()
     }
@@ -672,7 +672,7 @@ describe('desktop workbench recovery', () => {
     workspaceState = state
     mock.events.get('sync:state')?.({ payload: { phase: 'scheduled' } })
     await vi.waitFor(() => {
-      expect(host.textContent).toContain(state === 'expired' ? '离线副本已过期' : '访问权限已撤销')
+      expect(host.textContent).toContain(state === 'expired' ? '离线副本已过期' : '此空间在服务端已归档或当前设备授权已撤销')
       expect(host.querySelector('.browse-notice')?.textContent).toContain(
         state === 'expired' ? '请选择已缓存的知识库或重新连接' : '请选择其他知识库',
       )

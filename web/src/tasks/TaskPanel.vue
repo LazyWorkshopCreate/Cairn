@@ -77,12 +77,10 @@ const view = ref<ViewKind>('list')
 const viewMenuOpen = ref(false)
 const viewMenuRoot = ref<HTMLElement>()
 
-const mineOnly = ref(false)
 const status = defineModel<string>('status', { default: 'all' })
 const assignee = ref('')
 const descendants = ref(true)
 const overdue = ref(false)
-const needsReassignment = ref(false)
 const requirementFilter = ref('')
 const requirementChoices = ref<RequirementSummary[]>([])
 const keyword = ref('')
@@ -130,12 +128,10 @@ const filterSignature = computed(() =>
     props.scope,
     view.value,
     status.value,
-    mineOnly.value,
     assignee.value,
     tagsParam.value ?? '',
     props.scope === 'all' || descendants.value,
     overdue.value,
-    needsReassignment.value,
     requirementFilter.value,
     q.value,
     view.value === 'gantt' ? rangeKey.value : '',
@@ -148,11 +144,9 @@ const query = computed(() =>
     + search({
       presentation: view.value,
       status: status.value,
-      mineOnly: mineOnly.value,
       assigneeId: assignee.value,
       tags: tagsParam.value,
       overdue: overdue.value,
-      needsReassignment: needsReassignment.value,
       requirementId: requirementFilter.value && requirementFilter.value !== '__ungrouped__' ? requirementFilter.value : undefined,
       ungrouped: requirementFilter.value === '__ungrouped__' ? true : undefined,
       q: q.value,
@@ -183,9 +177,7 @@ const activeFilters = computed(() => {
   }
   if (assignee.value) labels.push('已安排给自己')
   if (selectedTags.value.length) labels.push(selectedTags.value.map(tag => '#' + tag).join('、'))
-  if (mineOnly.value) labels.push('我负责的')
   if (overdue.value) labels.push('仅逾期')
-  if (needsReassignment.value) labels.push('需改派')
   return labels
 })
 const activeFilterCount = computed(() => activeFilters.value.length)
@@ -196,9 +188,7 @@ interface FilterDraft {
   assignee: string
   selectedTags: string[]
   descendants: boolean
-  mineOnly: boolean
   overdue: boolean
-  needsReassignment: boolean
 }
 
 function snapshotFilters(): FilterDraft {
@@ -208,9 +198,7 @@ function snapshotFilters(): FilterDraft {
     assignee: assignee.value,
     selectedTags: [...selectedTags.value],
     descendants: descendants.value,
-    mineOnly: mineOnly.value,
     overdue: overdue.value,
-    needsReassignment: needsReassignment.value,
   }
 }
 
@@ -262,9 +250,7 @@ function resetFilterDraft() {
     assignee: '',
     selectedTags: [],
     descendants: true,
-    mineOnly: false,
     overdue: false,
-    needsReassignment: false,
   }
   draftTagQuery.value = ''
   draftTagHint.value = ''
@@ -277,9 +263,7 @@ function applyFilterDraft() {
   assignee.value = d.assignee
   selectedTags.value = [...d.selectedTags]
   descendants.value = d.descendants
-  mineOnly.value = d.mineOnly
   overdue.value = d.overdue
-  needsReassignment.value = d.needsReassignment
   filterSheetOpen.value = false
 }
 
@@ -1061,8 +1045,8 @@ onUnmounted(() => {
           </label>
 
           <div class="filter-sheet-field">
-            <span class="filter-sheet-label">负责人</span>
-            <select v-model="filterDraft.assignee" aria-label="按安排筛选" class="filter-select"><option value="">全部安排</option><option :value="meId">已安排给自己</option></select>
+            <span class="filter-sheet-label">安排</span>
+            <select v-model="filterDraft.assignee" aria-label="按安排筛选" class="filter-select"><option value="">全部任务</option><option :value="meId">已安排给自己</option></select>
           </div>
 
           <div class="filter-sheet-field">
@@ -1080,26 +1064,10 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="toggle-pill"
-                :aria-pressed="filterDraft.mineOnly"
-                @click="filterDraft.mineOnly = !filterDraft.mineOnly"
-              >
-                我负责的
-              </button>
-              <button
-                type="button"
-                class="toggle-pill"
                 :aria-pressed="filterDraft.overdue"
                 @click="filterDraft.overdue = !filterDraft.overdue"
               >
                 仅逾期
-              </button>
-              <button
-                type="button"
-                class="toggle-pill"
-                :aria-pressed="filterDraft.needsReassignment"
-                @click="filterDraft.needsReassignment = !filterDraft.needsReassignment"
-              >
-                需改派
               </button>
             </div>
           </div>
