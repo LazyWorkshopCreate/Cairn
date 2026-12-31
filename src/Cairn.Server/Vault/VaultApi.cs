@@ -14,10 +14,12 @@ internal sealed record VaultInput(Guid? IntentId = null, string? Code = null, st
     int? Version = null, int? Revision = null, string? Type = null, string? Title = null, string? Folder = null,
     string[]? Tags = null, Dictionary<string, string>? Fields = null, string? Field = null, string? State = null,
     string? Query = null, string? Tag = null, long? Generation = null, string? Source = null, Guid? WorkspaceId = null,
-    Guid? SiteId = null, int? DurationMinutes = null, int? Uses = null, int? Page = null, int? PageSize = null);
+    Guid? SiteId = null, int? DurationMinutes = null, int? Uses = null, int? Page = null, int? PageSize = null,
+    Guid? Device = null, VaultEntry[]? Entries = null);
 
 internal sealed partial class VaultApi(CairnDbContext db, VaultRuntime runtime, VaultKeys keys, TimeProvider clock,
-    ServerInstanceSettings instance, CanonicalOriginResolver origins, ExternalAuthConfigurationResolver auth, VaultPolicy policy, IConfiguration configuration)
+    ServerInstanceSettings instance, CanonicalOriginResolver origins, ExternalAuthConfigurationResolver auth, VaultPolicy policy, IConfiguration configuration,
+    AuthorizationCatalog catalog)
 {
     internal static void Map(WebApplication app)
     {
@@ -56,10 +58,15 @@ internal sealed partial class VaultApi(CairnDbContext db, VaultRuntime runtime, 
         Route("POST", "/consumers/stop", "stop");
         Route("POST", "/consumers/deepseek/grants", "grant", true);
         Route("POST", "/consumers/deepseek/source", "source", true);
+        Route("GET", "/cli-grants", "cli_devices");
+        Route("POST", "/cli-grants", "cli_grant", true);
+        Route("DELETE", "/cli-grants/{id:guid}", "cli_revoke");
+        MapCli(app);
     }
 
     private ConsumerBinding? changedPolicy;
-    private Guid? revokedItem;
+    private readonly List<Guid> revokedItems = [];
+    private bool cli;
     private HttpContext http = null!;
     private VaultInput input = new();
     private VaultState state = null!;
@@ -73,12 +80,14 @@ internal sealed partial class VaultApi(CairnDbContext db, VaultRuntime runtime, 
     private void Budget() => runtime.Budget(http.Connection.RemoteIpAddress?.ToString() ?? "local", now);
     private void Recent()
     {
+        if (cli) return;
         if (tab.ConfirmedUntil <= now) throw new VaultError(428, "confirmation_required");
     }
 
-    private async Task<IResult> Run(HttpContext context, string action, bool body)
+    private async Task<IResult> Run(HttpContext context, string action, bool body, bool fromCli = false)
     {
         http = context;
+        cli = fromCli;
         try
         {
             if (body)
@@ -96,8 +105,8 @@ internal sealed partial class VaultApi(CairnDbContext db, VaultRuntime runtime, 
                 try
                 {
                     await using var tx = await db.Database.BeginTransactionAsync(Ct);
-                    await Authenticate();
-                    var result = await Dispatch(action);
+                    if (cli) await AuthenticateCli(); else await Authenticate();
+                    var result = cli ? await DispatchCli(action) : await Dispatch(action);
                     await db.SaveChangesAsync(Ct);
                     await tx.CommitAsync(Ct);
                     if (changedPolicy != null)
@@ -105,7 +114,7 @@ internal sealed partial class VaultApi(CairnDbContext db, VaultRuntime runtime, 
                         policy.Publish(changedPolicy);
                         runtime.Cancel();
                     }
-                    if (revokedItem != null) runtime.Cancel(item: revokedItem);
+                    foreach (var revoked in revokedItems) runtime.Cancel(item: revoked);
                     return result;
                 }
                 catch (VaultError error) when (error.Code == "invalid_credentials")
@@ -173,7 +182,8 @@ internal sealed partial class VaultApi(CairnDbContext db, VaultRuntime runtime, 
     });
 
     private void Audit(string action, VaultItem? item = null, Guid? note = null) =>
-        db.Add(new VaultAudit { Action = action, CreatedAt = now, ItemId = item?.Id, Version = item?.Version, NoteId = note });
+        db.Add(new VaultAudit { Action = action, Actor = cli ? "cli" : "web", CreatedAt = now, ItemId = item?.Id,
+            Version = item?.Version, NoteId = note });
 
     private async Task<IResult> Dispatch(string action)
     {
@@ -232,6 +242,8 @@ internal sealed partial class VaultApi(CairnDbContext db, VaultRuntime runtime, 
         {
             case "consumer" or "grant" or "source" or "stop":
                 return await Consumers(action);
+            case "cli_devices" or "cli_grant" or "cli_revoke":
+                return await CliGrants(action);
             case "confirm":
                 Budget();
                 VaultRuntime.Verify(state, input.Passphrase);
@@ -239,8 +251,11 @@ internal sealed partial class VaultApi(CairnDbContext db, VaultRuntime runtime, 
                 Audit(action);
                 return Status(tab);
             case "challenge":
-                if (input.Action is not ("purge" or "promote" or "change_passphrase" or "grant" or "source")) throw VaultError.Invalid();
-                tab.Challenge = new Challenge(Guid.NewGuid(), input.Action, input.ItemId, input.Revision, input.Version, now.AddSeconds(60), input.Action is "grant" or "source" ? Intent() : null);
+                if (input.Action is not ("purge" or "promote" or "change_passphrase" or "grant" or "source" or "cli_grant")) throw VaultError.Invalid();
+                var forCli = input.Action == "cli_grant";
+                tab.Challenge = new Challenge(Guid.NewGuid(), input.Action, input.ItemId, input.Revision,
+                    forCli ? input.DurationMinutes : input.Version, now.AddSeconds(60),
+                    input.Action is "grant" or "source" ? Intent() : null, forCli ? input.Device : null);
                 return Results.Ok(new { challengeId = tab.Challenge.Id, tab.Challenge.ExpiresAt });
             case "change_passphrase":
                 ConfirmAction(action, null, null);

@@ -52,8 +52,18 @@ public sealed class AuthorizationCatalog(CairnDbContext db, IOpenIddictAuthoriza
     {
         var row = await authorizations.FindByIdAsync(id, ct);
         if (row is null || !Matches(await GetClientAsync(row, ct), mcp)) return false;
+        await db.Set<Vault.VaultCliGrant>().Where(g => g.AuthorizationId == id && g.RevokedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(g => g.RevokedAt, clock.GetUtcNow()), ct);
         if (await authorizations.GetStatusAsync(row, ct) == Statuses.Revoked) return !requireActive;
         return await authorizations.TryRevokeAsync(row, ct);
+    }
+
+    // Client ID of a still-valid authorization, or null.
+    internal async Task<string?> ActiveClientAsync(Guid id, CancellationToken ct)
+    {
+        var row = await authorizations.FindByIdAsync(id.ToString(), ct);
+        return row is null || await authorizations.GetStatusAsync(row, ct) != Statuses.Valid
+            ? null : await GetClientAsync(row, ct);
     }
 
     internal async Task<bool> RevokeWebAsync(Guid id, CancellationToken ct)

@@ -39,6 +39,7 @@ def main() -> None:
         "04-sites-and-sharing.md",
         "05-workflows-and-settings.md",
         "06-agent-dev-workflow.md",
+        "07-vault.md",
     ]
     skill = (SKILL / "SKILL.md").read_bytes()
     policy = CAIRN_ACCESS_POLICY.read_bytes()

@@ -424,6 +424,37 @@ it.each([409, 428])('refreshes after %i without replaying or falling back', asyn
   expect(calls.filter(c => c.path === consumer + '/grants')).toHaveLength(1)
   expect(calls.some(c => c.path === consumer + '/source')).toBe(false)
 })
+it('grants a paired CLI device for a chosen duration after a passphrase challenge and revokes it', async () => {
+  const device = crypto.randomUUID()
+  const grantId = crypto.randomUUID()
+  reply('/cli-grants', [{ authorizationId: device, name: '合成 CLI', authorizedAt: at(-60000), grant: null }])
+  reply('/challenges', { challengeId, expiresAt: at(60000) })
+  await unlock()
+  await click('Agent 与 CLI')
+  expect(document.body.textContent).toContain('合成 CLI')
+  const select = document.querySelector('select')!
+  select.value = '10080'
+  select.dispatchEvent(new Event('change'))
+  await flush()
+  await click('授权')
+  expect(calls.at(-1)?.body).toEqual({ action: 'cli_grant', device, durationMinutes: 10080 })
+  expect(document.body.textContent).toContain('7 天')
+  handlers.set('/cli-grants', () => calls.at(-1)?.method === 'POST' ? new Response(null, { status: 204 })
+    : Response.json([{ authorizationId: device, name: '合成 CLI', authorizedAt: at(-60000),
+      grant: { id: grantId, createdAt: at(0), expiresAt: at(604800000), lastUsedAt: null } }]))
+  fill('input[type=password]', phrase)
+  await click('确认授权')
+  const write = calls.find(c => c.path === '/cli-grants' && c.method === 'POST')!
+  expect(write.body).toEqual({ device, durationMinutes: 10080, challengeId, passphrase: phrase })
+  expect(document.body.textContent).toContain('已授权')
+  expect(document.querySelector('input[type=password]')).toBeNull()
+  handlers.set('/cli-grants/' + grantId, () => new Response(null, { status: 204 }))
+  reply('/cli-grants', [{ authorizationId: device, name: '合成 CLI', authorizedAt: at(-60000), grant: null }])
+  await click('撤销')
+  expect(calls.some(c => c.path === '/cli-grants/' + grantId && c.method === 'DELETE')).toBe(true)
+  expect(document.body.textContent).toContain('未授权')
+  expect(calls.some(c => c.path.includes('field-actions'))).toBe(false)
+})
 it('rechecks uncertain stop, then requires a separate explicit challenge to return to Legacy', async () => {
   await unlock()
   reply(consumer, { ...disabled, source: 'Legacy' })

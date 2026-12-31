@@ -18,6 +18,7 @@ import {
 } from '../ExternalAuthIcons'
 import type { BrowserAuthProvider } from '../api'
 import {
+  DEPLOY_AGENT_PROMPT,
   DEPLOY_SNIPPET,
   LANDING_COPY,
   PUBLIC_RELEASES_URL,
@@ -76,6 +77,8 @@ const activeAgentTab = ref<AgentTabId>('cli')
 const mobileMenuOpen = ref(false)
 const agentCopyStatus = ref('')
 const deployCopyStatus = ref('')
+const deployAgentCopyStatus = ref('')
+const deployAgentPrompt = computed(() => DEPLOY_AGENT_PROMPT[lang.value])
 const menuToggleRef = ref<HTMLButtonElement | null>(null)
 const workbenchTablistRef = ref<HTMLElement | null>(null)
 const agentTablistRef = ref<HTMLElement | null>(null)
@@ -138,6 +141,7 @@ function setLang(next: LandingLang) {
   saveLang(next)
   agentCopyStatus.value = ''
   deployCopyStatus.value = ''
+  deployAgentCopyStatus.value = ''
 }
 
 function onPrimaryHeaderAction() {
@@ -209,6 +213,15 @@ async function copyDeploySnippet() {
     deployCopyStatus.value = copy.value.commonCopied
   } catch {
     deployCopyStatus.value = copy.value.commonCopyFailed
+  }
+}
+
+async function copyDeployAgentPrompt() {
+  try {
+    await writeClipboard(deployAgentPrompt.value)
+    deployAgentCopyStatus.value = copy.value.commonCopied
+  } catch {
+    deployAgentCopyStatus.value = copy.value.commonCopyFailed
   }
 }
 
@@ -654,6 +667,18 @@ onBeforeUnmount(() => {
             </div>
             <pre><code>{{ DEPLOY_SNIPPET }}</code></pre>
             <p class="copy-status copy-status-light" role="status" aria-live="polite">{{ deployCopyStatus }}</p>
+          </div>
+
+          <div class="quickstart-box quickstart-agent">
+            <div class="quickstart-head">
+              <h3>{{ copy.deployAgentQuickTitle }}</h3>
+              <button type="button" class="copy-btn copy-btn-light" data-copy-target="deploy-agent" @click="copyDeployAgentPrompt">
+                {{ copy.commonCopy }}
+              </button>
+            </div>
+            <p class="quickstart-lead">{{ copy.deployAgentQuickLead }}</p>
+            <pre><code>{{ deployAgentPrompt }}</code></pre>
+            <p class="copy-status copy-status-light" role="status" aria-live="polite">{{ deployAgentCopyStatus }}</p>
           </div>
         </div>
       </section>

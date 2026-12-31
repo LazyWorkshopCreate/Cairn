@@ -22,6 +22,7 @@ mod raw_body;
 mod shares;
 mod task_attachment;
 mod transport;
+mod vault;
 mod wsl_credential;
 
 pub(crate) type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -177,6 +178,11 @@ enum Command {
     Shares {
         #[command(subcommand)]
         action: shares::KnowledgeAction,
+    },
+    /// Manage vault items after the owner grants this device in the Web vault. Never reads values.
+    Vault {
+        #[command(subcommand)]
+        action: vault::VaultAction,
     },
     Publish {
         site: String,
@@ -636,6 +642,7 @@ fn command_label(command: &Command) -> String {
         Command::Search { .. } => "search".into(),
         Command::Sites { .. } => "sites".into(),
         Command::Shares { .. } => "shares".into(),
+        Command::Vault { action } => vault::action_label(action).into(),
         Command::Projects { .. } => "projects".into(),
         Command::Requirements { .. } => "requirements".into(),
         Command::Tasks { .. } => "tasks".into(),
@@ -974,6 +981,9 @@ async fn run(args: Args, server: Url, command_label: &str, request_id: &str) -> 
         }
         Command::Shares { action } => {
             shares::knowledge(&client, &server, action).await?;
+        }
+        Command::Vault { action } => {
+            vault::run(&client, &server, action).await?;
         }
         Command::Publish {
             site,
@@ -1449,6 +1459,9 @@ async fn run_request(
             return Err(failure("GET 和 DELETE 请求不能包含 JSON 正文").into());
         }
     }
+    if vault_path(&url) {
+        return Err(failure("机密库接口只能通过专用的 cairn vault 命令访问").into());
+    }
     let visitor_link = visitor_link_mutation(method, &url);
     if visitor_link && body_file_raw.is_some() {
         return Err(visitor_code_input_error().into());
@@ -1648,11 +1661,7 @@ fn visitor_code_input_error() -> io::Error {
     )
 }
 
-fn visitor_link_mutation(method: ApiMethod, url: &Url) -> bool {
-    if !matches!(method, ApiMethod::Post | ApiMethod::Put) {
-        return false;
-    }
-
+fn routed_segments(url: &Url) -> Vec<String> {
     // Routing is case-insensitive and recognizes percent-encoded path characters.
     let mut parts = url.path().split('%');
     let mut path = parts.next().unwrap_or_default().as_bytes().to_vec();
@@ -1669,12 +1678,26 @@ fn visitor_link_mutation(method: ApiMethod, url: &Url) -> bool {
         }
     }
     path.make_ascii_lowercase();
-    let path = String::from_utf8_lossy(&path);
-    let segments: Vec<_> = path
-        .trim_matches('/')
+    String::from_utf8_lossy(&path)
         .split('/')
         .filter(|segment| !segment.is_empty())
-        .collect();
+        .map(str::to_owned)
+        .collect()
+}
+
+fn vault_path(url: &Url) -> bool {
+    routed_segments(url)
+        .iter()
+        .take(2)
+        .eq(["v1", "vault"].iter())
+}
+
+fn visitor_link_mutation(method: ApiMethod, url: &Url) -> bool {
+    if !matches!(method, ApiMethod::Post | ApiMethod::Put) {
+        return false;
+    }
+    let segments = routed_segments(url);
+    let segments: Vec<_> = segments.iter().map(String::as_str).collect();
     matches!(
         (method, segments.as_slice()),
         (ApiMethod::Post, ["v1", "workspaces", _, "shares"])
@@ -2742,7 +2765,10 @@ impl ApiHttpError {
         let mut body = match reply {
             Value::Object(map) if map.get("error").is_some_and(Value::is_string) => map,
             Value::Object(mut problem) => {
-                problem.retain(|key, _| matches!(key.as_str(), "title" | "errors" | "detail"));
+                problem.retain(|key, value| {
+                    matches!(key.as_str(), "title" | "errors" | "detail")
+                        || key == "code" && value.is_string()
+                });
                 problem
             }
             _ => serde_json::Map::new(),
@@ -5367,6 +5393,22 @@ mod tests {
         ))
         .unwrap();
         assert!(visitor_link_mutation(ApiMethod::Post, &double_slash));
+    }
+
+    #[test]
+    fn generic_requests_cannot_reach_vault_routes() {
+        let server = Url::parse("http://127.0.0.1:18760").unwrap();
+        for path in [
+            "/v1/vault/cli/status",
+            "/v1/Vault/items",
+            "/v1/%76ault/cli/import",
+            "//v1//vault",
+        ] {
+            let url = Url::parse(&format!("http://127.0.0.1:18760{path}")).unwrap();
+            assert!(vault_path(&url), "{path}");
+        }
+        assert!(!vault_path(&api_url(&server, "/v1/vaults").unwrap()));
+        assert!(!vault_path(&api_url(&server, "/v1/workspaces").unwrap()));
     }
 
     #[tokio::test]

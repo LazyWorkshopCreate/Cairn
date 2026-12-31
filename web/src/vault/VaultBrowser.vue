@@ -4,13 +4,14 @@ import { types, displayDate, diffLabels, diffStatus, type Item, type Draft, type
   type Page, type Audit, type Challenge, type VersionDiff } from './contracts'
 import type { Session } from './session'
 import VaultConsumer from './VaultConsumer.vue'
+import VaultAgents from './VaultAgents.vue'
 import VaultEditor from './VaultEditor.vue'
 import VaultFields from './VaultFields.vue'
 import VaultChallenge, { type Action } from './VaultChallenge.vue'
 
 const { session, noteId } = defineProps<{ session: Session; noteId?: string }>()
 const { busy, error, notice, conflict, request, run, write, recent } = session
-type View = 'consumer' | 'list' | 'detail' | 'editor' | 'versions' | 'challenge' | 'audit' | 'links' | 'remove' | 'unlink'
+type View = 'consumer' | 'agents' | 'list' | 'detail' | 'editor' | 'versions' | 'challenge' | 'audit' | 'links' | 'remove' | 'unlink'
 const view = ref<View>(noteId ? 'links' : 'list')
 const root = ref<HTMLElement>()
 const state = ref<State>('active')
@@ -183,9 +184,10 @@ onMounted(() => {
 
 <template>
   <div ref="root" class="vault-stack" tabindex="-1" :aria-busy="busy">
-    <button v-if="view !== 'consumer' && (conflict || (!busy && error && (!loaded || view === 'detail')))" class="secondary-button" :disabled="busy" @click="reload">重新载入并放弃本页修改</button>
+    <button v-if="view !== 'consumer' && view !== 'agents' && (conflict || (!busy && error && (!loaded || view === 'detail')))" class="secondary-button" :disabled="busy" @click="reload">重新载入并放弃本页修改</button>
     <VaultConsumer v-if="view === 'consumer'" :session="session" :token="item"
       @back="show(item ? 'detail' : 'list', '.vault-consumer')" />
+    <VaultAgents v-if="view === 'agents'" :session="session" @back="show('list', '.vault-agents')" />
     <template v-if="view === 'links'">
       <div class="vault-line">
         <strong>仅自己可见</strong>
@@ -214,6 +216,7 @@ onMounted(() => {
         <button class="share-filter" :disabled="busy" :aria-pressed="view === 'list' && state === 'trashed'" @click="run(() => list('trashed', 1, true))">回收站</button>
         <button class="share-filter" :disabled="busy" :aria-pressed="view === 'audit'" @click="run(() => loadAudit())">审计</button>
         <button v-if="view === 'list'" class="share-filter vault-consumer" :disabled="busy" @click="show('consumer')">后台摘要</button>
+        <button v-if="view === 'list'" class="share-filter vault-agents" :disabled="busy" @click="show('agents')">Agent 与 CLI</button>
         <button v-if="view === 'list'" class="text-button vault-change" :disabled="busy" @click="prepare('change_passphrase')">更换库口令</button>
       </nav>
     </template>
@@ -245,7 +248,7 @@ onMounted(() => {
     <template v-else-if="view === 'audit'">
       <p v-if="!audit.length">尚无审计记录。</p>
       <div v-for="(event, index) in audit" :key="index" class="vault-entry">
-        <div class="vault-line"><strong>{{ event.action }} · {{ event.result }}</strong>{{ displayDate(event.createdAt) }}</div>
+        <div class="vault-line"><strong>{{ event.action }} · {{ event.result }}<template v-if="event.actor === 'cli'"> · CLI</template></strong>{{ displayDate(event.createdAt) }}</div>
         <small v-if="event.itemId">条目 {{ event.itemId }} {{ event.version ? ' · 第 ' + event.version + ' 版' : '' }}</small>
         <small v-if="event.noteId">笔记 {{ event.noteId }}</small>
         <small v-if="event.requestId">请求 {{ event.requestId }}</small>

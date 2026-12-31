@@ -20,7 +20,7 @@ FIXED_ZIP_TIME = (2020, 1, 1, 0, 0, 0)
 REQUIRED_REFERENCES = (
     "01-documents-revisions-discussions.md", "02-tasks-and-workload.md",
     "03-releases-analytics-templates.md", "04-sites-and-sharing.md",
-    "05-workflows-and-settings.md", "06-agent-dev-workflow.md",
+    "05-workflows-and-settings.md", "06-agent-dev-workflow.md", "07-vault.md",
 )
 
 

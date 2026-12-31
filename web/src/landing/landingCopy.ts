@@ -96,6 +96,8 @@ export interface LandingDict {
   deployLead: string
   deployCards: { title: string; sub: string; desc: string }[]
   deployQuickTitle: string
+  deployAgentQuickTitle: string
+  deployAgentQuickLead: string
   footerTagline: string
   footerReleases: string
 }
@@ -258,6 +260,8 @@ export const LANDING_COPY: Record<LandingLang, LandingDict> = {
       },
     ],
     deployQuickTitle: '快速开始（Docker Compose）',
+    deployAgentQuickTitle: '快速开始（交给 AI Agent）',
+    deployAgentQuickLead: '复制下方提示词发给你常用的 AI Coding Agent：它会先介绍 Cairn，再问你几个问题，结合你的需求说明 Cairn 能怎样帮你，并在你授权后部署到本机或云服务器。',
     footerTagline: '把分散的笔记、站点与待办，叠成只属于你的路标。',
     footerReleases: '版本发布 ↗',
   },
@@ -418,6 +422,8 @@ export const LANDING_COPY: Record<LandingLang, LandingDict> = {
       },
     ],
     deployQuickTitle: 'Quick start (Docker Compose)',
+    deployAgentQuickTitle: 'Quick start (with an AI Agent)',
+    deployAgentQuickLead: 'Copy this prompt into your AI coding agent. It introduces Cairn, asks a few questions to show how Cairn fits your needs, and deploys it to your computer or a cloud server once you authorize it.',
     footerTagline: 'Stack your scattered notes, sites, and tasks into a trail of your own.',
     footerReleases: 'Releases ↗',
   },
@@ -443,3 +449,51 @@ export const DEPLOY_SNIPPET = `git clone ${PUBLIC_REPO_URL}.git
 cd Cairn/deploy
 cp .env.example .env
 docker compose -f compose.yaml up -d`
+
+// Keep in sync with AGENT_PROMPT_ZH / AGENT_PROMPT_EN in landing/main.js.
+export const DEPLOY_AGENT_PROMPT: Record<LandingLang, string> = {
+  zh: `你是我的 Cairn 部署助手。Cairn 是一个单所有者、自托管、本地优先的个人知识库、静态站点发布与任务管理工作台，开源仓库：${PUBLIC_REPO_URL} 。请按下面三个阶段进行；在我明确授权前，不要执行任何会修改我电脑或服务器的命令。
+
+第一阶段：介绍 Cairn
+1. 先阅读仓库的 README.zh-CN.md、docs/architecture/03-packaging-and-platforms.md 和最新发布说明（${PUBLIC_REPO_URL}/releases）。
+2. 用简洁的中文向我介绍：Cairn 是什么；核心能力（知识库与三级分享、静态 HTML 站点、任务与 Story Points、桌面端离线同步、cairn CLI / Skill / MCP Agent 接入）；安全边界（默认拒绝、一次性密钥配对）；以及支持的部署方式。
+
+第二阶段：了解我的需求
+1. 一次最多问我 5 个问题，例如：
+   - 我主要想用它做什么：个人笔记、文档分享、发布静态站点、任务管理，还是让 AI Agent 读写我的知识库？
+   - 部署在哪里：本机（Windows / macOS / Linux）、局域网主机或 NAS，还是公网云服务器？
+   - 如果是云服务器：操作系统与架构、是否已有域名和 DNS、是否已安装 Docker、偏好 Caddy 还是 Nginx？
+   - 我会用哪些客户端：浏览器、桌面端、手机浏览器、cairn CLI 或 MCP？
+   - 对备份或现有 PostgreSQL 有没有要求？
+2. 根据我的回答，说明 Cairn 能具体怎样帮到我，然后给出推荐的部署方案、步骤和将要执行的命令清单，等我确认。
+
+第三阶段：经我授权后部署
+1. 只有在我明确同意后才开始执行；每个会改动系统的步骤，先说明它的作用。
+2. 本机部署：从 GitHub Releases 下载对应平台的安装包和 SHA256SUMS，先校验再安装；默认地址为 http://127.0.0.1:18760 。
+3. 云服务器部署：按 docs/architecture/03-packaging-and-platforms.md 选择 .deb / .tar.gz + systemd，或 deploy/ 下的 Docker Compose 模板。公网访问必须经过 HTTPS 反向代理（deploy/Caddyfile.example 或 deploy/nginx.conf.example），正确设置 https:// 开头的 CAIRN_PUBLIC_BASE_URL 和 CAIRN_KNOWN_PROXIES，PostgreSQL 端口不对外暴露。
+4. 用 openssl rand -hex 32 生成数据库密码，只写入服务器上的 .env；不要在对话中回显，也不要提交到 Git。
+5. 确认服务已正常运行后，把配对命令（例如 cairn-server pair web）交给我在本机或服务器终端亲自运行，由我打开生成的一次性链接完成配对；不要读取、转述或记录配对密钥、令牌和密码。
+6. 最后总结：访问地址、数据目录、备份方式（cairn-server backup）、升级方式，以及桌面端、CLI、MCP 等可选的后续接入步骤。`,
+  en: `You are my Cairn setup assistant. Cairn is a single-owner, self-hosted, local-first workspace for personal knowledge, static site publishing, and tasks. Open-source repository: ${PUBLIC_REPO_URL} . Work through the three phases below, and do not run any command that changes my computer or server until I explicitly authorize it.
+
+Phase 1: Introduce Cairn
+1. Read the repository README.md, docs/architecture/03-packaging-and-platforms.md, and the latest release notes (${PUBLIC_REPO_URL}/releases).
+2. Briefly explain what Cairn is; its core capabilities (knowledge base with 3-level sharing, static HTML sites, tasks with Story Points, desktop offline sync, and cairn CLI / Skill / MCP agent access); its security model (default-deny access and one-time key pairing); and the supported deployment options.
+
+Phase 2: Understand my needs
+1. Ask me at most 5 questions at a time, for example:
+   - What do I mainly want it for: personal notes, document sharing, publishing static sites, task management, or letting AI agents read and write my knowledge base?
+   - Where should it run: this computer (Windows / macOS / Linux), a LAN host or NAS, or a public cloud server?
+   - For a cloud server: OS and CPU architecture, whether I already have a domain and DNS, whether Docker is installed, and whether I prefer Caddy or Nginx?
+   - Which clients will I use: browser, desktop app, mobile browser, cairn CLI, or MCP?
+   - Do I have backup requirements or an existing PostgreSQL server?
+2. Based on my answers, explain how Cairn can help me specifically, then propose a deployment plan with its steps and the exact commands you will run, and wait for my confirmation.
+
+Phase 3: Deploy after I authorize it
+1. Start only after I explicitly agree, and explain each system-changing step before running it.
+2. Local install: download the package for my platform and SHA256SUMS from GitHub Releases, verify the checksum before installing; the default address is http://127.0.0.1:18760 .
+3. Cloud server: follow docs/architecture/03-packaging-and-platforms.md to use the .deb / .tar.gz package with systemd, or the Docker Compose template under deploy/. Public access must go through an HTTPS reverse proxy (deploy/Caddyfile.example or deploy/nginx.conf.example) with an https:// CAIRN_PUBLIC_BASE_URL and a correct CAIRN_KNOWN_PROXIES, and the PostgreSQL port must not be exposed.
+4. Generate the database password with openssl rand -hex 32 and write it only to the .env file on the server; never echo it in our conversation or commit it to Git.
+5. Once the service is confirmed healthy, hand me the pairing command (for example cairn-server pair web) to run myself in a terminal on that machine, and let me open the one-time link to finish pairing. Never read, repeat, or log pairing keys, tokens, or passwords.
+6. Finish with a summary: access URL, data directory, backups (cairn-server backup), upgrades, and optional next steps for the desktop app, CLI, and MCP.`,
+}

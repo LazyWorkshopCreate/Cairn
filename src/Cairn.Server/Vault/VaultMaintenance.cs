@@ -29,6 +29,8 @@ internal sealed class VaultMaintenance(CairnDbContext db, VaultKeys keys, VaultR
                 case "vault-stop":
                     binding.Disable();
                     await db.Set<ConsumerGrant>().Where(x => !x.Revoked).ExecuteUpdateAsync(s => s.SetProperty(x => x.Revoked, true), ct);
+                    await db.Set<VaultCliGrant>().Where(x => x.RevokedAt == null)
+                        .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, clock.GetUtcNow()), ct);
                     break;
                 case "vault-reset" when state?.Verifier != null:
                     using (keys.Open(state))
@@ -98,6 +100,7 @@ internal sealed class VaultMaintenance(CairnDbContext db, VaultKeys keys, VaultR
         }
         await db.Set<ConsumerWork>().ExecuteDeleteAsync(ct);
         await db.Set<ConsumerGrant>().ExecuteDeleteAsync(ct);
+        await db.Set<VaultCliGrant>().ExecuteDeleteAsync(ct);
         await db.Set<SetupIntent>().ExecuteDeleteAsync(ct);
         await db.Set<VaultReceipt>().ExecuteDeleteAsync(ct);
         if (!restore)

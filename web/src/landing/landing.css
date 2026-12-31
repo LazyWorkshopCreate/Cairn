@@ -829,6 +829,18 @@
   border: 1px solid var(--line);
   color: var(--ink);
 }
+.cairn-landing .quickstart-lead {
+  margin-bottom: 12px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: var(--ink-2);
+}
+.cairn-landing .quickstart-agent pre {
+  max-height: 360px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 /* Footer */
 .cairn-landing .site-footer {

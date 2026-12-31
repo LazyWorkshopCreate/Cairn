@@ -10,6 +10,7 @@
 | 静态站点 | `sites`、`publish` | `/v1/sites` |
 | 访客链接 | `shares`、`sites links` | `/v1/shares` 和 `/v1/sites/{siteId}/public-links` |
 | Agent 规则 | `agent-rules` | 资源下的 `agent-instructions` 及 `/v1/agent-rule-templates` |
+| 机密库（需所有者授权本设备，不返回值） | `vault` | `/v1/vault/cli`，`cairn request` 不可访问 |
 
 ## 统一检索
 

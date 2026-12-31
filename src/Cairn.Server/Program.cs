@@ -138,7 +138,7 @@ builder.Services.AddAuthorizationBuilder().SetFallbackPolicy(new AuthorizationPo
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-    foreach (var (name, permits) in new[] { ("auth", 20), ("task-read", 300), ("task-write", 120), ("analytics", 60), ("admin-write", 60), ("compare", 120), ("discussion-read", 300), ("discussion-write", 120) })
+    foreach (var (name, permits) in new[] { ("auth", 20), ("task-read", 300), ("task-write", 120), ("analytics", 60), ("admin-write", 60), ("compare", 120), ("discussion-read", 300), ("discussion-write", 120), ("vault-cli", 120) })
         options.AddPolicy(name, context => RateLimitPartition.GetFixedWindowLimiter(
             context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             _ => new FixedWindowRateLimiterOptions { PermitLimit = permits, Window = TimeSpan.FromMinutes(1) }));

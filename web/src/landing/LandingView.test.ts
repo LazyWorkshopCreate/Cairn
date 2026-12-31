@@ -226,3 +226,28 @@ it('shows Demo Studio CTA only when demoStudioEnabled is true and localizes it',
   await nextTick()
   expect(cta.textContent?.trim()).toBe('Interactive Studio Demo')
 })
+
+it('copies the localized agent quick-start prompt', async () => {
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+  Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+  const { host } = mountLanding()
+  const button = host.querySelector<HTMLButtonElement>('[data-copy-target="deploy-agent"]')!
+  const box = button.closest('.quickstart-box')!
+  expect(box.querySelector('pre')?.textContent).toContain('第一阶段：介绍 Cairn')
+
+  button.click()
+  await vi.waitFor(() => expect(box.querySelector('.copy-status')?.textContent).toBe('已复制到剪贴板。'))
+  const zhPrompt = writeText.mock.calls[0]![0] as string
+  expect(zhPrompt).toContain('https://github.com/LazyWorkshopCreate/Cairn')
+  expect(zhPrompt).toContain('在我明确授权前，不要执行任何会修改我电脑或服务器的命令')
+
+  host.querySelector<HTMLButtonElement>('.site-header .lang-btn[data-lang="en"]')!.click()
+  await nextTick()
+  expect(box.querySelector('.copy-status')?.textContent).toBe('')
+  button.click()
+  await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2))
+  const enPrompt = writeText.mock.calls[1]![0] as string
+  expect(enPrompt).toContain('Phase 3: Deploy after I authorize it')
+  expect(enPrompt).toContain('cairn-server pair web')
+})

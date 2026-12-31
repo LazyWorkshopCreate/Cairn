@@ -94,6 +94,20 @@ internal sealed class VaultReceipt
     public required string State { get; set; }
 }
 
+// Owner-issued, time-limited permission for one paired cairn-cli device to manage items without reading values.
+internal sealed class VaultCliGrant
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public required string AuthorizationId { get; set; }
+    public Guid GrantedBy { get; set; }
+    public long AuthVersion { get; set; }
+    public long SessionEpoch { get; set; }
+    public DateTimeOffset CreatedAt { get; set; }
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public DateTimeOffset? LastUsedAt { get; set; }
+}
+
 internal static class VaultModel
 {
     internal static void Configure(ModelBuilder model)
@@ -131,5 +145,8 @@ internal static class VaultModel
         var receipts = model.Entity<VaultReceipt>().ToTable("vault_operation_receipts");
         receipts.HasKey(x => new { x.SessionId, x.Key });
         receipts.HasIndex(x => x.CreatedAt);
+        var cli = model.Entity<VaultCliGrant>().ToTable("vault_cli_grants");
+        cli.Property(x => x.AuthorizationId).HasMaxLength(100);
+        cli.HasIndex(x => x.AuthorizationId);
     }
 }

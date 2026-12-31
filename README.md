@@ -10,7 +10,7 @@
     <a href="#quick-start">Quick Start</a> ·
     <a href="#key-capabilities">Key Capabilities</a> ·
     <a href="docs/README.md">Architecture &amp; Docs</a> ·
-    <a href="docs/releases/v0.1.0-rc.4.md">Releases</a> ·
+    <a href="docs/releases/v0.1.0-rc.5.md">Releases</a> ·
     <a href="CONTRIBUTING.md">Contributing</a> ·
     <a href="README.zh-CN.md">简体中文</a>
   </p>
@@ -41,6 +41,9 @@
   - Multi-level project hierarchy (linked to knowledge workspaces and sites), standalone tasks and strict two-level `Requirement -> Subtask` breakdowns, and custom status workflows.
   - Story Points (estimates, consumption, completion settlement, and negative reversals), tags, rich descriptions and activity logs, attachment previews, and document/Git/release references.
   - List/board/Gantt views, software release ledger, custom reports, and `Asia/Shanghai` daily personal load analytics with drilldown.
+- **Personal Vault & Agent-Managed Secrets**
+  - Per-version AES-256-GCM envelope encryption with host-held key slots, a separate vault passphrase, per-tab unlock, value-free audit, private note links, versions/trash, encrypted backups, and isolated recovery.
+  - Hand dozens or hundreds of secrets to an AI agent: grant one paired `cairn` CLI device for a limited time, and `cairn vault` can create, organize, import from `.env`, and compare values against the vault, but never reads a value, length, or digest back.
 - **Single-Owner Security, One-Time Pairing & `PersonalOidc`**
   - Default-deny authentication across all data routes, raw socket peer inspection *before* `UseForwardedHeaders`, and startup-enforced `https://` + HSTS for public `CAIRN_PUBLIC_BASE_URL` and `CAIRN_SITES_BASE_URL`.
   - Short-lived SHA-256-hashed one-time pairing keys claimed atomically in a single DB transaction: `cairn://pair?s=...&k=...` for desktop clients and fragment links `/pair-web#k=...` confirmed via explicit `POST` for Host-only `HttpOnly` browser sessions.
@@ -63,9 +66,9 @@ Download the package for your platform and `SHA256SUMS` from [GitHub Releases](h
 sha256sum --check SHA256SUMS --ignore-missing
 ```
 
-The default server URL is `http://127.0.0.1:18760`. Visit the [product homepage](https://cairn.lazyworkshop.site/), and see the [v0.1.0-rc.4 Release Notes](docs/releases/v0.1.0-rc.4.md) and [03 · Packaging and Platforms](docs/architecture/03-packaging-and-platforms.md) for the full 15-asset inventory and upgrade notes.
+The default server URL is `http://127.0.0.1:18760`. Visit the [product homepage](https://cairn.lazyworkshop.site/), and see the [v0.1.0-rc.5 Release Notes](docs/releases/v0.1.0-rc.5.md) and [03 · Packaging and Platforms](docs/architecture/03-packaging-and-platforms.md) for the full 15-asset inventory and upgrade notes.
 
-> **RC Signing Notice**: `v0.1.0-rc.4` is published without commercial code-signing certificates yet—Windows `.exe` installers are unsigned, and macOS `.pkg` / `.dmg` bundles are ad-hoc signed and unnotarized. Always verify `SHA256SUMS` before running.
+> **RC Signing Notice**: `v0.1.0-rc.5` is published without commercial code-signing certificates yet—Windows `.exe` installers are unsigned, and macOS `.pkg` / `.dmg` bundles are ad-hoc signed and unnotarized. Always verify `SHA256SUMS` before running.
 
 ### 2. Deploy with Docker Compose
 
@@ -101,6 +104,7 @@ Cairn/
 - [Coding Agent Collaboration & Docs Guide](docs/guides/coding-agent-guide.md) (Chinese)
 - [Public Repository Sync Policy & Provenance](docs/guides/public-repository-sync.md) (Chinese)
 - [Personal Vault Usage & Recovery](docs/guides/personal-vault.md) (Chinese)
+- [v0.1.0-rc.5 Release Notes](docs/releases/v0.1.0-rc.5.md) (Chinese)
 - [v0.1.0-rc.4 Release Notes](docs/releases/v0.1.0-rc.4.md) (Chinese)
 - [v0.1.0-rc.3 Release Notes](docs/releases/v0.1.0-rc.3.md) (Chinese)
 - [v0.1.0-rc.2 Release Notes](docs/releases/v0.1.0-rc.2.md) (Chinese)

@@ -429,6 +429,37 @@ cp .env.example .env
 docker compose -f compose.yaml up -d</code></pre>
           <p class="copy-status copy-status-light" id="deploy-copy-status" role="status" aria-live="polite"></p>
         </div>
+
+        <div class="quickstart-box quickstart-agent">
+          <div class="quickstart-head">
+            <h3 data-i18n="deploy.agentQuickTitle">快速开始（交给 AI Agent）</h3>
+            <button type="button" class="copy-btn copy-btn-light" data-copy-target="deploy-agent" data-i18n="common.copy">复制</button>
+          </div>
+          <p class="quickstart-lead" data-i18n="deploy.agentQuickLead">复制下方提示词发给你常用的 AI Coding Agent：它会先介绍 Cairn，再问你几个问题，结合你的需求说明 Cairn 能怎样帮你，并在你授权后部署到本机或云服务器。</p>
+          <pre><code id="deploy-agent-code" data-i18n-code="deployAgentPrompt">你是我的 Cairn 部署助手。Cairn 是一个单所有者、自托管、本地优先的个人知识库、静态站点发布与任务管理工作台，开源仓库：https://github.com/LazyWorkshopCreate/Cairn 。请按下面三个阶段进行；在我明确授权前，不要执行任何会修改我电脑或服务器的命令。
+
+第一阶段：介绍 Cairn
+1. 先阅读仓库的 README.zh-CN.md、docs/architecture/03-packaging-and-platforms.md 和最新发布说明（https://github.com/LazyWorkshopCreate/Cairn/releases）。
+2. 用简洁的中文向我介绍：Cairn 是什么；核心能力（知识库与三级分享、静态 HTML 站点、任务与 Story Points、桌面端离线同步、cairn CLI / Skill / MCP Agent 接入）；安全边界（默认拒绝、一次性密钥配对）；以及支持的部署方式。
+
+第二阶段：了解我的需求
+1. 一次最多问我 5 个问题，例如：
+   - 我主要想用它做什么：个人笔记、文档分享、发布静态站点、任务管理，还是让 AI Agent 读写我的知识库？
+   - 部署在哪里：本机（Windows / macOS / Linux）、局域网主机或 NAS，还是公网云服务器？
+   - 如果是云服务器：操作系统与架构、是否已有域名和 DNS、是否已安装 Docker、偏好 Caddy 还是 Nginx？
+   - 我会用哪些客户端：浏览器、桌面端、手机浏览器、cairn CLI 或 MCP？
+   - 对备份或现有 PostgreSQL 有没有要求？
+2. 根据我的回答，说明 Cairn 能具体怎样帮到我，然后给出推荐的部署方案、步骤和将要执行的命令清单，等我确认。
+
+第三阶段：经我授权后部署
+1. 只有在我明确同意后才开始执行；每个会改动系统的步骤，先说明它的作用。
+2. 本机部署：从 GitHub Releases 下载对应平台的安装包和 SHA256SUMS，先校验再安装；默认地址为 http://127.0.0.1:18760 。
+3. 云服务器部署：按 docs/architecture/03-packaging-and-platforms.md 选择 .deb / .tar.gz + systemd，或 deploy/ 下的 Docker Compose 模板。公网访问必须经过 HTTPS 反向代理（deploy/Caddyfile.example 或 deploy/nginx.conf.example），正确设置 https:// 开头的 CAIRN_PUBLIC_BASE_URL 和 CAIRN_KNOWN_PROXIES，PostgreSQL 端口不对外暴露。
+4. 用 openssl rand -hex 32 生成数据库密码，只写入服务器上的 .env；不要在对话中回显，也不要提交到 Git。
+5. 确认服务已正常运行后，把配对命令（例如 cairn-server pair web）交给我在本机或服务器终端亲自运行，由我打开生成的一次性链接完成配对；不要读取、转述或记录配对密钥、令牌和密码。
+6. 最后总结：访问地址、数据目录、备份方式（cairn-server backup）、升级方式，以及桌面端、CLI、MCP 等可选的后续接入步骤。</code></pre>
+          <p class="copy-status copy-status-light" id="deploy-agent-copy-status" role="status" aria-live="polite"></p>
+        </div>
       </div>
     </section>
   </main>

@@ -36,6 +36,7 @@ export interface Link { itemId: string; title: string | null; available: boolean
 export interface Audit {
   createdAt: string
   action: string
+  actor: string | null
   result: string
   itemId?: string
   version?: number
@@ -47,6 +48,12 @@ export interface Page<T> { items: T[]; total: number }
 export interface Receipt { action: string; itemId: string; version: number; revision: number; state: string }
 export interface Intent { intentId: string; expiresAt: string }
 export interface Challenge { challengeId: string; expiresAt: string }
+export interface CliDevice {
+  authorizationId: string
+  name: string | null
+  authorizedAt: string | null
+  grant: null | { id: string; createdAt: string; expiresAt: string; lastUsedAt: string | null }
+}
 export interface Deadlines { idleExpiresAt: string; expiresAt: string; confirmedUntil: string }
 export interface Status extends Deadlines { recoveryIsolated: boolean; state: 'uninitialized' | 'awaiting_setup' | 'enabled'; unlocked: boolean }
 export const displayDate = (date: string) => new Date(date).toLocaleString()

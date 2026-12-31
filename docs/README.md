@@ -1,6 +1,6 @@
 # Cairn 文档索引
 
-[个人机密库使用与恢复](guides/personal-vault.md) · 启用、私有笔记关联、后台摘要、加密备份与换机（随 v0.1.0-rc.4 发布）
+[个人机密库使用与恢复](guides/personal-vault.md) · 启用、私有笔记关联、后台摘要、Agent 与 CLI 批量管理、加密备份与换机（随 v0.1.0-rc.4 发布，CLI 管理随 v0.1.0-rc.5 发布）
 
 ## 开发与协作指南
 
@@ -28,8 +28,8 @@
 
 - **功能专题四文档包（`docs/features/<slug>/`）**：
   - 仅在 `docs/features/<slug>/` 维护真实在途或待发版的中大型专题（`01-调研报告.md`、`02-需求文档.md`、`03-技术设计文档.md`、`04-切片实现计划.md`，可选附 `05-验收记录.md`），并在本索引列出真实状态。
-  - 个人机密库（P1–P7 及条目停用与零明文版本比较已合入，随 v0.1.0-rc.4 发布） · [01 调研](features/personal-vault/01-调研报告.md) · [02 需求](features/personal-vault/02-需求文档.md) · [03 设计](features/personal-vault/03-技术设计文档.md) · [04 切片计划](features/personal-vault/04-切片实现计划.md)
-  - 部署和构建验证入口见[打包与平台方案](architecture/03-packaging-and-platforms.md#部署入口与构建验收)，候选版本说明见 [v0.1.0-rc.4 发布说明](releases/v0.1.0-rc.4.md)、[v0.1.0-rc.3 发布说明](releases/v0.1.0-rc.3.md)、[v0.1.0-rc.2 发布说明](releases/v0.1.0-rc.2.md) 与 [v0.1.0-rc.1 发布说明](releases/v0.1.0-rc.1.md)。
+  - 个人机密库（P1–P7 及条目停用与零明文版本比较随 v0.1.0-rc.4 发布，P8 Agent 与 CLI 管理随 v0.1.0-rc.5 发布） · [01 调研](features/personal-vault/01-调研报告.md) · [02 需求](features/personal-vault/02-需求文档.md) · [03 设计](features/personal-vault/03-技术设计文档.md) · [04 切片计划](features/personal-vault/04-切片实现计划.md)
+  - 部署和构建验证入口见[打包与平台方案](architecture/03-packaging-and-platforms.md#部署入口与构建验收)，候选版本说明见 [v0.1.0-rc.5 发布说明](releases/v0.1.0-rc.5.md)、[v0.1.0-rc.4 发布说明](releases/v0.1.0-rc.4.md)、[v0.1.0-rc.3 发布说明](releases/v0.1.0-rc.3.md)、[v0.1.0-rc.2 发布说明](releases/v0.1.0-rc.2.md) 与 [v0.1.0-rc.1 发布说明](releases/v0.1.0-rc.1.md)。
   - 已完成专题过程文档（含初始迁移路线、`oidc-and-third-party-auth`、`workbench-ui-redesign`、`workbench-indexing-and-search-efficiency`）均已按月归档至 `docs/archive/202612/features/`。
 - **架构决策记录（`docs/adr/NNNN-<slug>.md`）**：
   - 记录不可变核心决策（随演进补充），永久保留在 `docs/adr/` 不参与归档迁移。

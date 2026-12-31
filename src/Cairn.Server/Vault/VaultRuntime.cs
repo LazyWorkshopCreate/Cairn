@@ -18,7 +18,7 @@ internal sealed class VaultError(int status, string code) : Exception
 }
 
 internal record VaultIdentity(Guid SessionId, long AuthVersion, string Origin, long Epoch);
-internal record Challenge(Guid Id, string Action, Guid? ItemId, int? Revision, int? Version, DateTimeOffset ExpiresAt, ConsumerIntent? Consumer);
+internal record Challenge(Guid Id, string Action, Guid? ItemId, int? Revision, int? Version, DateTimeOffset ExpiresAt, ConsumerIntent? Consumer, Guid? Device = null);
 internal sealed class VaultTab(VaultIdentity identity, DateTimeOffset now)
 {
     public VaultIdentity Identity => identity;
@@ -87,6 +87,26 @@ public sealed class VaultRuntime
     }
 
     internal void Lock(string handle) => tabs.Remove(Digest(handle));
+
+    // Anti-oracle breaker for CLI value comparison: 5 drifts on one item within 15 minutes pause it for 15 minutes.
+    private readonly Dictionary<Guid, (int Drifts, DateTimeOffset Since, DateTimeOffset Until)> comparisons = [];
+
+    internal bool CoolingDown(Guid item, DateTimeOffset now) =>
+        comparisons.TryGetValue(item, out var entry) && entry.Until > now;
+
+    internal void Compared(Guid item, bool drift, DateTimeOffset now)
+    {
+        if (!drift)
+        {
+            comparisons.Remove(item);
+            return;
+        }
+        (int Drifts, DateTimeOffset Since, DateTimeOffset Until) entry = comparisons.TryGetValue(item, out var found)
+            && found.Since > now.AddMinutes(-15) ? found : (0, now, DateTimeOffset.MinValue);
+        entry.Drifts++;
+        if (entry.Drifts >= 5) entry = (0, now, now.AddMinutes(15));
+        comparisons[item] = entry;
+    }
 
     private static byte[] Derive(string? passphrase, byte[] salt, int rounds)
     {

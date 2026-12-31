@@ -4,4 +4,5 @@
 - Confirm destructive changes, broad writes, and external publication with the owner. Use the current revision or ETag to protect concurrent edits.
 - Respect permission denials and rate limits across retries, sessions, and channels. Return only the material needed for the request and use the resource links returned by Cairn when available.
 - Keep pairing keys, access tokens, refresh tokens, and visitor access codes out of output, logs, and documents.
+- Never request, print, or persist secret vault values. Manage vault items only through owner-granted `cairn vault` commands, passing values by stdin, environment variable, file, or local generation.
 - Use cairn.read for reads and cairn.write for mutations. Visitor links grant scoped read-only access to the shared page, tree, workspace, or site.

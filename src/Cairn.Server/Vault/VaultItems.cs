@@ -18,6 +18,8 @@ internal sealed record VaultQuery(int Page, int PageSize, string? State, int? Ta
     }
 }
 
+internal sealed record FieldDiff(string Field, string Status);
+
 internal sealed record VaultPayload(string Type, string Title, string? Folder, string[] Tags, Dictionary<string, string> Fields)
 {
     internal static VaultPayload Apply(VaultInput input, VaultPayload? previous)
@@ -53,7 +55,7 @@ internal sealed record VaultPayload(string Type, string Title, string? Folder, s
         item.Version, item.Revision, item.State, item.CreatedAt, item.DeletedAt, item.DisabledAt };
 
     // Field-level change status only. Values, lengths and digests never leave this method.
-    internal static List<object> Diff(VaultPayload before, VaultPayload after)
+    internal static List<FieldDiff> Diff(VaultPayload before, VaultPayload after)
     {
         static string? Joined(string[] tags) => tags.Length == 0 ? null : string.Join('\n', tags);
         static string Status(string? left, string? right)
@@ -69,14 +71,14 @@ internal sealed record VaultPayload(string Type, string Title, string? Folder, s
                 CryptographicOperations.ZeroMemory(b);
             }
         }
-        List<object> result =
+        List<FieldDiff> result =
         [
-            new { field = "title", status = Status(before.Title, after.Title) },
-            new { field = "folder", status = Status(before.Folder, after.Folder) },
-            new { field = "tags", status = Status(Joined(before.Tags), Joined(after.Tags)) }
+            new("title", Status(before.Title, after.Title)),
+            new("folder", Status(before.Folder, after.Folder)),
+            new("tags", Status(Joined(before.Tags), Joined(after.Tags)))
         ];
         foreach (var name in before.Fields.Keys.Union(after.Fields.Keys).Order(StringComparer.Ordinal))
-            result.Add(new { field = name, status = Status(before.Fields.GetValueOrDefault(name), after.Fields.GetValueOrDefault(name)) });
+            result.Add(new(name, Status(before.Fields.GetValueOrDefault(name), after.Fields.GetValueOrDefault(name))));
         return result;
     }
 }
@@ -189,7 +191,7 @@ internal sealed partial class VaultApi
             var (skip, size) = Page();
             var audit = db.Set<VaultAudit>().Where(a => a.CreatedAt > now.AddDays(-180));
             return Results.Ok(new { total = await audit.CountAsync(Ct), items = await audit.OrderByDescending(x => x.CreatedAt)
-                .ThenBy(x => x.Id).Skip(skip).Take(size).Select(x => new { x.CreatedAt, x.Action, x.Result, x.ItemId,
+                .ThenBy(x => x.Id).Skip(skip).Take(size).Select(x => new { x.CreatedAt, x.Action, x.Actor, x.Result, x.ItemId,
                     x.Version, x.NoteId, x.RequestId, x.Count }).ToListAsync(Ct) });
         }
         if (action is "list" or "search") return await List();
@@ -299,7 +301,7 @@ internal sealed partial class VaultApi
             item.Revision++;
             if (action != "create" && await db.Set<ConsumerGrant>().Where(g => g.ItemId == item.Id && !g.Revoked)
                 .ExecuteUpdateAsync(s => s.SetProperty(g => g.Revoked, true), Ct) != 0)
-                revokedItem = item.Id;
+                revokedItems.Add(item.Id);
         }
         Audit(action, item, note);
         await db.Set<VaultReceipt>().Where(x => x.SessionId == identity.SessionId && x.Key == operation
