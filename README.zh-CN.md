@@ -20,9 +20,9 @@
 
 ## 为什么选择 Cairn？
 
-**Cairn**（意为“路标石堆”）是一个完全去除了多用户、企业组织与客服门户负担的**个人版知识库、静态站点发布与任务管理工作台**：既可以装在个人电脑本地开箱即用，也可以部署在局域网主机、NAS 或**公网云端 Linux 服务器**上，工作台与管理 API 始终严格要求配对后访问，同时支持受控的**知识库三级外部分享**与**静态站点（`Sites`）独立托管**。
+**Cairn**（意为“路标石堆”）是一个专为唯一所有者打造的**个人知识库、静态站点发布与任务管理工作台**：既可以装在个人电脑本地开箱即用，也可以部署在局域网主机、NAS 或**公网云端 Linux 服务器**上，工作台与管理 API 始终严格要求配对后访问，同时支持受控的**知识库三级外部分享**与**静态站点（`Sites`）独立托管**。
 
-- **彻底单用户化**：剥离成员/用户组权限矩阵、邀请、移交、客服工单、客户影院、企微助手与企业风控；所有数据表与界面专为唯一 `LocalOwner` 服务。
+- **专为唯一所有者设计**：所有数据表与界面围绕唯一 `LocalOwner` 服务，外部分享与公开静态站点在独立只读与响应级沙箱边界内运行，管理 Cookie 与访客页面彻底隔离。
 - **本地优先与公网强配对**：仅经校验的本机回环直连浏览器提供免密引导；任何非回环桌面端、CLI、远端或公网浏览器都必须经过一次性密钥配对或 `PersonalOidc` 单 Owner 登录，未登录访客默认展示零数据中英双语产品落地页（`/` 与 `/welcome`）并提供独立 `/login` 入口。
 - **全套隔离标识**：默认监听 `18760` 端口，Bundle ID 为 `io.cairn.desktop`，深链接协议为 `cairn://`，系统密钥库服务为 `cairn-desktop` / `cairn-cli`，便于与本机其他工作区工具干净共存。
 
@@ -30,7 +30,7 @@
 
 1. **知识库与三级安全分享（`/share/{slug}`）**
    - 多个人空间（`DefaultWorkspaceId` 可新建/切换/归档）、64 层目录树（`TreeVersion` 并发保护）、CodeMirror 6、Markdown + Mermaid + KaTeX、历史版本/Diff/恢复、划词批注。
-   - 合并侧栏工作台与可选「文件树 / 摘要列表」双浏览模式、移动端完整适配，以及基于 CJK Bigram 分词、`search_documents` 统一投影、快慢双轨索引与桌面端离线 FTS5 降级的全局搜索（`Ctrl/⌘ K`，无 `DEEPSEEK_API_KEY` 时保留本地确定性安全扫描）、资源级 Agent 规则与模板。
+   - 合并侧栏工作台与可选「文件树 / 摘要列表」双浏览模式、移动端完整适配，以及基于 CJK Bigram 分词、`search_documents` 统一投影、快慢双轨索引与桌面端离线 FTS5 降级的全局搜索（`Ctrl/⌘ K`，无 `DEEPSEEK_API_KEY` 时内置本地确定性安全扫描）、资源级 Agent 规则与模板。
    - 四类 HTTP 响应级工作台预览沙箱（文本 `nosniff`、附件禁用 `.svg`/可执行文件并强制 `sandbox; default-src 'none'`、媒体 `Range`、自托管 `/_viewer/pdf/` PDF.js `MessageChannel` 隔离与 HTML 沙箱；`.pptx` 走附件下载）。
    - **整库 / 目录或父页含子页 / 单篇文档三级 `/share/{slug}` 外部分享**（可选 PBKDF2 访问码、有效期、暂停/启用/禁用，渲染于无脚本 `<iframe srcdoc>`）。
 2. **静态 HTML 站点（`Sites`）**
@@ -48,7 +48,7 @@
 5. **跨平台桌面端、`cairn` CLI、离线 Skill 与 `/mcp`**
    - **Tauri 2 桌面客户端（`io.cairn.desktop`）**：冷热启动 `cairn://pair` Deep Link、窗口关闭前缓冲落盘，以及「网络离线 / 租约到期 / 已撤销保全草稿」三态离线体验与 SQLCipher + XChaCha20 Blob + Outbox 冲突恢复闭环。
    - **CLI 与离线 Skill**：基于 `CanonicalOriginResolver` 提供动态 `/agent-setup.md` 与 `cairn auth pair --server <url> --code-stdin`，内置 4 个目标平台（`windows-x64`、`macos-arm64`、`macos-x64`、`linux-x64`）的 Skill + CLI 离线压缩包。
-   - **Remote `/mcp`**：保留个人具名 MCP 令牌（`cairn-mcp-token`）及完整知识/任务/`Sites` 工具集（86 个工具）。
+   - **Remote `/mcp`**：提供个人具名 MCP 令牌（`cairn-mcp-token`）及完整知识/任务/`Sites` 工具集（86 个工具）。
 6. **便携 PostgreSQL 18 运行时与多平台部署**
    - 支持内嵌便携 PostgreSQL 18 与外部 PostgreSQL 18 双模式，以及 `cairn-server backup` / `restore`（写冻结一致性快照 + `--revoke-all-sessions`）。
    - 提供 Linux `.tar.gz`/`.deb`（非 root `systemd` 与私有 `libpq`）、Windows NSIS（服务端 + 桌面端 + `CairnLauncher`）、macOS `.pkg`/`.dmg`（控制台 `LaunchAgents`）、Docker Compose 与 Caddy/Nginx 公网 TLS 反代模板。
@@ -90,7 +90,7 @@ Cairn/
 ├── deploy/                # Windows NSIS / macOS .pkg & .dmg / Linux systemd、Compose 与公网反代模板
 ├── landing/               # 中英双语静态产品落地页（零构建，自包含资产）
 ├── scripts/               # 打包、Skill 构建与文档断链校验脚本
-└── docs/                  # 架构设计、协作指南、发布说明与迁移路线
+└── docs/                  # 架构规范、协作指南与版本发布说明
 ```
 
 ## 文档导航
@@ -105,10 +105,9 @@ Cairn/
 - [v0.1.0-rc.2 发布说明](docs/releases/v0.1.0-rc.2.md)
 - [v0.1.0-rc.1 发布说明](docs/releases/v0.1.0-rc.1.md)
 - [Cairn 视觉识别与图标规范](docs/guides/visual-identity/README.md) · [工作台交互设计稿与布局对比](docs/guides/visual-identity/workbench/README.md)
-- [01 · 产品边界、模块裁剪与共存隔离规范](docs/architecture/01-overview-and-boundaries.md)
+- [01 · 系统总览、产品边界与共存隔离规范](docs/architecture/01-overview-and-boundaries.md)
 - [02 · 认证模型、一次性配对协议与 OIDC 登录](docs/architecture/02-pairing-auth-and-oidc.md)
 - [03 · 跨平台打包、便携 PostgreSQL 与预览/站点/分享隔离方案](docs/architecture/03-packaging-and-platforms.md)
-- [04 · 独立仓库迁移路线与垂直切片计划](docs/archive/202612/features/initial-migration-and-slices.md)
 - [Cairn 桌面客户端](desktop/README.md) · [Cairn CLI](cli/README.md) · [Cairn Agent Skill](skills/cairn/SKILL.md)
 
 ## 开源协议

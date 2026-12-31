@@ -20,9 +20,9 @@
 
 ## Why Cairn?
 
-**Cairn** is a self-hosted personal workspace built without multi-tenant, enterprise organization, or customer-portal overhead. You can run it locally on your computer for out-of-the-box personal use, on a LAN host or NAS, or on a **public Linux server** behind HTTPS—every workbench route and management API stays strictly pairing-gated, while supporting controlled **3-level knowledge sharing** and **static HTML `Sites` hosting**.
+**Cairn** is a self-hosted personal knowledge base, static site publishing, and task workspace built for a single owner. You can run it locally on your computer for out-of-the-box personal use, on a LAN host or NAS, or on a **public Linux server** behind HTTPS—every workbench route and management API stays strictly pairing-gated, while supporting controlled **3-level knowledge sharing** and **static HTML `Sites` hosting**.
 
-- **Strictly Single-Owner**: No member/group ACL matrices, invitations, ownership transfers, support tickets, or enterprise assistant modules. Every table and UI screen serves the single `LocalOwner`.
+- **Built for a Single Owner**: Every table and UI screen serves the single `LocalOwner`; external shares and public sites run behind isolated read-only, response-level sandbox boundaries, fully separated from management cookies.
 - **Local-First & Publicly Pairing-Gated**: Only verified direct loopback browser connections receive passwordless bootstrap. Every non-loopback desktop app, CLI, remote browser, or public visitor requires one-time key pairing or `PersonalOidc` single-owner sign-in; unauthenticated visitors see a zero-data bilingual landing page (`/` and `/welcome`) with a dedicated `/login` entry.
 - **Clean Coexistence Isolation**: Default port `18760`, bundle ID `io.cairn.desktop`, deep link scheme `cairn://`, and OS Keyring services `cairn-desktop` / `cairn-cli`, designed to coexist cleanly with other workspace tools on the same machine.
 
@@ -30,7 +30,7 @@
 
 - **Knowledge Base & 3-Level External Sharing (`/share/{slug}`)**
   - Multiple personal workspaces (`DefaultWorkspaceId`), 64-level folder trees (`TreeVersion` concurrency), CodeMirror 6, Markdown + Mermaid + KaTeX, revisions/diff/restore, and inline annotations.
-  - Redesigned merged-sidebar workbench with an optional split summary browser toggle, mobile-adapted navigation, and unified search (`Ctrl/⌘ K`) powered by CJK bigram tokenization, PostgreSQL `search_documents` projection, dual-lane indexing workers, and offline SQLCipher FTS5 fallback (retaining deterministic local safety scanning when `DEEPSEEK_API_KEY` is unset), plus resource-level Agent rules and templates.
+  - Redesigned merged-sidebar workbench with an optional split summary browser toggle, mobile-adapted navigation, and unified search (`Ctrl/⌘ K`) powered by CJK bigram tokenization, PostgreSQL `search_documents` projection, dual-lane indexing workers, and offline SQLCipher FTS5 fallback (with built-in deterministic local safety scanning when `DEEPSEEK_API_KEY` is unset), plus resource-level Agent rules and templates.
   - Four-class HTTP response-level preview isolation (raw text `nosniff`, attachment downloads banning `.svg`/executables with `CSP: sandbox; default-src 'none'`, validated media `Range`, self-hosted PDF.js at `/_viewer/pdf/` fed over `MessageChannel`, and sandboxed HTML; `.pptx` downloads as attachments).
   - Three-level `/share/{slug}` external sharing (**whole workspace**, **subtree/subpages**, or **single page**) with optional PBKDF2 passcodes, TTL, pause/disable controls, and scriptless `<iframe srcdoc>` rendering.
 - **Static HTML Sites (`Sites/`)**
@@ -90,7 +90,7 @@ Cairn/
 ├── deploy/                # Windows NSIS / macOS .pkg & .dmg / Linux systemd, Compose & reverse-proxy templates
 ├── landing/               # Zero-build bilingual static landing page (self-contained assets)
 ├── scripts/               # Packaging, Skill build, and documentation link-check scripts
-└── docs/                  # Architecture specs, guides, release notes & migration roadmap
+└── docs/                  # Architecture specs, guides & release notes
 ```
 
 ## Documentation
@@ -109,7 +109,6 @@ Cairn/
 - [01 · Product Boundaries & Isolation](docs/architecture/01-overview-and-boundaries.md) (Chinese)
 - [02 · Pairing Auth & PersonalOidc](docs/architecture/02-pairing-auth-and-oidc.md) (Chinese)
 - [03 · Packaging, Portable PostgreSQL & Sandbox Isolation](docs/architecture/03-packaging-and-platforms.md) (Chinese)
-- [04 · Migration Roadmap & Vertical Slices](docs/archive/202612/features/initial-migration-and-slices.md) (Chinese)
 - [Cairn Desktop Client](desktop/README.md) · [Cairn CLI](cli/README.md) · [Cairn Agent Skill](skills/cairn/SKILL.md)
 
 ## License
